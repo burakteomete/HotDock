@@ -505,7 +505,7 @@ impl Ui {
         }
         let m = self.metrics;
         let px = |units: f32| (units * m.scale).round();
-        let text = self.gfx.text(&name, "Segoe UI", px(12.0), 400, color(0xFF, 0xF5, 0xF5, 0xF7))?;
+        let text = self.gfx.text(&name, crate::gfx::UI_FONT, px(12.0), 400, color(0xFF, 0xF5, 0xF5, 0xF7))?;
         let (width, height) = (text.width + 2.0 * px(10.0), text.height + 2.0 * px(5.0));
         let children = tip.root.Children()?;
         children.RemoveAll()?;

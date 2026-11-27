@@ -709,6 +709,7 @@ pub fn run() -> i32 {
     WINDOW_WIDTH.store(bar.right - bar.left, Ordering::SeqCst);
     match Ui::new(window, create_tip_window(), dpi, bar.right - bar.left) {
         Ok(ui) => {
+            crate::shadow::create(ui.gfx());
             crate::menu::create(window, MESSAGE_MENU_CHOSEN, ui.gfx());
             crate::preview::create(window, MESSAGE_PREVIEW_LEFT, ui.gfx());
             UI.with(|slot| *slot.borrow_mut() = Some(ui));

@@ -207,6 +207,7 @@ fn release(state: &mut State) {
             }
         }
         if state.popup != 0 {
+            crate::shadow::hide(HWND(state.popup as _));
             let _ = ShowWindow(HWND(state.popup as _), SW_HIDE);
         }
     }
@@ -342,7 +343,7 @@ fn lay_out(state: &mut State) -> Result<()> {
         let title = String::from_utf16_lossy(&title[..length]);
         if !title.is_empty() {
             let room = close_left - px(4.0) - text_left;
-            let text = gfx.text_within(&title, "Segoe UI", px(12.5), 500, gfx::TEXT, Some(room))?;
+            let text = gfx.text_within(&title, gfx::UI_FONT, px(12.5), 500, gfx::TEXT, Some(room))?;
             let label = gfx.label(&text)?;
             label.SetOffset(v3(text_left, top + header_top + ((px(HEADER) - text.height) / 2.0).round()))?;
             children.InsertAtTop(&label)?;
@@ -394,17 +395,12 @@ fn lay_out(state: &mut State) -> Result<()> {
     let left = (state.anchor.0 - width / 2)
         .min(screen.rcMonitor.right - width - margin)
         .max(screen.rcMonitor.left + margin);
+    let top = state.anchor.1 - height - margin;
+    let popup = HWND(state.popup as _);
     unsafe {
-        let _ = SetWindowPos(
-            HWND(state.popup as _),
-            Some(HWND_TOPMOST),
-            left,
-            state.anchor.1 - height - margin,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
+        let _ = SetWindowPos(popup, Some(HWND_TOPMOST), left, top, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
+    crate::shadow::show(popup, RECT { left, top, right: left + width, bottom: top + height }, px(CORNER), scale, state.anchor.1);
     Ok(())
 }
 

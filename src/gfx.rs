@@ -27,7 +27,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
+    DWriteCreateFactory, IDWriteFactory, IDWriteFactory5, IDWriteFontCollection, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
@@ -70,6 +70,22 @@ pub const PANEL_TINT: Color = Color { A: 0x9E, R: 0x1C, G: 0x1C, B: 0x20 };
 /// The plate under whatever the pointer is on, as on the bar.
 pub const PLATE: Color = Color { A: 0x24, R: 0xFF, G: 0xFF, B: 0xFF };
 pub const TEXT: Color = Color { A: 0xFF, R: 0xF5, G: 0xF5, B: 0xF7 };
+/// The typeface of everything the dock writes: Inter, which travels inside the program
+/// (see assets/fonts). Where it cannot be loaded, Windows' own Segoe UI stands in.
+pub const UI_FONT: &str = "Inter";
+static INTER: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
+
+/// Makes the built-in typeface known to DirectWrite, as a collection of its own.
+unsafe fn own_font(factory: &IDWriteFactory) -> Result<IDWriteFontCollection> {
+    let factory: IDWriteFactory5 = factory.cast()?;
+    let loader = factory.CreateInMemoryFontFileLoader()?;
+    factory.RegisterFontFileLoader(&loader)?;
+    let file = loader.CreateInMemoryFontFileReference(&factory, INTER.as_ptr() as *const c_void, INTER.len() as u32, None::<&windows::core::IUnknown>)?;
+    let builder = factory.CreateFontSetBuilder()?;
+    builder.AddFontFile(&file)?;
+    let set = builder.CreateFontSet()?;
+    factory.CreateFontCollectionFromFontSet(&set)?.cast()
+}
 pub const QUIET_TEXT: Color = Color { A: 0xB4, R: 0xF5, G: 0xF5, B: 0xF7 };
 
 #[derive(Clone)]
@@ -80,6 +96,8 @@ pub struct Gfx {
     _d2d: ID2D1Device,
     graphics: CompositionGraphicsDevice,
     text: IDWriteFactory,
+    /// The built-in typeface, if it could be loaded.
+    font: Option<IDWriteFontCollection>,
     pub compositor: Compositor,
     /// Everything on screen hangs below this.
     pub root: ContainerVisual,
@@ -121,9 +139,16 @@ impl Gfx {
         let interop: ICompositorInterop = compositor.cast()?;
         let graphics = unsafe { interop.CreateGraphicsDevice(&d2d)? };
 
-        let text = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let text: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let font = match unsafe { own_font(&text) } {
+            Ok(font) => Some(font),
+            Err(error) => {
+                crate::log::warn(&format!("The built-in typeface could not be loaded ({error}); using Segoe UI."));
+                None
+            }
+        };
 
-        Ok(Gfx { _queue: queue, _target: target, _d2d: d2d, graphics, text, compositor, root })
+        Ok(Gfx { _queue: queue, _target: target, _d2d: d2d, graphics, text, font, compositor, root })
     }
 
     pub fn rounded_geometry(&self, width: f32, height: f32, radius: f32) -> Result<CompositionRoundedRectangleGeometry> {
@@ -167,6 +192,37 @@ impl Gfx {
         children.InsertAtTop(&self.rounded_rect(width, height, radius, PANEL_TINT)?)?;
         children.InsertAtTop(&self.rounded_outline(width, height, radius, color(0x24, 0xFF, 0xFF, 0xFF))?)?;
         Ok(())
+    }
+
+    /// The soft shadow a panel casts on what is behind it, as a visual `margin` larger than
+    /// the panel on every side. Where the panel itself is, there is no shadow: its glass
+    /// shows what is behind it, and would show the shadow too.
+    pub fn shadow(&self, width: f32, height: f32, radius: f32, margin: f32, drop: f32, darkness: f32) -> Result<SpriteVisual> {
+        let (full_width, full_height) = ((width + 2.0 * margin) as usize, (height + 2.0 * margin) as usize);
+        // How far a point is outside a rounded rectangle around the middle (negative: inside).
+        let outside = |x: f32, y: f32| {
+            let (qx, qy) = (x.abs() - (width / 2.0 - radius), y.abs() - (height / 2.0 - radius));
+            (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius
+        };
+        let reach = (margin - drop).max(1.0);
+        let mut pixels = vec![0u8; full_width * full_height * 4];
+        for row in 0..full_height {
+            for column in 0..full_width {
+                let (x, y) = (column as f32 + 0.5 - full_width as f32 / 2.0, row as f32 + 0.5 - full_height as f32 / 2.0);
+                let from_panel = outside(x, y);
+                if from_panel <= -0.5 {
+                    continue;
+                }
+                // The shadow is the panel's shape, a little lower, fading out with distance.
+                let fade = (1.0 - (outside(x, y - drop).max(0.0) / reach)).clamp(0.0, 1.0);
+                let alpha = darkness * fade * fade * fade * (from_panel + 0.5).clamp(0.0, 1.0);
+                pixels[(row * full_width + column) * 4 + 3] = (alpha * 255.0).round() as u8;
+            }
+        }
+        let sprite = self.compositor.CreateSpriteVisual()?;
+        sprite.SetSize(v2(full_width as f32, full_height as f32))?;
+        sprite.SetBrush(&self.bitmap_brush(&pixels, full_width as u32, full_height as u32)?)?;
+        Ok(sprite)
     }
 
     /// A picture (premultiplied BGRA pixels, `size` square) as a visual of that size.
@@ -314,12 +370,18 @@ impl Gfx {
 
     /// Text on one line. If it is wider than `room` it is cut short and ends in "…".
     pub fn text_within(&self, text: &str, family: &str, size: f32, weight: i32, colour: Color, room: Option<f32>) -> Result<Text> {
+        // The dock's own typeface comes from the program itself, everything else from Windows.
+        let (family, collection) = match (family == UI_FONT, &self.font) {
+            (true, Some(font)) => (family, Some(font)),
+            (true, None) => ("Segoe UI", None),
+            (false, _) => (family, None),
+        };
         let family = crate::wide(family);
         let characters: Vec<u16> = text.encode_utf16().collect();
         let (layout, width, height) = unsafe {
             let format = self.text.CreateTextFormat(
                 PCWSTR(family.as_ptr()),
-                None,
+                collection,
                 DWRITE_FONT_WEIGHT(weight),
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,

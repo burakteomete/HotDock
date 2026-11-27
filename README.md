@@ -80,3 +80,5 @@ görev çubuğu geri gelir), dock'un kendisi sırada.
 ## License
 
 [MIT](LICENSE): use it, change it, share it; just keep the license file.
+
+The typeface is [Inter](https://github.com/rsms/inter), which is built into the program. It has its own license, the SIL Open Font License: see `assets/fonts/OFL.txt`.

@@ -157,7 +157,7 @@ fn build(state: &mut State, rows: Vec<Row>, scale: f32) -> Result<i32> {
     for row in rows {
         match row {
             Row::Heading(text) => {
-                let text = gfx.text_within(&text, "Segoe UI", px(11.5), 600, gfx::QUIET_TEXT, Some(width - 2.0 * left))?;
+                let text = gfx.text_within(&text, gfx::UI_FONT, px(11.5), 600, gfx::QUIET_TEXT, Some(width - 2.0 * left))?;
                 let label = gfx.label(&text)?;
                 label.SetOffset(v3(left, top + px(HEADING_ROW) - px(5.0) - text.height))?;
                 children.InsertAtTop(&label)?;
@@ -189,7 +189,7 @@ fn build(state: &mut State, rows: Vec<Row>, scale: f32) -> Result<i32> {
                     label.SetOffset(v3(left + ((size - sign.width) / 2.0).round(), top + ((px(ROW) - sign.height) / 2.0).round()))?;
                     children.InsertAtTop(&label)?;
                 }
-                let text = gfx.text_within(&text, "Segoe UI", px(13.0), 400, gfx::TEXT, Some(width - text_left - left))?;
+                let text = gfx.text_within(&text, gfx::UI_FONT, px(13.0), 400, gfx::TEXT, Some(width - text_left - left))?;
                 let label = gfx.label(&text)?;
                 label.SetOffset(v3(text_left, top + ((px(ROW) - text.height) / 2.0).round()))?;
                 children.InsertAtTop(&label)?;
@@ -237,6 +237,7 @@ pub fn show(rows: Vec<Row>, anchor_x: i32, dock_top: i32, dpi: u32) {
         unsafe {
             let _ = SetWindowPos(popup, Some(HWND_TOPMOST), left, top, width, height, SWP_SHOWWINDOW);
         }
+        crate::shadow::show(popup, RECT { left, top, right: left + width, bottom: top + height }, px(CORNER) as f32, scale, dock_top);
         Some(popup)
     });
     // In front, so that the keyboard reaches it and a click elsewhere is noticed.
@@ -264,6 +265,7 @@ fn release(state: &mut State) {
         let _ = root.Children().and_then(|children| children.RemoveAll());
     }
     if state.popup != 0 {
+        crate::shadow::hide(HWND(state.popup as _));
         unsafe {
             let _ = ShowWindow(HWND(state.popup as _), SW_HIDE);
         }
