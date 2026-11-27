@@ -387,6 +387,11 @@ impl Ui {
         self.cells.get(index).map(|cell| (cell.left + self.metrics.cell / 2.0) as i32)
     }
 
+    /// What draws the dock; panels that open above the bar draw with a copy of it.
+    pub fn gfx(&self) -> &Gfx {
+        &self.gfx
+    }
+
     pub fn hovered(&self) -> Option<usize> {
         self.hovered
     }

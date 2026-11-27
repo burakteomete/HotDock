@@ -15,7 +15,9 @@ use windows::UI::Composition::{
     CompositionGraphicsDevice, CompositionRoundedRectangleGeometry, CompositionStrokeCap,
     CompositionSurfaceBrush, Compositor, ContainerVisual, ShapeVisual, SpriteVisual,
 };
+use windows::core::BOOL;
 use windows::Win32::Foundation::{HMODULE, HWND, POINT};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
@@ -26,7 +28,8 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
-    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_TEXT_METRICS,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
@@ -54,6 +57,22 @@ pub fn v3(x: f32, y: f32) -> Vector3 {
     Vector3 { X: x, Y: y, Z: 0.0 }
 }
 
+/// Lets a window show what is behind it, blurred ("glass"), where its visuals ask for it.
+pub fn allow_glass(window: HWND) {
+    let on = BOOL(1);
+    unsafe {
+        let _ = DwmSetWindowAttribute(window, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const BOOL as *const c_void, std::mem::size_of::<BOOL>() as u32);
+    }
+}
+
+/// The glass of panels that open above the bar: a little denser than the bar's own.
+pub const PANEL_TINT: Color = Color { A: 0x9E, R: 0x1C, G: 0x1C, B: 0x20 };
+/// The plate under whatever the pointer is on, as on the bar.
+pub const PLATE: Color = Color { A: 0x24, R: 0xFF, G: 0xFF, B: 0xFF };
+pub const TEXT: Color = Color { A: 0xFF, R: 0xF5, G: 0xF5, B: 0xF7 };
+pub const QUIET_TEXT: Color = Color { A: 0xB4, R: 0xF5, G: 0xF5, B: 0xF7 };
+
+#[derive(Clone)]
 pub struct Gfx {
     // Kept alive for the life of the window, in this order.
     _queue: DispatcherQueueController,
@@ -124,6 +143,46 @@ impl Gfx {
         visual.SetSize(v2(width, height))?;
         visual.Shapes()?.Append(&shape)?;
         Ok(visual)
+    }
+
+    /// The outline of a rounded rectangle, one pixel wide, just inside its edge.
+    pub fn rounded_outline(&self, width: f32, height: f32, radius: f32, stroke: Color) -> Result<ShapeVisual> {
+        let geometry = self.rounded_geometry(width - 1.0, height - 1.0, (radius - 0.5).max(0.0))?;
+        geometry.SetOffset(v2(0.5, 0.5))?;
+        let shape = self.compositor.CreateSpriteShapeWithGeometry(&geometry)?;
+        shape.SetStrokeBrush(&self.compositor.CreateColorBrushWithColor(stroke)?)?;
+        shape.SetStrokeThickness(1.0)?;
+        let visual = self.compositor.CreateShapeVisual()?;
+        visual.SetSize(v2(width, height))?;
+        visual.Shapes()?.Append(&shape)?;
+        Ok(visual)
+    }
+
+    /// The background of a panel that opens above the bar, put into `root` (which is
+    /// emptied first): glass, its tint and a light edge.
+    pub fn panel(&self, root: &ContainerVisual, width: f32, height: f32, radius: f32) -> Result<()> {
+        let children = root.Children()?;
+        children.RemoveAll()?;
+        children.InsertAtTop(&self.glass(width, height, height, radius)?)?;
+        children.InsertAtTop(&self.rounded_rect(width, height, radius, PANEL_TINT)?)?;
+        children.InsertAtTop(&self.rounded_outline(width, height, radius, color(0x24, 0xFF, 0xFF, 0xFF))?)?;
+        Ok(())
+    }
+
+    /// A picture (premultiplied BGRA pixels, `size` square) as a visual of that size.
+    pub fn picture(&self, pixels: &[u8], size: u32) -> Result<SpriteVisual> {
+        let sprite = self.compositor.CreateSpriteVisual()?;
+        sprite.SetSize(v2(size as f32, size as f32))?;
+        sprite.SetBrush(&self.bitmap_brush(pixels, size, size)?)?;
+        Ok(sprite)
+    }
+
+    /// A piece of text as a visual of its own size.
+    pub fn label(&self, text: &Text) -> Result<SpriteVisual> {
+        let sprite = self.compositor.CreateSpriteVisual()?;
+        sprite.SetSize(v2(text.width, text.height))?;
+        sprite.SetBrush(&text.brush)?;
+        Ok(sprite)
     }
 
     /// A launcher glyph: a three-by-three grid of dots, `size` pixels square.
@@ -250,6 +309,11 @@ impl Gfx {
 
     /// One line of text as a brush, with its size in pixels.
     pub fn text(&self, text: &str, family: &str, size: f32, weight: i32, colour: Color) -> Result<Text> {
+        self.text_within(text, family, size, weight, colour, None)
+    }
+
+    /// Text on one line. If it is wider than `room` it is cut short and ends in "…".
+    pub fn text_within(&self, text: &str, family: &str, size: f32, weight: i32, colour: Color, room: Option<f32>) -> Result<Text> {
         let family = crate::wide(family);
         let characters: Vec<u16> = text.encode_utf16().collect();
         let (layout, width, height) = unsafe {
@@ -263,6 +327,13 @@ impl Gfx {
                 w!(""),
             )?;
             let layout = self.text.CreateTextLayout(&characters, &format, 4096.0, 4096.0)?;
+            if let Some(room) = room {
+                layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                layout.SetMaxWidth(room.max(1.0))?;
+                let dots = self.text.CreateEllipsisTrimmingSign(&format)?;
+                let cut = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
+                layout.SetTrimming(&cut, &dots)?;
+            }
             let mut metrics = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut metrics)?;
             (layout, metrics.widthIncludingTrailingWhitespace.ceil().max(1.0), metrics.height.ceil().max(1.0))
