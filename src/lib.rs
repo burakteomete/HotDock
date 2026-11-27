@@ -13,6 +13,7 @@ pub mod import;
 pub mod instance;
 pub mod journal;
 pub mod log;
+pub mod menu;
 pub mod panels;
 pub mod paths;
 pub mod preview;

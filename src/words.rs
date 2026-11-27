@@ -15,14 +15,6 @@ pub fn search() -> &'static str {
     if turkish() { "Ara" } else { "Search" }
 }
 
-pub fn open() -> &'static str {
-    if turkish() { "Aç" } else { "Open" }
-}
-
-pub fn new_window() -> &'static str {
-    if turkish() { "Yeni pencere" } else { "New window" }
-}
-
 pub fn pin() -> &'static str {
     if turkish() { "Dock'a sabitle" } else { "Pin to dock" }
 }

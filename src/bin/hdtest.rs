@@ -16,7 +16,8 @@ use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WAIT
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, VK_ESCAPE,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    MOUSEINPUT, VIRTUAL_KEY, VK_ESCAPE, VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos,
@@ -418,9 +419,92 @@ fn clicks(run: &mut Run) {
     run.check("clicks", "the app stayed on the dock after its window closed", gone.is_some());
     scene["goneAfterMs"] = json!(gone);
     run.scenes.push(scene);
+    menus(run, dock);
     panel_toggle(run, dock, "start", hotdock::panels::Panel::Start);
     panel_toggle(run, dock, "search", hotdock::panels::Panel::Search);
     drag_reorder(run, dock);
+}
+
+/// Where the right-click menu is, while it is shown.
+fn menu_rect() -> Option<[i32; 4]> {
+    unsafe {
+        let menu = FindWindowW(w!("HotDockMenu"), windows::core::PCWSTR::null()).ok()?;
+        if !IsWindowVisible(menu).as_bool() {
+            return None;
+        }
+        let mut rect = windows::Win32::Foundation::RECT::default();
+        GetWindowRect(menu, &mut rect).ok()?;
+        Some([rect.left, rect.top, rect.right, rect.bottom])
+    }
+}
+
+fn right_click(x: i32, y: i32) {
+    unsafe {
+        let _ = SetCursorPos(x, y);
+    }
+    wait_until(150, || false);
+    mouse(MOUSEEVENTF_RIGHTDOWN);
+    wait_until(90, || false);
+    mouse(MOUSEEVENTF_RIGHTUP);
+}
+
+/// The right-click menus: the one of an app, the one of the bar itself, and choosing an
+/// entry with the keyboard.
+fn menus(run: &mut Run, dock: [i32; 4]) {
+    let Some(window) = open_test_window() else {
+        run.errors.push("menus: the test window could not be opened".into());
+        return;
+    };
+    let ours = |run: &Run| shown_apps(run).into_iter().find(|app| app["name"] == json!("hdtest"));
+    let appeared = wait_until(4000, || ours(run).is_some_and(|app| app["windows"] == json!(1)));
+    run.check("menus", "the dock did not show the test window", appeared.is_some());
+    let mut scene = json!({ "name": "menus" });
+    let mut before = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut before);
+    }
+    if let Some(app) = ours(run) {
+        let cell = (dock[0] + app["x"].as_i64().unwrap_or(0) as i32, (dock[1] + dock[3]) / 2);
+        // Opens the menu with a right click there and takes its picture.
+        let open = |run: &mut Run, at: (i32, i32), what: &str| -> bool {
+            right_click(at.0, at.1);
+            let shown = wait_until(2000, || menu_rect().is_some());
+            run.check("menus", &format!("{what}: no menu came up"), shown.is_some());
+            wait_until(300, || false);
+            if let Some(rect) = menu_rect() {
+                probe::capture([rect[0] - 20, rect[1] - 20, rect[2] + 20, dock[3]], &run.folder.join(format!("menu-{what}.bmp")));
+            }
+            shown.is_some()
+        };
+        if open(run, cell, "app") {
+            press_escape();
+            run.check("menus", "app: Esc did not close the menu", wait_until(2000, || menu_rect().is_none()).is_some());
+        }
+        // A free spot of the bar, well to the right of the apps.
+        if open(run, (dock[2] - 300, cell.1), "bar") {
+            press_escape();
+            run.check("menus", "bar: Esc did not close the menu", wait_until(2000, || menu_rect().is_none()).is_some());
+        }
+        // The last entry of an app's menu closes its window.
+        if open(run, cell, "choose") {
+            press_key(VK_UP);
+            wait_until(150, || false);
+            press_key(VK_RETURN);
+            let closed = wait_until(3000, || unsafe { !IsWindow(Some(window)).as_bool() });
+            run.check("menus", "choosing \"Close window\" did not close the window", closed.is_some());
+            run.check("menus", "the menu stayed after an entry was chosen", wait_until(1000, || menu_rect().is_none()).is_some());
+            scene["closedAfterMs"] = json!(closed);
+        }
+    }
+    unsafe {
+        let _ = SetCursorPos(before.x, before.y);
+        if IsWindow(Some(window)).as_bool() {
+            let _ = DestroyWindow(window);
+        }
+    }
+    let gone = wait_until(4000, || ours(run).is_none());
+    run.check("menus", "the app stayed on the dock after its window closed", gone.is_some());
+    run.scenes.push(scene);
 }
 
 /// Where the window-preview popup is, while it is shown: left, top, right, bottom and its DPI.
@@ -587,10 +671,14 @@ fn drag_reorder(run: &mut Run, dock: [i32; 4]) {
 }
 
 fn press_escape() {
+    press_key(VK_ESCAPE);
+}
+
+fn press_key(which: VIRTUAL_KEY) {
     let key = |up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
-            ki: KEYBDINPUT { wVk: VK_ESCAPE, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() },
+            ki: KEYBDINPUT { wVk: which, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() },
         },
     };
     unsafe {

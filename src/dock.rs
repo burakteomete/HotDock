@@ -31,7 +31,7 @@ use windows::Win32::UI::Shell::{
     ABN_POSCHANGED, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetCursorPos, GetWindowRect, TrackPopupMenu, MF_SEPARATOR, MF_STRING, SC_CLOSE, TPM_BOTTOMALIGN, TPM_CENTERALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CAPTURECHANGED, WM_NULL, WM_RBUTTONUP, DispatchMessageW, GetAncestor, GetForegroundWindow, GA_ROOT,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, SC_CLOSE, WM_CAPTURECHANGED, WM_RBUTTONUP, DispatchMessageW, GetAncestor, GetForegroundWindow, GA_ROOT,
     GetMessageW, IsIconic, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
     RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowPos,
     ShowWindow, TranslateMessage, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
@@ -69,6 +69,7 @@ const TIP_DELAY_MS: u32 = 450;
 /// One-shot: the pointer left the dock or the preview; close the preview unless it is on the other.
 const PREVIEW_CLOSE_TIMER: usize = 5;
 const MESSAGE_PREVIEW_LEFT: u32 = WM_APP + 4;
+const MESSAGE_MENU_CHOSEN: u32 = WM_APP + 5;
 const TIP_CLASS: PCWSTR = w!("HotDockTip");
 
 /// Which panel (0: none) was open when the button went down on the dock.
@@ -245,6 +246,10 @@ fn finish_drag() {
 /// Shows what belongs above the cell the pointer rests on: the windows of a running app,
 /// or the name of anything else.
 fn present(window: HWND, index: usize) {
+    // Not while a menu is up.
+    if crate::menu::is_shown() {
+        return;
+    }
     let found = with_ui(|ui| Some((ui.target(index)?.clone(), ui.cell_centre(index)?))).flatten();
     let Some((target, centre)) = found else { return };
     match target {
@@ -271,40 +276,6 @@ fn dismiss() {
     with_ui(|ui| ui.hide_tip());
 }
 
-/// A menu at the pointer, above the dock. Returns the chosen item's number, or 0.
-/// An item numbered 0 is a separator line.
-fn menu(window: HWND, items: &[(usize, &str)]) -> usize {
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return 0 };
-        for (id, text) in items {
-            if *id == 0 {
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            } else {
-                let text = wide(text);
-                let _ = AppendMenuW(menu, MF_STRING, *id, PCWSTR(text.as_ptr()));
-            }
-        }
-        let mut pointer = POINT::default();
-        let _ = GetCursorPos(&mut pointer);
-        let mut dock = RECT::default();
-        let _ = GetWindowRect(window, &mut dock);
-        // A menu only closes on a click elsewhere if its window is in front.
-        let _ = SetForegroundWindow(window);
-        let chosen = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_CENTERALIGN | TPM_RIGHTBUTTON,
-            pointer.x,
-            dock.top - 6,
-            None,
-            window,
-            None,
-        );
-        let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
-        chosen.0 as usize
-    }
-}
-
 const MENU_OPEN: usize = 1;
 const MENU_PIN: usize = 2;
 const MENU_UNPIN: usize = 3;
@@ -312,27 +283,61 @@ const MENU_CLOSE: usize = 4;
 const MENU_TASK_MANAGER: usize = 90;
 const MENU_QUIT: usize = 99;
 
-/// The right-click menu of a cell (or of the bar itself).
-fn context_menu(window: HWND, target: Option<Target>) {
-    let mut items: Vec<(usize, &str)> = Vec::new();
-    let entry = match &target {
+thread_local! {
+    /// The app whose menu is up, for when an entry of it is chosen.
+    static MENU_APP: RefCell<Option<Entry>> = const { RefCell::new(None) };
+}
+
+/// The right-click menu. On an app it is about that app, as on the Windows taskbar; anywhere
+/// else on the bar it is HotDock's own. `centre` is the middle of the app's cell.
+fn context_menu(window: HWND, target: Option<Target>, centre: Option<i32>) {
+    use crate::menu::{Icon, Row};
+    let entry = match target {
         Some(Target::App(entry)) => Some(entry),
         _ => None,
     };
-    if let Some(entry) = entry {
-        items.push((MENU_OPEN, if entry.windows.is_empty() { words::open() } else { words::new_window() }));
-        items.push(if entry.pinned { (MENU_UNPIN, words::unpin()) } else { (MENU_PIN, words::pin()) });
-        match entry.windows.len() {
-            0 => {}
-            1 => items.push((MENU_CLOSE, words::close_window())),
-            _ => items.push((MENU_CLOSE, words::close_all_windows())),
+    let mut rows = Vec::new();
+    if let Some(entry) = &entry {
+        // The app itself: opens it, or one more window of it.
+        rows.push(Row::Entry { id: MENU_OPEN, text: entry.name.clone(), icon: Icon::Of(entry.icon.clone()) });
+        rows.push(if entry.pinned {
+            Row::Entry { id: MENU_UNPIN, text: words::unpin().into(), icon: Icon::Sign('\u{E77A}') }
+        } else {
+            Row::Entry { id: MENU_PIN, text: words::pin().into(), icon: Icon::Sign('\u{E718}') }
+        });
+        let close = match entry.windows.len() {
+            0 => None,
+            1 => Some(words::close_window()),
+            _ => Some(words::close_all_windows()),
+        };
+        if let Some(close) = close {
+            rows.push(Row::Entry { id: MENU_CLOSE, text: close.into(), icon: Icon::Sign('\u{E8BB}') });
         }
-        items.push((0, ""));
+    } else {
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        rows.push(Row::Entry {
+            id: MENU_TASK_MANAGER,
+            text: words::task_manager().into(),
+            icon: Icon::Of(format!("{system}\\System32\\Taskmgr.exe")),
+        });
+        rows.push(Row::Line);
+        rows.push(Row::Entry { id: MENU_QUIT, text: words::quit().into(), icon: Icon::Sign('\u{E7E8}') });
     }
-    items.push((MENU_TASK_MANAGER, words::task_manager()));
-    items.push((MENU_QUIT, words::quit()));
+    MENU_APP.with(|app| *app.borrow_mut() = entry);
 
-    match (menu(window, &items), entry) {
+    let (mut pointer, mut dock) = (POINT::default(), RECT::default());
+    unsafe {
+        let _ = GetCursorPos(&mut pointer);
+        let _ = GetWindowRect(window, &mut dock);
+    }
+    let anchor = centre.map_or(pointer.x, |centre| dock.left + centre);
+    crate::menu::show(rows, anchor, dock.top, WINDOW_DPI.load(Ordering::SeqCst));
+}
+
+/// An entry of the menu was chosen.
+fn menu_chosen(window: HWND, id: usize) {
+    let entry = MENU_APP.with(|app| app.borrow_mut().take());
+    match (id, entry) {
         (MENU_OPEN, Some(entry)) => launch(&entry.launch),
         (MENU_PIN, Some(entry)) => {
             PINS.with(|pins| pins.borrow_mut().push(entry.to_pin()));
@@ -562,6 +567,7 @@ pub fn run() -> i32 {
     WINDOW_DPI.store(dpi, Ordering::SeqCst);
     WINDOW_WIDTH.store(bar.right - bar.left, Ordering::SeqCst);
     crate::preview::create(window, MESSAGE_PREVIEW_LEFT);
+    crate::menu::create(window, MESSAGE_MENU_CHOSEN);
     match Ui::new(window, create_tip_window(), dpi, bar.right - bar.left) {
         Ok(ui) => {
             UI.with(|slot| *slot.borrow_mut() = Some(ui));
@@ -830,6 +836,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             SetTimer(Some(window), PREVIEW_CLOSE_TIMER, 250, None);
             LRESULT(0)
         }
+        MESSAGE_MENU_CHOSEN => {
+            menu_chosen(window, wparam.0);
+            LRESULT(0)
+        }
         MESSAGE_PREVIEW_LEFT => {
             SetTimer(Some(window), PREVIEW_CLOSE_TIMER, 250, None);
             LRESULT(0)
@@ -845,6 +855,8 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         WM_LBUTTONDOWN => {
             let _ = KillTimer(Some(window), TIP_TIMER);
             dismiss();
+            // The bar never comes to the front, so a click on it has to close the menu itself.
+            crate::menu::hide();
             PANEL_AT_PRESS.store(panels::open().map(|panel| panel as u32).unwrap_or(0), Ordering::SeqCst);
             let (x, y) = pointer(lparam);
             let cell = with_ui(|ui| ui.hit(x, y)).flatten();
@@ -865,12 +877,14 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             let (x, y) = pointer(lparam);
             let _ = KillTimer(Some(window), TIP_TIMER);
             crate::preview::hide();
-            let target = with_ui(|ui| {
+            let found = with_ui(|ui| {
                 ui.hide_tip();
-                ui.hit(x, y).and_then(|index| ui.target(index).cloned())
+                let index = ui.hit(x, y)?;
+                Some((ui.target(index)?.clone(), ui.cell_centre(index)?))
             })
             .flatten();
-            context_menu(window, target);
+            let (target, centre) = found.unzip();
+            context_menu(window, target, centre);
             LRESULT(0)
         }
         WM_LBUTTONUP => {
