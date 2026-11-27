@@ -282,10 +282,14 @@ const MENU_UNPIN: usize = 3;
 const MENU_CLOSE: usize = 4;
 const MENU_TASK_MANAGER: usize = 90;
 const MENU_QUIT: usize = 99;
+/// Entries of the app's jump list are numbered from here.
+const MENU_JUMP: usize = 1000;
 
 thread_local! {
     /// The app whose menu is up, for when an entry of it is chosen.
     static MENU_APP: RefCell<Option<Entry>> = const { RefCell::new(None) };
+    /// The jump list entries of that menu, in the order of their numbers.
+    static MENU_JUMPS: RefCell<Vec<crate::jumplist::Item>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The right-click menu. On an app it is about that app, as on the Windows taskbar; anywhere
@@ -297,7 +301,39 @@ fn context_menu(window: HWND, target: Option<Target>, centre: Option<i32>) {
         _ => None,
     };
     let mut rows = Vec::new();
+    let mut jumps = Vec::new();
     if let Some(entry) = &entry {
+        // First what the app offers itself: recent files, its own groups, its tasks.
+        use crate::jumplist::Heading;
+        let (groups, _) = crate::jumplist::read(entry.app_id.as_deref(), &entry.exe);
+        for group in groups {
+            rows.push(Row::Heading(match group.heading {
+                Heading::Named(name) => name,
+                Heading::Recent => words::recent().into(),
+                Heading::Frequent => words::frequent().into(),
+                Heading::Tasks => words::tasks().into(),
+            }));
+            for item in group.items {
+                if item.separator {
+                    rows.push(Row::Line);
+                    continue;
+                }
+                // The icon it was given; else that of the file it opens; else the app's.
+                let there = |file: &str| !file.is_empty() && std::path::Path::new(file).exists();
+                let icon = if there(&item.icon.0) {
+                    Icon::At(item.icon.0.clone(), item.icon.1)
+                } else if there(&item.target) && !item.target.to_lowercase().contains("\\windowsapps\\") {
+                    Icon::Of(item.target.clone())
+                } else {
+                    Icon::Of(entry.icon.clone())
+                };
+                rows.push(Row::Entry { id: MENU_JUMP + jumps.len(), text: item.title.clone(), icon });
+                jumps.push(item);
+            }
+        }
+        if !rows.is_empty() {
+            rows.push(Row::Line);
+        }
         // The app itself: opens it, or one more window of it.
         rows.push(Row::Entry { id: MENU_OPEN, text: entry.name.clone(), icon: Icon::Of(entry.icon.clone()) });
         rows.push(if entry.pinned {
@@ -324,6 +360,7 @@ fn context_menu(window: HWND, target: Option<Target>, centre: Option<i32>) {
         rows.push(Row::Entry { id: MENU_QUIT, text: words::quit().into(), icon: Icon::Sign('\u{E7E8}') });
     }
     MENU_APP.with(|app| *app.borrow_mut() = entry);
+    MENU_JUMPS.with(|kept| *kept.borrow_mut() = jumps);
 
     let (mut pointer, mut dock) = (POINT::default(), RECT::default());
     unsafe {
@@ -337,7 +374,13 @@ fn context_menu(window: HWND, target: Option<Target>, centre: Option<i32>) {
 /// An entry of the menu was chosen.
 fn menu_chosen(window: HWND, id: usize) {
     let entry = MENU_APP.with(|app| app.borrow_mut().take());
+    let jumps = MENU_JUMPS.with(|kept| std::mem::take(&mut *kept.borrow_mut()));
     match (id, entry) {
+        (id, Some(entry)) if id >= MENU_JUMP => {
+            if let Some(item) = jumps.get(id - MENU_JUMP) {
+                crate::jumplist::open(item, &entry.exe);
+            }
+        }
         (MENU_OPEN, Some(entry)) => launch(&entry.launch),
         (MENU_PIN, Some(entry)) => {
             PINS.with(|pins| pins.borrow_mut().push(entry.to_pin()));
@@ -404,7 +447,7 @@ fn dump() {
         .map(|(target, x)| match target {
             Target::Start => serde_json::json!({ "kind": "start", "name": "Start", "pinned": false, "windows": 0, "x": x }),
             Target::Search => serde_json::json!({ "kind": "search", "name": "Search", "pinned": false, "windows": 0, "x": x }),
-            Target::App(e) => serde_json::json!({ "kind": "app", "name": e.name, "pinned": e.pinned, "windows": e.windows.len(), "x": x }),
+            Target::App(e) => serde_json::json!({ "kind": "app", "name": e.name, "pinned": e.pinned, "windows": e.windows.len(), "x": x, "exe": e.exe, "appId": e.app_id }),
         })
         .collect();
     let _ = std::fs::write(path, serde_json::to_string_pretty(&list).unwrap_or_default());

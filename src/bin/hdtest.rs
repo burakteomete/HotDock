@@ -370,8 +370,78 @@ fn shown_apps(run: &Run) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// Whether Windows can take the icon with this number out of this file.
+fn icon_can_be_read(icon: &(String, i32)) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
+    if icon.0.is_empty() {
+        return false;
+    }
+    let file = hotdock::wide(&icon.0);
+    let mut small = HICON::default();
+    unsafe {
+        let _ = windows::Win32::UI::Shell::SHDefExtractIconW(windows::core::PCWSTR(file.as_ptr()), icon.1, 0, None, Some(&mut small), (20 << 16) | 20);
+        let read = !small.is_invalid();
+        if read {
+            let _ = DestroyIcon(small);
+        }
+        read
+    }
+}
+
+/// What the jump list of each app on the dock holds: how many entries under which heading.
+/// Only counts; the entries themselves (file names, pages) stay out of the report.
+fn jump_lists(run: &mut Run) {
+    use hotdock::jumplist::Heading;
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    }
+    let mut apps = Vec::new();
+    for app in shown_apps(run).into_iter().filter(|app| app["kind"] == json!("app")) {
+        let started = Instant::now();
+        let (groups, notes) = hotdock::jumplist::read(app["appId"].as_str(), app["exe"].as_str().unwrap_or(""));
+        let groups: Vec<Value> = groups
+            .iter()
+            .map(|group| {
+                let heading = match &group.heading {
+                    Heading::Named(name) => format!("own: {name}"),
+                    Heading::Recent => "recent".into(),
+                    Heading::Frequent => "frequent".into(),
+                    Heading::Tasks => "tasks".into(),
+                };
+                json!({
+                    "heading": heading,
+                    "entries": group.items.len(),
+                    "untitled": group.items.iter().filter(|item| item.title.is_empty() && !item.separator).count(),
+                    "withIcon": group.items.iter().filter(|item| !item.icon.0.is_empty()).count(),
+                    "iconsRead": group.items.iter().filter(|item| icon_can_be_read(&item.icon)).count(),
+                    "targets": group.items.iter().filter(|item| Path::new(&item.target).exists()).count(),
+                    "numberedIcons": group.items.iter().filter(|item| item.icon.1 != 0).count(),
+                    "lines": group.items.iter().filter(|item| item.separator).count(),
+                    // The kind of each icon file: for a program its name, otherwise only its ending.
+                    "icons": group.items.iter().map(|item| {
+                        let file = Path::new(&item.icon.0);
+                        let ending = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                        let shown = if ending == "exe" || ending == "dll" {
+                            file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                        } else {
+                            format!("*.{ending}")
+                        };
+                        format!("{shown} #{} {}", item.icon.1, if file.exists() { "there" } else { "missing" })
+                    }).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        apps.push(json!({
+            "app": app["name"], "id": notes.app_id, "ownFile": notes.own_file, "fileStart": notes.file_start,
+            "stopped": notes.stopped, "groups": groups, "ms": started.elapsed().as_millis() as u64,
+        }));
+    }
+    run.scenes.push(json!({ "name": "jumpLists", "lists": apps }));
+}
+
 fn clicks(run: &mut Run) {
     let Some(dock) = probe::take().dock_rect else { return };
+    jump_lists(run);
     let Some(window) = open_test_window() else {
         run.errors.push("clicks: the test window could not be opened".into());
         return;
@@ -479,6 +549,16 @@ fn menus(run: &mut Run, dock: [i32; 4]) {
         if open(run, cell, "app") {
             press_escape();
             run.check("menus", "app: Esc did not close the menu", wait_until(2000, || menu_rect().is_none()).is_some());
+        }
+        // An app with a jump list: Terminal's holds only its profiles, Explorer's the usual folders.
+        let listed = ["Terminal", "File Explorer"]
+            .iter()
+            .find_map(|name| shown_apps(run).into_iter().find(|app| app["name"] == json!(name)));
+        if let Some(app) = listed {
+            if open(run, (dock[0] + app["x"].as_i64().unwrap_or(0) as i32, cell.1), "jumplist") {
+                press_escape();
+                run.check("menus", "jump list: Esc did not close the menu", wait_until(2000, || menu_rect().is_none()).is_some());
+            }
         }
         // A free spot of the bar, well to the right of the apps.
         if open(run, (dock[2] - 300, cell.1), "bar") {

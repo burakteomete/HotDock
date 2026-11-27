@@ -24,8 +24,10 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
 };
+use windows::Win32::UI::Shell::SHDefExtractIconW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, PostMessageW, RegisterClassExW,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DrawIconEx, GetClientRect, PostMessageW,
+    RegisterClassExW, DI_NORMAL, HICON,
     SetForegroundWindow, SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_SHOWWINDOW, SW_HIDE,
     WA_INACTIVE, WM_ACTIVATE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
     WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -56,6 +58,8 @@ pub enum Icon {
     Sign(char),
     /// The icon Windows shows for this file (or shell name).
     Of(String),
+    /// One of the icons inside a file, by its number.
+    At(String, i32),
 }
 
 pub enum Row {
@@ -71,6 +75,8 @@ struct Placed {
     /// The entry's icon as a bitmap, or 0.
     picture: isize,
     picture_size: i32,
+    /// The entry's icon as an icon handle, or 0.
+    handle: isize,
 }
 
 #[derive(Default)]
@@ -203,13 +209,30 @@ pub fn show(rows: Vec<Row>, anchor_x: i32, dock_top: i32, dpi: u32) {
         let mut top = px(EDGE);
         for row in rows {
             let height = if matches!(row, Row::Line) { px(LINE_ROW) } else { px(ROW) };
-            let (mut picture, picture_size) = (0, px(ICON));
-            if let Row::Entry { icon: Icon::Of(path), .. } = &row {
-                if let Some(pixels) = icons::load(path, picture_size as u32) {
-                    picture = bitmap(&pixels, picture_size);
+            let (mut picture, mut handle, picture_size) = (0, 0, px(ICON));
+            match &row {
+                Row::Entry { icon: Icon::Of(path), .. } => {
+                    if let Some(pixels) = icons::load(path, picture_size as u32) {
+                        picture = bitmap(&pixels, picture_size);
+                    }
                 }
+                Row::Entry { icon: Icon::At(path, number), .. } => {
+                    let file = crate::wide(path);
+                    let mut small = HICON::default();
+                    // The size asked for is two numbers in one: the large icon's and the small one's.
+                    let sizes = ((picture_size as u32) << 16) | picture_size as u32;
+                    let _ = unsafe { SHDefExtractIconW(PCWSTR(file.as_ptr()), *number, 0, None, Some(&mut small), sizes) };
+                    handle = small.0 as isize;
+                    // Not a file with icons inside: the icon Windows shows for the file itself.
+                    if handle == 0 {
+                        if let Some(pixels) = icons::load(path, picture_size as u32) {
+                            picture = bitmap(&pixels, picture_size);
+                        }
+                    }
+                }
+                _ => {}
             }
-            state.rows.push(Placed { row, rect: RECT { left: 0, top, right: width, bottom: top + height }, picture, picture_size });
+            state.rows.push(Placed { row, rect: RECT { left: 0, top, right: width, bottom: top + height }, picture, picture_size, handle });
             top += height;
         }
         let height = top + px(EDGE);
@@ -224,7 +247,8 @@ pub fn show(rows: Vec<Row>, anchor_x: i32, dock_top: i32, dpi: u32) {
             .max(screen.rcMonitor.left + px(8.0));
         let popup = HWND(state.popup as _);
         unsafe {
-            let _ = SetWindowPos(popup, Some(HWND_TOPMOST), left, dock_top - height - px(8.0), width, height, SWP_SHOWWINDOW);
+            let top = (dock_top - height - px(8.0)).max(screen.rcMonitor.top + px(8.0));
+            let _ = SetWindowPos(popup, Some(HWND_TOPMOST), left, top, width, height, SWP_SHOWWINDOW);
             let _ = InvalidateRect(Some(popup), None, false);
         }
         Some(popup)
@@ -250,6 +274,9 @@ fn release(state: &mut State) {
         for placed in state.rows.drain(..) {
             if placed.picture != 0 {
                 let _ = DeleteObject(HBITMAP(placed.picture as _).into());
+            }
+            if placed.handle != 0 {
+                let _ = DestroyIcon(HICON(placed.handle as _));
             }
         }
         for font in [&mut state.text_font, &mut state.quiet_font, &mut state.sign_font] {
@@ -330,13 +357,16 @@ fn draw(context: HDC, client: &RECT, state: &State) {
                             let mut sign: Vec<u16> = sign.to_string().encode_utf16().collect();
                             DrawTextW(context, &mut sign, &mut area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                         }
-                        Icon::Of(_) if placed.picture != 0 => {
+                        Icon::Of(_) | Icon::At(..) if placed.picture != 0 => {
                             let memory = CreateCompatibleDC(Some(context));
                             let old = SelectObject(memory, HBITMAP(placed.picture as _).into());
                             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
                             let _ = AlphaBlend(context, icon_left, icon_top, size, size, memory, 0, 0, placed.picture_size, placed.picture_size, blend);
                             SelectObject(memory, old);
                             let _ = DeleteDC(memory);
+                        }
+                        Icon::At(..) if placed.handle != 0 => {
+                            let _ = DrawIconEx(context, icon_left, icon_top, HICON(placed.handle as _), size, size, 0, None, DI_NORMAL);
                         }
                         _ => {}
                     }

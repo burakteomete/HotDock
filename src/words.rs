@@ -38,3 +38,15 @@ pub fn task_manager() -> &'static str {
 pub fn quit() -> &'static str {
     if turkish() { "HotDock'u kapat" } else { "Quit HotDock" }
 }
+
+pub fn recent() -> &'static str {
+    if turkish() { "En Son" } else { "Recent" }
+}
+
+pub fn frequent() -> &'static str {
+    if turkish() { "Sık Kullanılan" } else { "Frequent" }
+}
+
+pub fn tasks() -> &'static str {
+    if turkish() { "Görevler" } else { "Tasks" }
+}
