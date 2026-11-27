@@ -45,6 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::apps::{self, Entry, Pin};
 use crate::ui::{Target, Ui};
+use crate::panels::{self, Panel};
 use crate::{instance, journal, log, taskbar, tracker, watchdog, wide, words};
 
 pub const WINDOW_CLASS: PCWSTR = w!("HotDockBar");
@@ -67,33 +68,29 @@ const TIP_TIMER: usize = 4;
 const TIP_DELAY_MS: u32 = 450;
 const TIP_CLASS: PCWSTR = w!("HotDockTip");
 
-/// Whether Windows Search is the window in front, and when it last stopped being so.
-static SEARCH_IN_FRONT: AtomicBool = AtomicBool::new(false);
-static SEARCH_LEFT_AT: AtomicU64 = AtomicU64::new(0);
-/// Whether Search was in front when the button went down on the dock.
-static SEARCH_AT_PRESS: AtomicBool = AtomicBool::new(false);
+/// Which panel (0: none) was open when the button went down on the dock.
+static PANEL_AT_PRESS: AtomicU32 = AtomicU32::new(0);
 
-fn is_search(window: HWND) -> bool {
-    tracker::program_of(window).is_some_and(|program| {
-        let program = program.to_ascii_lowercase();
-        program.ends_with("\\searchhost.exe") || program.ends_with("\\searchapp.exe")
-    })
-}
-
-/// A click on Search. Search closes by itself the moment anything else is clicked, the dock
-/// included, so a click while it is open must not open it again.
-fn toggle_search() {
-    unsafe {
-        if is_search(GetForegroundWindow()) {
-            press(&[VK_ESCAPE]);
-        } else if SEARCH_AT_PRESS.load(Ordering::SeqCst)
-            || GetTickCount64().saturating_sub(SEARCH_LEFT_AT.load(Ordering::SeqCst)) < 700
-        {
-            // This very click closed it.
-        } else {
-            press(&[VK_LWIN, VK_S]);
+/// A click on Start or Search: open it, or close it if it is open. A panel that was open
+/// when the button went down and is gone by the time it comes up was closed by that very
+/// press (Windows closes them on a click elsewhere), so the release must not open it again.
+fn toggle(panel: Panel) {
+    let open = panels::open();
+    let closed_by_this_click = PANEL_AT_PRESS.load(Ordering::SeqCst) == panel as u32;
+    let action = if open == Some(panel) {
+        // Still open: close it.
+        press(&[VK_ESCAPE]);
+        "close"
+    } else if closed_by_this_click {
+        "leave closed"
+    } else {
+        match panel {
+            Panel::Start => press(&[VK_LWIN]),
+            Panel::Search => press(&[VK_LWIN, VK_S]),
         }
-    }
+        "open"
+    };
+    log::info(&format!("{panel:?} button: {action} (open: {open:?})."));
 }
 
 unsafe extern "system" fn tip_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -168,12 +165,6 @@ unsafe extern "system" fn windows_changed(
 ) {
     if object != 0 {
         return;
-    }
-    if event == EVENT_SYSTEM_FOREGROUND {
-        let search = is_search(window);
-        if SEARCH_IN_FRONT.swap(search, Ordering::SeqCst) && !search {
-            SEARCH_LEFT_AT.store(GetTickCount64(), Ordering::SeqCst);
-        }
     }
     // Most of these are about buttons and panes inside windows. Only two kinds matter:
     // a window we show going away, and a top-level window appearing or coming forward.
@@ -813,7 +804,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         WM_LBUTTONDOWN => {
             let _ = KillTimer(Some(window), TIP_TIMER);
             with_ui(|ui| ui.hide_tip());
-            SEARCH_AT_PRESS.store(is_search(GetForegroundWindow()), Ordering::SeqCst);
+            PANEL_AT_PRESS.store(panels::open().map(|panel| panel as u32).unwrap_or(0), Ordering::SeqCst);
             let (x, y) = pointer(lparam);
             let cell = with_ui(|ui| ui.hit(x, y)).flatten();
             PRESSED_CELL.store(cell.map(|index| index as i32).unwrap_or(-1), Ordering::SeqCst);
@@ -856,8 +847,8 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             // Decide inside, act outside: starting or switching apps can send this window messages.
             let clicked = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.target(index).cloned())).flatten();
             match clicked {
-                Some(Target::Start) => press(&[VK_LWIN]),
-                Some(Target::Search) => toggle_search(),
+                Some(Target::Start) => toggle(Panel::Start),
+                Some(Target::Search) => toggle(Panel::Search),
                 Some(Target::App(entry)) => {
                     activate(&entry);
                     refresh_soon();

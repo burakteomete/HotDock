@@ -133,7 +133,10 @@ fn click(x: i32, y: i32) {
     unsafe {
         let _ = SetCursorPos(x, y);
         std::thread::sleep(Duration::from_millis(120));
-        SendInput(&[press(MOUSEEVENTF_LEFTDOWN), press(MOUSEEVENTF_LEFTUP)], std::mem::size_of::<INPUT>() as i32);
+        // Held for a moment, as a finger would.
+        SendInput(&[press(MOUSEEVENTF_LEFTDOWN)], std::mem::size_of::<INPUT>() as i32);
+        std::thread::sleep(Duration::from_millis(90));
+        SendInput(&[press(MOUSEEVENTF_LEFTUP)], std::mem::size_of::<INPUT>() as i32);
     }
 }
 
@@ -411,7 +414,8 @@ fn clicks(run: &mut Run) {
     run.check("clicks", "the app stayed on the dock after its window closed", gone.is_some());
     scene["goneAfterMs"] = json!(gone);
     run.scenes.push(scene);
-    search_toggle(run, dock);
+    panel_toggle(run, dock, "start", hotdock::panels::Panel::Start);
+    panel_toggle(run, dock, "search", hotdock::panels::Panel::Search);
     drag_reorder(run, dock);
 }
 
@@ -491,17 +495,24 @@ fn drag_reorder(run: &mut Run, dock: [i32; 4]) {
     run.scenes.push(json!({ "name": "drag", "before": names(&before), "after": names(&after), "restored": names(&restored) }));
 }
 
-fn search_is_front() -> bool {
-    hotdock::tracker::program_of(unsafe { GetForegroundWindow() }).is_some_and(|program| {
-        let program = program.to_ascii_lowercase();
-        program.ends_with("\\searchhost.exe") || program.ends_with("\\searchapp.exe")
-    })
+fn press_escape() {
+    let key = |up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT { wVk: VK_ESCAPE, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() },
+        },
+    };
+    unsafe {
+        SendInput(&[key(false), key(true)], std::mem::size_of::<INPUT>() as i32);
+    }
 }
 
-/// The Search button: one click opens Windows Search, the next one closes it and it stays closed.
-fn search_toggle(run: &mut Run, dock: [i32; 4]) {
-    let Some(button) = shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("search")) else {
-        run.errors.push("search: the dock has no Search button".into());
+/// The Start and Search buttons, several times over and at two speeds: a click opens the
+/// panel, the next one closes it, and it stays closed.
+fn panel_toggle(run: &mut Run, dock: [i32; 4], kind: &str, panel: hotdock::panels::Panel) {
+    let is_open = || hotdock::panels::open() == Some(panel);
+    let Some(button) = shown_apps(run).into_iter().find(|cell| cell["kind"] == json!(kind)) else {
+        run.errors.push(format!("{kind}: the dock has no such button"));
         return;
     };
     let x = dock[0] + button["x"].as_i64().unwrap_or(0) as i32;
@@ -510,31 +521,28 @@ fn search_toggle(run: &mut Run, dock: [i32; 4]) {
     unsafe {
         let _ = GetCursorPos(&mut before);
     }
-    click(x, y);
-    let opened = wait_until(4000, search_is_front);
-    run.check("search", "a click did not open Windows Search", opened.is_some());
-    wait_until(700, || false);
-    click(x, y);
-    let closed = wait_until(3000, || !search_is_front());
-    run.check("search", "a second click did not close Windows Search", closed.is_some());
-    // ...and it must not come straight back.
-    let reopened = wait_until(1500, search_is_front);
-    run.check("search", "Windows Search opened again after the second click", reopened.is_none());
-    if search_is_front() {
-        let key = |up: bool| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT { wVk: VK_ESCAPE, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() },
-            },
-        };
-        unsafe {
-            SendInput(&[key(false), key(true)], std::mem::size_of::<INPUT>() as i32);
+    let mut rounds = Vec::new();
+    // How long the panel is left open, and how long closed, before the next click.
+    for (round, (open_for, closed_for)) in [(700, 900), (250, 350), (120, 150), (700, 100)].into_iter().enumerate() {
+        click(x, y);
+        let opened = wait_until(4000, is_open);
+        run.check(kind, &format!("round {round}: a click did not open the panel"), opened.is_some());
+        wait_until(open_for, || false);
+        click(x, y);
+        let closed = wait_until(3000, || !is_open());
+        run.check(kind, &format!("round {round}: a second click did not close the panel"), closed.is_some());
+        let reopened = wait_until(closed_for, is_open);
+        run.check(kind, &format!("round {round}: the panel opened again after the second click"), reopened.is_none());
+        rounds.push(json!({ "openedAfterMs": opened, "closedAfterMs": closed, "reopened": reopened.is_some() }));
+        if is_open() {
+            press_escape();
+            wait_until(600, || false);
         }
     }
     unsafe {
         let _ = SetCursorPos(before.x, before.y);
     }
-    run.scenes.push(json!({ "name": "search", "openedAfterMs": opened, "closedAfterMs": closed, "reopened": reopened.is_some() }));
+    run.scenes.push(json!({ "name": kind, "rounds": rounds }));
 }
 
 fn scenes(run: &mut Run, baseline: &Probe) {
