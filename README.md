@@ -1,15 +1,24 @@
 # HotDock
 
-A dock for Windows 11 that takes the place of the taskbar: a floating glass bar with
-your apps and a row of small widgets. Written in Rust, drawn natively, no telemetry.
+A dock for Windows 11 that takes the place of the taskbar.
 
-> **Status: early.** The foundation is in place and tested; the dock itself is still a
-> plain placeholder strip. Do not expect a usable dock yet.
+I made this for myself. I wanted a floating glass dock with my apps and a few small
+widgets on it, I wanted to know exactly what it does on my machine, and I wanted it to
+feel smooth on a 144 Hz screen. It is built around how I use my own computer: two
+monitors, Unity, Photoshop, Steam games and Wallpaper Engine all have to keep working.
+
+It turned out well enough that I am putting it here. If it is useful to you, take it.
+It is not a product, there is no roadmap promise and no support, but issues and ideas
+are welcome.
+
+> **Status: early.** This is a from-scratch rewrite in Rust of the dock I use every day.
+> The foundation is done and tested; the dock itself is still a plain placeholder strip,
+> so there is nothing to use yet.
 
 ## What works today
 
-HotDock replaces the Windows taskbar, so the first thing it has to get right is giving
-it back. Whatever happens to HotDock, you are never left without a taskbar:
+A dock that hides the taskbar has to be able to give it back, so that came first.
+Whatever happens to HotDock, you are never left without a taskbar:
 
 - Before the taskbar is touched, HotDock writes down how to restore it.
 - A normal exit, a Windows sign-out or a crash inside HotDock restores it at once.
@@ -19,15 +28,22 @@ it back. Whatever happens to HotDock, you are never left without a taskbar:
 - Starting HotDock twice does not start a second dock.
 - Rescue switch: `hotdock.exe --restore` brings the Windows taskbar back no matter what.
 
-## Roadmap
+## What comes next
 
-1. **Foundation** (done): single instance, taskbar takeover and restore, watchdog.
-2. **Dock core**: pinned and running apps, window previews, drag to reorder, jump lists.
-3. **Shell pieces**: system tray, Start / Search / Quick Settings above the dock, more
-   than one monitor, full-screen apps.
-4. **Widgets**: media, system gauges, Claude usage (read-only), GitHub activity, calendar.
-5. **Settings** and a widget gallery.
-6. **Release**: installer and signed-off builds from CI.
+Roughly in this order, as I find the time:
+
+1. **The dock itself**: pinned and running apps, window previews, drag to reorder.
+2. **Shell pieces**: system tray, Start / Search / Quick Settings above the dock, a
+   second monitor, full-screen apps.
+3. **Widgets**: media, system gauges, Claude usage (read-only), GitHub activity, calendar.
+4. **Settings** and a widget gallery.
+5. **A proper release** you can install.
+
+## How it is made
+
+The design, the decisions and the testing are mine. The code is written together with
+Claude (Anthropic's AI), which is why it shows up as a co-author on the commits. Every
+change is built and tested on my own machine before it lands here.
 
 ## Building
 
@@ -55,11 +71,12 @@ The log stays on your machine (`%LOCALAPPDATA%\HotDock\log.txt`).
 
 ## Türkçe
 
-HotDock, Windows 11'de görev çubuğunun yerini alan bir dock: uygulamalarınız ve küçük
-widget'lar için yüzen bir cam bar. Rust ile yazılıyor, telemetri yok. Proje henüz
-başlangıç aşamasında: şimdilik temel güvenlik kısmı hazır (HotDock nasıl kapanırsa
-kapansın Windows görev çubuğu geri gelir), dock'un kendisi sırada.
+HotDock'u kendim için yaptım: Windows 11'de görev çubuğunun yerini alan, uygulamalarımın
+ve birkaç küçük widget'ın durduğu bir dock. Güzel olunca buraya koydum; işine yarayan
+alıp kullanabilir. Bir ürün değil, destek sözü yok. Şu an Rust ile baştan yazılıyor ve
+erken aşamada: temel güvenlik kısmı hazır (HotDock nasıl kapanırsa kapansın Windows
+görev çubuğu geri gelir), dock'un kendisi sırada.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE): use it, change it, share it; just keep the license file.
