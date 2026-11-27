@@ -6,11 +6,15 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::Mutex;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetForegroundWindow, IsWindow, IsWindowVisible};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetForegroundWindow, GetWindowRect, IsWindow, IsWindowVisible, SetWindowPos,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+};
 
 use crate::tracker;
 
@@ -64,5 +68,53 @@ pub fn open() -> Option<Panel> {
         return Some(Panel::Start);
     }
     let front = unsafe { GetForegroundWindow() };
-    program_is(front, &["\\searchhost.exe", "\\searchapp.exe"]).then_some(Panel::Search)
+    program_is(front, SEARCH_PROGRAMS).then_some(Panel::Search)
+}
+
+const SEARCH_PROGRAMS: &[&str] = &["\\searchhost.exe", "\\searchapp.exe"];
+
+/// Panels that were moved, with where Windows had put them (left, top).
+static MOVED: Mutex<Vec<(isize, i32, i32)>> = Mutex::new(Vec::new());
+
+/// Windows opens Search where its own taskbar would be. With the search box shown on the
+/// taskbar the panel reaches down to the edge of the screen, over the bar (and over the
+/// button that opened it, which then cannot close it). This lifts an open Search panel so
+/// that it sits on top of the bar. `bar` is the bar's place: left, top, right, bottom.
+///
+/// Returns whether Search is open.
+pub fn keep_search_above(bar: [i32; 4]) -> bool {
+    unsafe {
+        let front = GetForegroundWindow();
+        if front.is_invalid() || !program_is(front, SEARCH_PROGRAMS) {
+            return false;
+        }
+        let mut place = RECT::default();
+        if GetWindowRect(front, &mut place).is_err() {
+            return true;
+        }
+        let over_bar = place.bottom > bar[1] && place.top < bar[3] && place.right > bar[0] && place.left < bar[2];
+        if over_bar {
+            if let Ok(mut moved) = MOVED.lock() {
+                if !moved.iter().any(|(window, _, _)| *window == front.0 as isize) {
+                    moved.push((front.0 as isize, place.left, place.top));
+                }
+            }
+            let lift = place.bottom - bar[1];
+            let _ = SetWindowPos(front, None, place.left, place.top - lift, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        true
+    }
+}
+
+/// Puts moved panels back where Windows had them; they outlive the dock.
+pub fn restore_moved() {
+    let Ok(mut moved) = MOVED.lock() else { return };
+    for (window, left, top) in moved.drain(..) {
+        let window = HWND(window as _);
+        unsafe {
+            if IsWindow(Some(window)).as_bool() {
+                let _ = SetWindowPos(window, None, left, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
 }

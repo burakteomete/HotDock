@@ -70,6 +70,11 @@ const TIP_DELAY_MS: u32 = 450;
 const PREVIEW_CLOSE_TIMER: usize = 5;
 const MESSAGE_PREVIEW_LEFT: u32 = WM_APP + 4;
 const MESSAGE_MENU_CHOSEN: u32 = WM_APP + 5;
+/// While Search is open: keeps its panel on top of the bar. Fast at first, because Windows
+/// places the panel while it slides in, then now and then.
+const PANEL_TIMER: usize = 6;
+const PANEL_FAST_MS: u64 = 700;
+static PANEL_FAST_UNTIL: AtomicU64 = AtomicU64::new(0);
 const TIP_CLASS: PCWSTR = w!("HotDockTip");
 
 /// Which panel (0: none) was open when the button went down on the dock.
@@ -90,7 +95,10 @@ fn toggle(panel: Panel) {
     } else {
         match panel {
             Panel::Start => press(&[VK_LWIN]),
-            Panel::Search => press(&[VK_LWIN, VK_S]),
+            Panel::Search => {
+                press(&[VK_LWIN, VK_S]);
+                watch_panels();
+            }
         }
         "open"
     };
@@ -181,6 +189,32 @@ unsafe extern "system" fn windows_changed(
     if relevant {
         refresh_soon();
     }
+    if event == EVENT_SYSTEM_FOREGROUND {
+        watch_panels();
+    }
+}
+
+/// Search may be opening: put its panel above the bar and keep an eye on it for a while.
+fn watch_panels() {
+    let window = DOCK_WINDOW.load(Ordering::SeqCst);
+    if window == 0 || CLEANED_UP.load(Ordering::SeqCst) {
+        return;
+    }
+    let window = HWND(window as _);
+    unsafe {
+        PANEL_FAST_UNTIL.store(GetTickCount64() + PANEL_FAST_MS, Ordering::SeqCst);
+        place_panels(window);
+        SetTimer(Some(window), PANEL_TIMER, 15, None);
+    }
+}
+
+/// Returns whether Search is open.
+fn place_panels(window: HWND) -> bool {
+    let mut bar = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(window, &mut bar);
+    }
+    panels::keep_search_above([bar.left, bar.top, bar.right, bar.bottom])
 }
 
 fn refresh_soon() {
@@ -799,11 +833,13 @@ fn clean_up(window: HWND) {
     unsafe {
         let _ = KillTimer(Some(window), KEEP_HIDDEN_TIMER);
         let _ = KillTimer(Some(window), UNSETTLED_TIMER);
+        let _ = KillTimer(Some(window), PANEL_TIMER);
         if APPBAR_REGISTERED.swap(false, Ordering::SeqCst) {
             let mut data = appbar_data(window);
             SHAppBarMessage(ABM_REMOVE, &mut data);
         }
     }
+    panels::restore_moved();
     taskbar::restore();
     watchdog::mark_clean_exit(CLEAN_EXIT_EVENT.load(Ordering::SeqCst));
 }
@@ -963,6 +999,16 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_TIMER if wparam.0 == KEEP_HIDDEN_TIMER => {
             taskbar::keep_hidden();
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == PANEL_TIMER => {
+            let fast = GetTickCount64() < PANEL_FAST_UNTIL.load(Ordering::SeqCst);
+            let open = !CLEANED_UP.load(Ordering::SeqCst) && place_panels(window);
+            if !open && !fast {
+                let _ = KillTimer(Some(window), PANEL_TIMER);
+            } else if !fast {
+                SetTimer(Some(window), PANEL_TIMER, 250, None);
+            }
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == UNSETTLED_TIMER => {

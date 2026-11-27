@@ -796,6 +796,7 @@ fn panel_toggle(run: &mut Run, dock: [i32; 4], kind: &str, panel: hotdock::panel
             let _ = GetWindowRect(GetForegroundWindow(), &mut place);
         }
         let covers_button = x >= place.left && x < place.right && y >= place.top && y < place.bottom;
+        run.check(kind, &format!("round {round}: the panel lies over its button on the bar"), !covers_button);
         placed.push(json!({ "panel": [place.left, place.top, place.right, place.bottom], "button": [x, y], "coversButton": covers_button }));
         click(x, y);
         let closed = wait_until(3000, || !is_open());
