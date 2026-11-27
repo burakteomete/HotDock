@@ -4,6 +4,7 @@
 //! `--watchdog`, the small guard process that brings the Windows taskbar back if the
 //! dock dies); `bin/hdtest.rs` is the test program that starts, kills and inspects it.
 
+pub mod appid;
 pub mod apps;
 pub mod dock;
 pub mod gfx;

@@ -21,35 +21,40 @@ pub struct AppWindow {
     pub hwnd: isize,
     /// Full path of the program the window belongs to.
     pub exe: String,
+    /// Its application id, if the window or its (packaged) program has one.
+    pub app_id: Option<String>,
 }
 
-/// Program paths by process id: asking Windows for them on every look would be wasteful.
-static PATHS: Mutex<Option<HashMap<u32, String>>> = Mutex::new(None);
+/// What was found out about a window the last time: asking again on every look would be wasteful.
+static KNOWN: Mutex<Option<HashMap<isize, (u32, String, Option<String>)>>> = Mutex::new(None);
 
-fn process_path(pid: u32) -> Option<String> {
-    if let Ok(mut cache) = PATHS.lock() {
-        if let Some(path) = cache.get_or_insert_with(HashMap::new).get(&pid) {
-            return Some(path.clone());
+/// The program path and application id behind a window of process `pid`.
+fn identify(window: HWND, pid: u32) -> Option<(String, Option<String>)> {
+    if let Ok(mut known) = KNOWN.lock() {
+        if let Some((owner, exe, app_id)) = known.get_or_insert_with(HashMap::new).get(&(window.0 as isize)) {
+            if *owner == pid {
+                return Some((exe.clone(), app_id.clone()));
+            }
         }
     }
-    let path = unsafe {
+    let (exe, process_id) = unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buffer = [0u16; 1024];
         let mut length = buffer.len() as u32;
         let result = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut length);
+        let process_id = crate::appid::of_process(process);
         let _ = CloseHandle(process);
         result.ok()?;
-        String::from_utf16_lossy(&buffer[..length as usize])
+        (String::from_utf16_lossy(&buffer[..length as usize]), process_id)
     };
-    if let Ok(mut cache) = PATHS.lock() {
-        let cache = cache.get_or_insert_with(HashMap::new);
-        // Process ids are reused; do not let the cache grow without end.
-        if cache.len() > 512 {
-            cache.clear();
-        }
-        cache.insert(pid, path.clone());
+    // The window's own id wins; a packaged program's id covers windows that carry none.
+    let app_id = crate::appid::of_window(window).or(process_id);
+    if let Ok(mut known) = KNOWN.lock() {
+        known
+            .get_or_insert_with(HashMap::new)
+            .insert(window.0 as isize, (pid, exe.clone(), app_id.clone()));
     }
-    Some(path)
+    Some((exe, app_id))
 }
 
 /// Shell surfaces that look like application windows but are not.
@@ -92,8 +97,8 @@ unsafe extern "system" fn consider(window: HWND, param: LPARAM) -> BOOL {
     if pid == 0 || pid == std::process::id() {
         return BOOL(1);
     }
-    if let Some(exe) = process_path(pid) {
-        list.push(AppWindow { hwnd: window.0 as isize, exe });
+    if let Some((exe, app_id)) = identify(window, pid) {
+        list.push(AppWindow { hwnd: window.0 as isize, exe, app_id });
     }
     BOOL(1)
 }
@@ -103,6 +108,12 @@ pub fn snapshot() -> Vec<AppWindow> {
     let mut list: Vec<AppWindow> = Vec::new();
     unsafe {
         let _ = EnumWindows(Some(consider), LPARAM(&mut list as *mut _ as isize));
+    }
+    // Forget windows that are gone, so a reused handle is looked at afresh.
+    if let Ok(mut known) = KNOWN.lock() {
+        if let Some(known) = known.as_mut() {
+            known.retain(|window, _| list.iter().any(|open| open.hwnd == *window));
+        }
     }
     list
 }

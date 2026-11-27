@@ -271,6 +271,7 @@ fn main() {
     std::env::set_var("HOTDOCK_DUMP", folder.join("dock.json"));
     let _ = std::fs::remove_file(folder.join("dock.json"));
     let baseline = probe::take();
+    old_settings_shape(&folder);
 
     if !run.exe.exists() {
         run.errors.push("hotdock.exe is not next to hdtest.exe".into());
@@ -308,6 +309,52 @@ fn main() {
     let _ = std::fs::copy(paths::log_file(), folder.join("log.txt"));
     println!("{text}");
     std::process::exit(if report["ok"] == json!(true) { 0 } else { 1 });
+}
+
+/// The names and types inside a JSON value, without the values: enough to learn how a
+/// settings file is laid out without copying what is in it.
+fn shape(value: &Value, depth: u32) -> Value {
+    match value {
+        Value::Object(map) if depth > 0 => {
+            Value::Object(map.iter().map(|(key, inner)| (key.clone(), shape(inner, depth - 1))).collect())
+        }
+        Value::Array(items) => json!([items.len(), items.first().map(|first| shape(first, depth.saturating_sub(1)))]),
+        Value::Object(_) => json!("object"),
+        Value::String(_) => json!("string"),
+        Value::Number(_) => json!("number"),
+        Value::Bool(_) => json!("bool"),
+        Value::Null => Value::Null,
+    }
+}
+
+/// One-off groundwork for importing pins and order from the earlier HotDock: which files
+/// its settings folder holds and how the JSON ones are laid out.
+fn old_settings_shape(folder: &Path) {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+    let Ok(files) = std::fs::read_dir(Path::new(&local).join("OpenTaskbar")) else { return };
+    let mut found = Vec::new();
+    for file in files.filter_map(|file| file.ok()) {
+        let path = file.path();
+        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut entry = json!({ "file": file.file_name().to_string_lossy(), "bytes": size });
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) && size < 4_000_000 {
+            if let Some(value) = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok())
+            {
+                entry["shape"] = shape(&value, 3);
+                // The two lists that say what sits on the dock and in which order.
+                for key in ["PinOrder", "DockItemOrder"] {
+                    entry[key] = value.get(key).cloned().unwrap_or(Value::Null);
+                }
+            }
+        }
+        found.push(entry);
+    }
+    let _ = std::fs::write(
+        folder.join("old-settings-shape.json"),
+        serde_json::to_string_pretty(&found).unwrap_or_default(),
+    );
 }
 
 /// What the dock says it shows: its apps, each with the middle of its button.
