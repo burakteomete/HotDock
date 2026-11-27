@@ -1,0 +1,20 @@
+//! HotDock: a dock for Windows that takes the place of the taskbar.
+//!
+//! This crate is the whole application. `main.rs` is the dock itself (and, with
+//! `--watchdog`, the small guard process that brings the Windows taskbar back if the
+//! dock dies); `bin/hdtest.rs` is the test program that starts, kills and inspects it.
+
+pub mod dock;
+pub mod instance;
+pub mod journal;
+pub mod log;
+pub mod paths;
+pub mod probe;
+pub mod process;
+pub mod taskbar;
+pub mod watchdog;
+
+/// Null-terminated UTF-16 copy of `text` for Win32 calls.
+pub fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
