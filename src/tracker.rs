@@ -57,6 +57,21 @@ fn identify(window: HWND, pid: u32) -> Option<(String, Option<String>)> {
     Some((exe, app_id))
 }
 
+/// Full path of the program a window belongs to.
+pub fn program_of(window: HWND) -> Option<String> {
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buffer = [0u16; 1024];
+        let mut length = buffer.len() as u32;
+        let result = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut length);
+        let _ = CloseHandle(process);
+        result.ok()?;
+        Some(String::from_utf16_lossy(&buffer[..length as usize]))
+    }
+}
+
 /// Shell surfaces that look like application windows but are not.
 const NOT_APPS: [&str; 6] = [
     "Progman",

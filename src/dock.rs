@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, TrackMouseEvent, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_LWIN, VK_S,
+    TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_ESCAPE, VK_LWIN, VK_S,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -38,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
     HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, MSG, SC_MINIMIZE, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUERYENDSESSION,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, HTTRANSPARENT, WS_EX_LAYERED, WS_EX_TRANSPARENT, WM_QUERYENDSESSION,
     WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -62,6 +62,77 @@ const MESSAGE_SHOW_HOME: u32 = WM_APP + 3;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// One-shot: look at the open windows again a moment after something changed.
 const REFRESH_TIMER: usize = 3;
+/// One-shot: the pointer has rested on a cell long enough to show its name.
+const TIP_TIMER: usize = 4;
+const TIP_DELAY_MS: u32 = 450;
+const TIP_CLASS: PCWSTR = w!("HotDockTip");
+
+/// Whether Windows Search is the window in front, and when it last stopped being so.
+static SEARCH_IN_FRONT: AtomicBool = AtomicBool::new(false);
+static SEARCH_LEFT_AT: AtomicU64 = AtomicU64::new(0);
+/// Whether Search was in front when the button went down on the dock.
+static SEARCH_AT_PRESS: AtomicBool = AtomicBool::new(false);
+
+fn is_search(window: HWND) -> bool {
+    tracker::program_of(window).is_some_and(|program| {
+        let program = program.to_ascii_lowercase();
+        program.ends_with("\\searchhost.exe") || program.ends_with("\\searchapp.exe")
+    })
+}
+
+/// A click on Search. Search closes by itself the moment anything else is clicked, the dock
+/// included, so a click while it is open must not open it again.
+fn toggle_search() {
+    unsafe {
+        if is_search(GetForegroundWindow()) {
+            press(&[VK_ESCAPE]);
+        } else if SEARCH_AT_PRESS.load(Ordering::SeqCst)
+            || GetTickCount64().saturating_sub(SEARCH_LEFT_AT.load(Ordering::SeqCst)) < 700
+        {
+            // This very click closed it.
+        } else {
+            press(&[VK_LWIN, VK_S]);
+        }
+    }
+}
+
+unsafe extern "system" fn tip_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match message {
+        // The label never takes the pointer.
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        _ => DefWindowProcW(window, message, wparam, lparam),
+    }
+}
+
+/// The window the name label is drawn in. `None` just means no labels.
+fn create_tip_window() -> Option<HWND> {
+    unsafe {
+        let instance = GetModuleHandleW(None).ok()?;
+        let class = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(tip_proc),
+            hInstance: instance.into(),
+            lpszClassName: TIP_CLASS,
+            ..Default::default()
+        };
+        RegisterClassExW(&class);
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            TIP_CLASS,
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .ok()
+    }
+}
 
 thread_local! {
     /// The dock's contents. Only the window's thread touches it.
@@ -93,6 +164,12 @@ unsafe extern "system" fn windows_changed(
 ) {
     if object != 0 {
         return;
+    }
+    if event == EVENT_SYSTEM_FOREGROUND {
+        let search = is_search(window);
+        if SEARCH_IN_FRONT.swap(search, Ordering::SeqCst) && !search {
+            SEARCH_LEFT_AT.store(GetTickCount64(), Ordering::SeqCst);
+        }
     }
     // Most of these are about buttons and panes inside windows. Only two kinds matter:
     // a window we show going away, and a top-level window appearing or coming forward.
@@ -166,7 +243,11 @@ fn dump() {
     let Some(layout) = with_ui(|ui| ui.layout()) else { return };
     let list: Vec<serde_json::Value> = layout
         .iter()
-        .map(|(e, x)| serde_json::json!({ "name": e.name, "pinned": e.pinned, "windows": e.windows.len(), "x": x }))
+        .map(|(target, x)| match target {
+            Target::Start => serde_json::json!({ "kind": "start", "name": "Start", "pinned": false, "windows": 0, "x": x }),
+            Target::Search => serde_json::json!({ "kind": "search", "name": "Search", "pinned": false, "windows": 0, "x": x }),
+            Target::App(e) => serde_json::json!({ "kind": "app", "name": e.name, "pinned": e.pinned, "windows": e.windows.len(), "x": x }),
+        })
         .collect();
     let _ = std::fs::write(path, serde_json::to_string_pretty(&list).unwrap_or_default());
 }
@@ -328,7 +409,7 @@ pub fn run() -> i32 {
     let (bar, dpi) = bar_rect();
     WINDOW_DPI.store(dpi, Ordering::SeqCst);
     WINDOW_WIDTH.store(bar.right - bar.left, Ordering::SeqCst);
-    match Ui::new(window, dpi, bar.right - bar.left) {
+    match Ui::new(window, create_tip_window(), dpi, bar.right - bar.left) {
         Ok(ui) => {
             UI.with(|slot| *slot.borrow_mut() = Some(ui));
             PINS.with(|pins| *pins.borrow_mut() = load_pins());
@@ -538,15 +619,58 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 let _ = TrackMouseEvent(&mut track);
             }
             let (x, y) = pointer(lparam);
-            with_ui(|ui| {
+            let moved = with_ui(|ui| {
                 let over = ui.hit(x, y);
-                ui.hover(over);
+                if !ui.hover(over) {
+                    return None;
+                }
+                // Onto another cell: a label that is up follows at once, otherwise it waits.
+                match over {
+                    Some(index) if ui.tip_shown() => {
+                        let _ = ui.show_tip(index);
+                        Some(false)
+                    }
+                    Some(_) => Some(true),
+                    None => {
+                        ui.hide_tip();
+                        Some(false)
+                    }
+                }
+            })
+            .flatten();
+            match moved {
+                Some(true) => {
+                    SetTimer(Some(window), TIP_TIMER, TIP_DELAY_MS, None);
+                }
+                Some(false) => {
+                    let _ = KillTimer(Some(window), TIP_TIMER);
+                }
+                None => {}
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIP_TIMER => {
+            let _ = KillTimer(Some(window), TIP_TIMER);
+            with_ui(|ui| {
+                if let Some(index) = ui.hovered() {
+                    let _ = ui.show_tip(index);
+                }
             });
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
             TRACKING_POINTER.store(false, Ordering::SeqCst);
-            with_ui(|ui| ui.hover(None));
+            let _ = KillTimer(Some(window), TIP_TIMER);
+            with_ui(|ui| {
+                ui.hover(None);
+                ui.hide_tip();
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let _ = KillTimer(Some(window), TIP_TIMER);
+            with_ui(|ui| ui.hide_tip());
+            SEARCH_AT_PRESS.store(is_search(GetForegroundWindow()), Ordering::SeqCst);
             LRESULT(0)
         }
         WM_LBUTTONUP => {
@@ -555,7 +679,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             let clicked = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.target(index).cloned())).flatten();
             match clicked {
                 Some(Target::Start) => press(&[VK_LWIN]),
-                Some(Target::Search) => press(&[VK_LWIN, VK_S]),
+                Some(Target::Search) => toggle_search(),
                 Some(Target::App(entry)) => {
                     activate(&entry);
                     refresh_soon();

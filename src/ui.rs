@@ -5,12 +5,16 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use windows::core::{Result, HSTRING};
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{CompositionSurfaceBrush, ContainerVisual, ShapeVisual};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+};
 
 use crate::apps::Entry;
 use crate::gfx::{color, v2, v3, Gfx};
-use crate::icons;
+use crate::{icons, words};
 
 /// The "Medium" size from the design, in pixels at 100% scale.
 mod design {
@@ -26,6 +30,8 @@ mod design {
 
 #[derive(Clone, Copy)]
 struct Metrics {
+    /// Pixels per design unit.
+    scale: f32,
     bar: f32,
     cell: f32,
     inset: f32,
@@ -39,6 +45,7 @@ impl Metrics {
     fn at(dpi: u32) -> Metrics {
         let px = |dip: f32| (dip * dpi as f32 / 96.0).round();
         Metrics {
+            scale: dpi as f32 / 96.0,
             bar: px(design::BAR),
             cell: px(design::CELL),
             inset: px(design::INSET),
@@ -67,7 +74,18 @@ struct Cell {
     plate: ShapeVisual,
 }
 
+/// The small label with an app's name that appears above it. It lives in a window of its
+/// own, because it sits outside the dock's.
+struct Tip {
+    window: HWND,
+    _target: DesktopWindowTarget,
+    root: ContainerVisual,
+}
+
 pub struct Ui {
+    window: HWND,
+    tip: Option<Tip>,
+    tip_shown: bool,
     gfx: Gfx,
     metrics: Metrics,
     window_width: f32,
@@ -77,9 +95,17 @@ pub struct Ui {
 }
 
 impl Ui {
-    pub fn new(window: HWND, dpi: u32, window_width: i32) -> Result<Ui> {
+    pub fn new(window: HWND, tip_window: Option<HWND>, dpi: u32, window_width: i32) -> Result<Ui> {
+        let gfx = Gfx::new(window)?;
+        let tip = tip_window.and_then(|tip_window| {
+            let (target, root) = gfx.attach(tip_window).ok()?;
+            Some(Tip { window: tip_window, _target: target, root })
+        });
         Ok(Ui {
-            gfx: Gfx::new(window)?,
+            window,
+            tip,
+            tip_shown: false,
+            gfx,
             metrics: Metrics::at(dpi),
             window_width: window_width as f32,
             cells: Vec::new(),
@@ -114,6 +140,16 @@ impl Ui {
         }
         self.build(entries)?;
         Ok(true)
+    }
+
+    /// The user's own picture for the Start button, if they put one in the data folder.
+    fn start_picture(&mut self, size: f32) -> Option<CompositionSurfaceBrush> {
+        let path = crate::paths::data_dir().join("start.png");
+        if !path.exists() {
+            return None;
+        }
+        let pixels = icons::load_picture(&path.to_string_lossy(), size as u32)?;
+        self.gfx.bitmap_brush(&pixels, size as u32, size as u32).ok()
     }
 
     fn icon_brush(&mut self, path: &str) -> Option<CompositionSurfaceBrush> {
@@ -165,14 +201,26 @@ impl Ui {
                 Target::Start | Target::Search => {
                     // A little smaller than an app icon, as glyphs fill their box edge to edge.
                     let size = (m.icon * 0.74).round();
-                    let glyph = if target == Target::Start {
-                        self.gfx.grid_glyph(size, glyph_colour)?
+                    // Start shows the user's own picture if there is one (`start.png` in
+                    // HotDock's data folder), otherwise a plain launcher grid.
+                    let own = if target == Target::Start { self.start_picture(size) } else { None };
+                    if let Some(brush) = own {
+                        let glyph = compositor.CreateSpriteVisual()?;
+                        glyph.SetSize(v2(size, size))?;
+                        glyph.SetBrush(&brush)?;
+                        let margin = ((m.cell - size) / 2.0).round();
+                        glyph.SetOffset(v3(margin, margin))?;
+                        cell.Children()?.InsertAtTop(&glyph)?;
                     } else {
-                        self.gfx.search_glyph(size, glyph_colour)?
-                    };
-                    let margin = ((m.cell - size) / 2.0).round();
-                    glyph.SetOffset(v3(margin, margin))?;
-                    cell.Children()?.InsertAtTop(&glyph)?;
+                        let glyph = if target == Target::Start {
+                            self.gfx.grid_glyph(size, glyph_colour)?
+                        } else {
+                            self.gfx.search_glyph(size, glyph_colour)?
+                        };
+                        let margin = ((m.cell - size) / 2.0).round();
+                        glyph.SetOffset(v3(margin, margin))?;
+                        cell.Children()?.InsertAtTop(&glyph)?;
+                    }
                 }
                 Target::App(entry) => {
                     if let Some(brush) = self.icon_brush(&entry.icon) {
@@ -195,6 +243,7 @@ impl Ui {
             cells.push(Cell { target, left: pill_left + left, plate });
         }
 
+        self.hide_tip();
         let root = self.gfx.root.Children()?;
         root.RemoveAll()?;
         root.InsertAtTop(&pill)?;
@@ -217,25 +266,86 @@ impl Ui {
             .position(|cell| x >= cell.left - m.gap / 2.0 && x < cell.left + m.cell + m.gap / 2.0)
     }
 
-    /// Each app with the middle of its cell (window pixels, from the left), for the test program.
-    pub fn layout(&self) -> Vec<(Entry, i32)> {
+    /// Each cell with its middle (window pixels, from the left), for the test program.
+    pub fn layout(&self) -> Vec<(Target, i32)> {
         self.cells
             .iter()
-            .filter_map(|cell| match &cell.target {
-                Target::App(entry) => Some((entry.clone(), (cell.left + self.metrics.cell / 2.0) as i32)),
-                _ => None,
-            })
+            .map(|cell| (cell.target.clone(), (cell.left + self.metrics.cell / 2.0) as i32))
             .collect()
+    }
+
+    pub fn hovered(&self) -> Option<usize> {
+        self.hovered
+    }
+
+    pub fn tip_shown(&self) -> bool {
+        self.tip_shown
+    }
+
+    /// Shows the name of a cell's app in the label above it.
+    pub fn show_tip(&mut self, index: usize) -> Result<()> {
+        let (Some(tip), Some(cell)) = (&self.tip, self.cells.get(index)) else {
+            return Ok(());
+        };
+        let name = match &cell.target {
+            Target::Start => words::start().to_owned(),
+            Target::Search => words::search().to_owned(),
+            Target::App(entry) => entry.name.clone(),
+        };
+        if name.is_empty() {
+            return Ok(());
+        }
+        let m = self.metrics;
+        let px = |units: f32| (units * m.scale).round();
+        let text = self.gfx.text(&name, "Segoe UI", px(12.0), 400, color(0xFF, 0xF5, 0xF5, 0xF7))?;
+        let (width, height) = (text.width + 2.0 * px(10.0), text.height + 2.0 * px(5.0));
+        let children = tip.root.Children()?;
+        children.RemoveAll()?;
+        children.InsertAtTop(&self.gfx.rounded_rect(width, height, px(8.0), color(0xF2, 0x1C, 0x1C, 0x20))?)?;
+        let label = self.gfx.compositor.CreateSpriteVisual()?;
+        label.SetSize(v2(text.width, text.height))?;
+        label.SetOffset(v3(px(10.0), px(5.0)))?;
+        label.SetBrush(&text.brush)?;
+        children.InsertAtTop(&label)?;
+
+        let mut dock = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.window, &mut dock);
+            let centre = dock.left as f32 + cell.left + m.cell / 2.0;
+            let _ = SetWindowPos(
+                tip.window,
+                Some(HWND_TOPMOST),
+                (centre - width / 2.0).round() as i32,
+                dock.top - height as i32 - px(8.0) as i32,
+                width as i32,
+                height as i32,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+        self.tip_shown = true;
+        Ok(())
+    }
+
+    pub fn hide_tip(&mut self) {
+        if let Some(tip) = &self.tip {
+            if self.tip_shown {
+                unsafe {
+                    let _ = ShowWindow(tip.window, SW_HIDE);
+                }
+            }
+        }
+        self.tip_shown = false;
     }
 
     pub fn target(&self, index: usize) -> Option<&Target> {
         self.cells.get(index).map(|cell| &cell.target)
     }
 
-    /// Lights the plate under the pointer (and lets the previous one fade).
-    pub fn hover(&mut self, index: Option<usize>) {
+    /// Lights the plate under the pointer (and lets the previous one fade). Says whether
+    /// the pointer moved to another cell.
+    pub fn hover(&mut self, index: Option<usize>) -> bool {
         if index == self.hovered {
-            return;
+            return false;
         }
         if let Some(cell) = self.hovered.and_then(|old| self.cells.get(old)) {
             let _ = self.fade(&cell.plate, 0.0, 180);
@@ -244,6 +354,7 @@ impl Ui {
             let _ = self.fade(&cell.plate, 1.0, 90);
         }
         self.hovered = index;
+        true
     }
 
     fn fade(&self, visual: &ShapeVisual, opacity: f32, milliseconds: u64) -> Result<()> {

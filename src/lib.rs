@@ -21,6 +21,7 @@ pub mod taskbar;
 pub mod tracker;
 pub mod ui;
 pub mod watchdog;
+pub mod words;
 
 /// Null-terminated UTF-16 copy of `text` for Win32 calls.
 pub fn wide(text: &str) -> Vec<u16> {

@@ -5,7 +5,7 @@
 
 use std::ffi::c_void;
 
-use windows::core::{Interface, Result};
+use windows::core::{w, Interface, Result, PCWSTR};
 use windows::Foundation::Size;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
 use windows::System::DispatcherQueueController;
@@ -21,8 +21,12 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1RenderTarget,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_TEXT_METRICS,
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
@@ -56,6 +60,7 @@ pub struct Gfx {
     _target: DesktopWindowTarget,
     _d2d: ID2D1Device,
     graphics: CompositionGraphicsDevice,
+    text: IDWriteFactory,
     pub compositor: Compositor,
     /// Everything on screen hangs below this.
     pub root: ContainerVisual,
@@ -97,7 +102,9 @@ impl Gfx {
         let interop: ICompositorInterop = compositor.cast()?;
         let graphics = unsafe { interop.CreateGraphicsDevice(&d2d)? };
 
-        Ok(Gfx { _queue: queue, _target: target, _d2d: d2d, graphics, compositor, root })
+        let text = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+
+        Ok(Gfx { _queue: queue, _target: target, _d2d: d2d, graphics, text, compositor, root })
     }
 
     pub fn rounded_geometry(&self, width: f32, height: f32, radius: f32) -> Result<CompositionRoundedRectangleGeometry> {
@@ -181,8 +188,18 @@ impl Gfx {
         Ok(sprite)
     }
 
-    /// A brush that paints `pixels`: top-down BGRA with premultiplied alpha, `width` x `height`.
-    pub fn bitmap_brush(&self, pixels: &[u8], width: u32, height: u32) -> Result<CompositionSurfaceBrush> {
+    /// A second window drawn by the same compositor (the name label above the dock).
+    /// Returns what keeps it alive and the visual its contents hang below.
+    pub fn attach(&self, window: HWND) -> Result<(DesktopWindowTarget, ContainerVisual)> {
+        let desktop: ICompositorDesktopInterop = self.compositor.cast()?;
+        let target = unsafe { desktop.CreateDesktopWindowTarget(window, false)? };
+        let root = self.compositor.CreateContainerVisual()?;
+        target.SetRoot(&root)?;
+        Ok((target, root))
+    }
+
+    /// A brush painted by `draw`, which gets a Direct2D target and the point to draw from.
+    fn painted(&self, width: u32, height: u32, draw: impl FnOnce(&ID2D1RenderTarget, POINT) -> Result<()>) -> Result<CompositionSurfaceBrush> {
         let surface = self.graphics.CreateDrawingSurface(
             Size { Width: width as f32, Height: height as f32 },
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
@@ -196,6 +213,16 @@ impl Gfx {
             let target: &ID2D1RenderTarget = &context;
             target.SetDpi(96.0, 96.0);
             target.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            let drawn = draw(target, offset);
+            interop.EndDraw()?;
+            drawn?;
+        }
+        self.compositor.CreateSurfaceBrushWithSurface(&surface)
+    }
+
+    /// A brush that paints `pixels`: top-down BGRA with premultiplied alpha, `width` x `height`.
+    pub fn bitmap_brush(&self, pixels: &[u8], width: u32, height: u32) -> Result<CompositionSurfaceBrush> {
+        self.painted(width, height, |target, offset| unsafe {
             let properties = D2D1_BITMAP_PROPERTIES {
                 pixelFormat: D2D1_PIXEL_FORMAT {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -204,25 +231,63 @@ impl Gfx {
                 dpiX: 96.0,
                 dpiY: 96.0,
             };
-            let drawn = target
-                .CreateBitmap(
-                    D2D_SIZE_U { width, height },
-                    Some(pixels.as_ptr() as *const c_void),
-                    width * 4,
-                    &properties,
-                )
-                .map(|bitmap| {
-                    let place = D2D_RECT_F {
-                        left: offset.x as f32,
-                        top: offset.y as f32,
-                        right: (offset.x + width as i32) as f32,
-                        bottom: (offset.y + height as i32) as f32,
-                    };
-                    target.DrawBitmap(&bitmap, Some(&place), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
-                });
-            interop.EndDraw()?;
-            drawn?;
-        }
-        self.compositor.CreateSurfaceBrushWithSurface(&surface)
+            let bitmap = target.CreateBitmap(
+                D2D_SIZE_U { width, height },
+                Some(pixels.as_ptr() as *const c_void),
+                width * 4,
+                &properties,
+            )?;
+            let place = D2D_RECT_F {
+                left: offset.x as f32,
+                top: offset.y as f32,
+                right: (offset.x + width as i32) as f32,
+                bottom: (offset.y + height as i32) as f32,
+            };
+            target.DrawBitmap(&bitmap, Some(&place), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            Ok(())
+        })
     }
+
+    /// One line of text as a brush, with its size in pixels.
+    pub fn text(&self, text: &str, family: &str, size: f32, weight: i32, colour: Color) -> Result<Text> {
+        let family = crate::wide(family);
+        let characters: Vec<u16> = text.encode_utf16().collect();
+        let (layout, width, height) = unsafe {
+            let format = self.text.CreateTextFormat(
+                PCWSTR(family.as_ptr()),
+                None,
+                DWRITE_FONT_WEIGHT(weight),
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!(""),
+            )?;
+            let layout = self.text.CreateTextLayout(&characters, &format, 4096.0, 4096.0)?;
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut metrics)?;
+            (layout, metrics.widthIncludingTrailingWhitespace.ceil().max(1.0), metrics.height.ceil().max(1.0))
+        };
+        let brush = self.painted(width as u32, height as u32, |target, offset| unsafe {
+            let fill = target.CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: colour.R as f32 / 255.0,
+                    g: colour.G as f32 / 255.0,
+                    b: colour.B as f32 / 255.0,
+                    a: colour.A as f32 / 255.0,
+                },
+                None,
+            )?;
+            // Sub-pixel colouring needs an opaque background; this one is transparent.
+            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            target.DrawTextLayout(v2(offset.x as f32, offset.y as f32), &layout, &fill, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            Ok(())
+        })?;
+        Ok(Text { brush, width, height })
+    }
+}
+
+pub struct Text {
+    pub brush: CompositionSurfaceBrush,
+    pub width: f32,
+    pub height: f32,
 }

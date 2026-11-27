@@ -9,7 +9,8 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS,
 };
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_ICONONLY,
+    SIIGBF_THUMBNAILONLY,
 };
 
 use crate::wide;
@@ -17,12 +18,21 @@ use crate::wide;
 /// The icon Windows shows for `path` (an exe, a shortcut, any file), `size` pixels square:
 /// top-down BGRA with premultiplied alpha.
 pub fn load(path: &str, size: u32) -> Option<Vec<u8>> {
+    shell_image(path, size, SIIGBF_ICONONLY)
+}
+
+/// A picture file itself (not the icon of its file type), fitted into `size` pixels square.
+pub fn load_picture(path: &str, size: u32) -> Option<Vec<u8>> {
+    shell_image(path, size, SIIGBF_THUMBNAILONLY)
+}
+
+fn shell_image(path: &str, size: u32, kind: SIIGBF) -> Option<Vec<u8>> {
     let name = wide(path);
     unsafe {
         let factory: IShellItemImageFactory =
             SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).ok()?;
         let bitmap = factory
-            .GetImage(SIZE { cx: size as i32, cy: size as i32 }, SIIGBF_ICONONLY)
+            .GetImage(SIZE { cx: size as i32, cy: size as i32 }, kind)
             .ok()?;
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
