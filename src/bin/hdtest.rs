@@ -497,6 +497,7 @@ fn clicks(run: &mut Run) {
     run.scenes.push(scene);
     menus(run, dock);
     shapes(run, dock);
+    marks(run, dock);
     panel_toggle(run, dock, "start", hotdock::panels::Panel::Start);
     panel_toggle(run, dock, "search", hotdock::panels::Panel::Search);
     drag_reorder(run, dock);
@@ -543,6 +544,56 @@ fn shapes(run: &mut Run, dock: [i32; 4]) {
     pump();
     let gone = wait_until(4000, || ours(run).is_none());
     run.check("shapes", "the app stayed on the dock after its windows closed", gone.is_some());
+    run.scenes.push(scene);
+}
+
+/// What the dock shows under an app: a dot while it runs, an orange pulse when one of its
+/// windows asks for attention, a wider dot and a plate while it is in front.
+fn marks(run: &mut Run, dock: [i32; 4]) {
+    use windows::Win32::UI::WindowsAndMessaging::{FlashWindowEx, FLASHWINFO, FLASHW_ALL, FLASHW_TIMERNOFG};
+    let Some(window) = open_test_window() else {
+        run.errors.push("marks: the test window could not be opened".into());
+        return;
+    };
+    let ours = |run: &Run| shown_apps(run).into_iter().find(|app| app["name"] == json!("hdtest"));
+    let marked = |run: &Run, mark: &str| ours(run).is_some_and(|app| app["mark"] == json!(mark));
+    let mut scene = json!({ "name": "marks" });
+    let mut before = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut before);
+    }
+    // Opened without coming to the front: it only runs.
+    let running = wait_until(4000, || marked(run, "Running"));
+    run.check("marks", "a window that is not in front is not marked as running", running.is_some());
+    unsafe {
+        let flash = FLASHWINFO { cbSize: std::mem::size_of::<FLASHWINFO>() as u32, hwnd: window, dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG, uCount: 0, dwTimeout: 0 };
+        let _ = FlashWindowEx(&flash);
+    }
+    let wanting = wait_until(4000, || marked(run, "Attention"));
+    run.check("marks", "a flashing window is not marked as asking for attention", wanting.is_some());
+    scene["attentionAfterMs"] = json!(wanting);
+    if let Some(app) = ours(run) {
+        let cell = (dock[0] + app["x"].as_i64().unwrap_or(0) as i32, (dock[1] + dock[3]) / 2);
+        wait_until(500, || false);
+        probe::capture([cell.0 - 150, dock[1] - 10, cell.0 + 150, dock[3]], &run.folder.join("mark-attention.bmp"));
+        click(cell.0, cell.1);
+        let active = wait_until(4000, || marked(run, "Active"));
+        run.check("marks", "the app in front is not marked as active", active.is_some());
+        scene["activeAfterMs"] = json!(active);
+        // The pointer off the bar, so that the picture shows the mark and not the hover plate.
+        unsafe {
+            let _ = SetCursorPos(cell.0, cell.1 - 700);
+        }
+        wait_until(600, || false);
+        probe::capture([cell.0 - 150, dock[1] - 10, cell.0 + 150, dock[3]], &run.folder.join("mark-active.bmp"));
+    }
+    unsafe {
+        let _ = SetCursorPos(before.x, before.y);
+        let _ = DestroyWindow(window);
+    }
+    pump();
+    let gone = wait_until(4000, || ours(run).is_none());
+    run.check("marks", "the app stayed on the dock after its window closed", gone.is_some());
     run.scenes.push(scene);
 }
 

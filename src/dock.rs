@@ -32,6 +32,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, SC_CLOSE, WM_CAPTURECHANGED, WM_RBUTTONUP, DispatchMessageW, GetAncestor, GetForegroundWindow, GA_ROOT,
+    GetWindowThreadProcessId, RegisterShellHookWindow, HSHELL_WINDOWACTIVATED, HSHELL_WINDOWDESTROYED,
     GetMessageW, IsIconic, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
     RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowPos,
     ShowWindow, TranslateMessage, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
@@ -464,7 +465,27 @@ fn refresh() {
         *known = windows.iter().map(|window| window.hwnd).collect();
     }
     let entries = PINS.with(|pins| apps::entries(&pins.borrow(), &windows));
-    match with_ui(|ui| ui.show(entries)) {
+    // Which window is in front, and which ask for attention. While one of the dock's own
+    // panels is in front (its menu), the app that was in front before stays marked.
+    let front = unsafe { GetForegroundWindow() };
+    let mut owner = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(front, Some(&mut owner));
+    }
+    let front = if owner == std::process::id() { LAST_FRONT.load(Ordering::SeqCst) } else { front.0 as isize };
+    LAST_FRONT.store(front, Ordering::SeqCst);
+    let wanting = WANTING
+        .lock()
+        .map(|mut wanting| {
+            wanting.retain(|window| *window != front && windows.iter().any(|known| known.hwnd == *window));
+            wanting.clone()
+        })
+        .unwrap_or_default();
+    let shown = with_ui(|ui| {
+        let rebuilt = ui.show(entries)?;
+        Ok::<bool, windows::core::Error>(ui.mark(Some(front), &wanting) || rebuilt)
+    });
+    match shown {
         Some(Ok(true)) => dump(),
         Some(Ok(false)) => {}
         Some(Err(e)) => log::error(&format!("dock contents could not be drawn: {e}")),
@@ -473,16 +494,19 @@ fn refresh() {
     }
 }
 
+/// The app window that was last in front.
+static LAST_FRONT: AtomicIsize = AtomicIsize::new(0);
+
 /// For the test program: with HOTDOCK_DUMP set to a file, what the dock shows is written there.
 fn dump() {
     let Some(path) = std::env::var_os("HOTDOCK_DUMP") else { return };
     let Some(layout) = with_ui(|ui| ui.layout()) else { return };
     let list: Vec<serde_json::Value> = layout
         .iter()
-        .map(|(target, x)| match target {
+        .map(|(target, x, mark)| match target {
             Target::Start => serde_json::json!({ "kind": "start", "name": "Start", "pinned": false, "windows": 0, "x": x }),
             Target::Search => serde_json::json!({ "kind": "search", "name": "Search", "pinned": false, "windows": 0, "x": x }),
-            Target::App(e) => serde_json::json!({ "kind": "app", "name": e.name, "pinned": e.pinned, "windows": e.windows.len(), "x": x, "exe": e.exe, "appId": e.app_id }),
+            Target::App(e) => serde_json::json!({ "kind": "app", "name": e.name, "pinned": e.pinned, "windows": e.windows.len(), "x": x, "exe": e.exe, "appId": e.app_id, "mark": format!("{mark:?}") }),
         })
         .collect();
     let _ = std::fs::write(path, serde_json::to_string_pretty(&list).unwrap_or_default());
@@ -534,6 +558,14 @@ fn pointer(lparam: LPARAM) -> (i32, i32) {
 
 /// "TaskbarCreated": Explorer broadcasts it when it (re)starts.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+/// The message Windows sends about windows opening, closing, coming forward and flashing,
+/// to those who ask for it.
+static SHELL_HOOK: AtomicU32 = AtomicU32::new(0);
+/// A window flashes (asks for attention); not among the constants Windows' headers name.
+const HSHELL_FLASH: u32 = 0x8006;
+const HSHELL_RUDEAPPACTIVATED: u32 = 0x8004;
+/// The windows that asked for attention and have not been brought forward since.
+static WANTING: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
 static CLEAN_EXIT_EVENT: AtomicIsize = AtomicIsize::new(0);
 static APPBAR_REGISTERED: AtomicBool = AtomicBool::new(false);
 static CLEANED_UP: AtomicBool = AtomicBool::new(false);
@@ -636,6 +668,10 @@ pub fn run() -> i32 {
             return 1;
         }
     };
+    // To hear when a window asks for attention.
+    unsafe {
+        let _ = RegisterShellHookWindow(window);
+    }
     DOCK_WINDOW.store(window.0 as isize, Ordering::SeqCst);
 
     // Everything slow comes first, while the Windows taskbar is still in its place: set up
@@ -692,6 +728,7 @@ pub fn run() -> i32 {
 fn create_window() -> Result<HWND, String> {
     unsafe {
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::SeqCst);
+        SHELL_HOOK.store(RegisterWindowMessageW(w!("SHELLHOOK")), Ordering::SeqCst);
         let instance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
         let class = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -1072,6 +1109,23 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 taskbar_unsettled();
                 register_appbar(window);
                 position(window);
+                return LRESULT(0);
+            }
+            let shell = SHELL_HOOK.load(Ordering::SeqCst);
+            if shell != 0 && message == shell {
+                let about = lparam.0;
+                if let Ok(mut wanting) = WANTING.lock() {
+                    match wparam.0 as u32 {
+                        HSHELL_FLASH => {
+                            if !wanting.contains(&about) && GetForegroundWindow().0 as isize != about {
+                                wanting.push(about);
+                            }
+                        }
+                        HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED | HSHELL_WINDOWDESTROYED => wanting.retain(|window| *window != about),
+                        _ => {}
+                    }
+                }
+                refresh_soon();
                 return LRESULT(0);
             }
             DefWindowProcW(window, message, wparam, lparam)

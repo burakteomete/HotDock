@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use windows::core::{Result, HSTRING};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows::UI::Composition::{CompositionSurfaceBrush, ContainerVisual, ShapeVisual};
+use windows::UI::Composition::{
+    AnimationIterationBehavior, CompositionSurfaceBrush, ContainerVisual, ShapeVisual,
+};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
@@ -67,12 +69,29 @@ pub enum Target {
     App(Entry),
 }
 
+/// What a cell says about its app at a glance.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mark {
+    /// Nothing: not running, or not an app.
+    None,
+    /// Running: a small dot under the icon.
+    Running,
+    /// Its window is the one in front: a wider dot and a faint plate.
+    Active,
+    /// One of its windows asks for attention (it flashes on the Windows taskbar): the
+    /// same in orange, slowly pulsing.
+    Attention,
+}
+
 struct Cell {
     target: Target,
     /// Left edge, in window pixels.
     left: f32,
     visual: ContainerVisual,
     plate: ShapeVisual,
+    mark: Mark,
+    /// What draws the mark.
+    marks: Vec<ShapeVisual>,
 }
 
 /// A pinned app being dragged to another place among the pins.
@@ -107,6 +126,9 @@ pub struct Ui {
     cells: Vec<Cell>,
     hovered: Option<usize>,
     icons: HashMap<String, CompositionSurfaceBrush>,
+    /// The window in front and the windows asking for attention, as last told.
+    front: Option<isize>,
+    wanting: Vec<isize>,
 }
 
 impl Ui {
@@ -129,6 +151,8 @@ impl Ui {
             cells: Vec::new(),
             hovered: None,
             icons: HashMap::new(),
+            front: None,
+            wanting: Vec::new(),
         })
     }
 
@@ -249,16 +273,11 @@ impl Ui {
                         icon.SetBrush(&brush)?;
                         cell.Children()?.InsertAtTop(&icon)?;
                     }
-                    if !entry.windows.is_empty() {
-                        let dot = self.gfx.rounded_rect(m.dot, m.dot, m.dot / 2.0, color(0xFF, 0x0A, 0x84, 0xFF))?;
-                        dot.SetOffset(v3(((m.cell - m.dot) / 2.0).round(), m.cell - m.dot - (m.dot / 2.0).round()))?;
-                        cell.Children()?.InsertAtTop(&dot)?;
-                    }
                 }
             }
 
             pill.Children()?.InsertAtTop(&cell)?;
-            cells.push(Cell { target, left: pill_left + left, visual: cell, plate });
+            cells.push(Cell { target, left: pill_left + left, visual: cell, plate, mark: Mark::None, marks: Vec::new() });
         }
 
         self.hide_tip();
@@ -269,6 +288,7 @@ impl Ui {
         self.pill_left = pill_left;
         self.drag = None;
         self.cells = cells;
+        self.draw_marks();
         let hovered = self.hovered.take();
         self.hover(hovered.filter(|index| *index < self.cells.len()));
         Ok(())
@@ -288,11 +308,81 @@ impl Ui {
     }
 
     /// Each cell with its middle (window pixels, from the left), for the test program.
-    pub fn layout(&self) -> Vec<(Target, i32)> {
+    pub fn layout(&self) -> Vec<(Target, i32, Mark)> {
         self.cells
             .iter()
-            .map(|cell| (cell.target.clone(), (cell.left + self.metrics.cell / 2.0) as i32))
+            .map(|cell| (cell.target.clone(), (cell.left + self.metrics.cell / 2.0) as i32, cell.mark))
             .collect()
+    }
+
+    /// Tells the dock which window is in front and which windows ask for attention.
+    /// Returns whether any cell looks different now.
+    pub fn mark(&mut self, front: Option<isize>, wanting: &[isize]) -> bool {
+        self.front = front;
+        self.wanting = wanting.to_vec();
+        self.draw_marks()
+    }
+
+    /// Brings each cell's mark in line with what is known about its app.
+    fn draw_marks(&mut self) -> bool {
+        let mut changed = false;
+        for index in 0..self.cells.len() {
+            let mark = match &self.cells[index].target {
+                Target::App(entry) if entry.windows.is_empty() => Mark::None,
+                Target::App(entry) if self.front.is_some_and(|front| entry.windows.contains(&front)) => Mark::Active,
+                Target::App(entry) if entry.windows.iter().any(|window| self.wanting.contains(window)) => Mark::Attention,
+                Target::App(_) => Mark::Running,
+                _ => Mark::None,
+            };
+            if mark == self.cells[index].mark {
+                continue;
+            }
+            changed = true;
+            let drawn = self.mark_visuals(mark).unwrap_or_default();
+            let cell = &mut self.cells[index];
+            if let Ok(children) = cell.visual.Children() {
+                for old in cell.marks.drain(..) {
+                    let _ = children.Remove(&old);
+                }
+                // The plate goes under everything, the dot on top.
+                for (position, visual) in drawn.iter().enumerate() {
+                    let _ = if position == 0 && drawn.len() > 1 { children.InsertAtBottom(visual) } else { children.InsertAtTop(visual) };
+                }
+            }
+            cell.mark = mark;
+            cell.marks = drawn;
+        }
+        changed
+    }
+
+    /// The visuals of a mark, for a cell: a plate first if it has one, then the dot.
+    fn mark_visuals(&self, mark: Mark) -> Result<Vec<ShapeVisual>> {
+        let m = self.metrics;
+        let blue = color(0xFF, 0x0A, 0x84, 0xFF);
+        let orange = color(0xFF, 0xFF, 0x9F, 0x0A);
+        let dot = |width: f32, fill| -> Result<ShapeVisual> {
+            let dot = self.gfx.rounded_rect(width, m.dot, m.dot / 2.0, fill)?;
+            dot.SetOffset(v3(((m.cell - width) / 2.0).round(), m.cell - m.dot - (m.dot / 2.0).round()))?;
+            Ok(dot)
+        };
+        let plate = |fill| self.gfx.rounded_rect(m.cell, m.cell, (m.corner - m.inset).max(0.0), fill);
+        let wide = (m.dot * 3.5).round();
+        Ok(match mark {
+            Mark::None => Vec::new(),
+            Mark::Running => vec![dot(m.dot, blue)?],
+            Mark::Active => vec![plate(color(0x16, 0xFF, 0xFF, 0xFF))?, dot(wide, blue)?],
+            Mark::Attention => {
+                let plate = plate(color(0x52, 0xFF, 0x9F, 0x0A))?;
+                let pulse = self.gfx.compositor.CreateScalarKeyFrameAnimation()?;
+                pulse.InsertKeyFrame(0.0, 0.4)?;
+                pulse.InsertKeyFrame(0.5, 1.0)?;
+                pulse.InsertKeyFrame(1.0, 0.4)?;
+                pulse.SetDuration(Duration::from_millis(1400).into())?;
+                pulse.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                plate.StartAnimation(&HSTRING::from("Opacity"), &pulse)?;
+                vec![plate, dot(wide, orange)?]
+            }
+        })
     }
 
     /// A cell's left edge inside the pill.
