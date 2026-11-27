@@ -15,11 +15,15 @@ use std::path::PathBuf;
 use windows::core::{Interface, GUID, PCSTR, PCWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToBoolean, PropVariantToString};
-use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, IPersistStream, IStream, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{
+    CoAllowSetForegroundWindow, CoCreateInstance, CoTaskMemFree, IPersistStream, IStream, CLSCTX_INPROC_SERVER,
+    CLSCTX_LOCAL_SERVER,
+};
 use windows::Win32::UI::Shell::Common::IObjectArray;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
-    ApplicationDocumentLists, IApplicationDocumentLists, IContextMenu, IShellItem, IShellLinkW,
+    ApplicationActivationManager, ApplicationDocumentLists, IApplicationActivationManager,
+    IApplicationDocumentLists, IContextMenu, AO_NONE, IShellItem, IShellLinkW,
     SHCreateMemStream, SHLoadIndirectString, ShellExecuteW, ShellLink, ADLT_FREQUENT, ADLT_RECENT,
     APPDOCLISTTYPE, CMF_DEFAULTONLY, CMINVOKECOMMANDINFO, SIGDN_DESKTOPABSOLUTEPARSING,
     SIGDN_NORMALDISPLAY,
@@ -35,6 +39,10 @@ const MOST_LISTED: u32 = 13;
 
 /// System.Title
 const TITLE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xF29F85E0_4FF9_1068_AB91_08002B27B3D9), pid: 2 };
+/// System.AppUserModel.ID
+const APP_ID: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 };
+/// System.AppUserModel.ActivationContext: what a Store app is handed when one of its entries is taken.
+const ACTIVATION_CONTEXT: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 20 };
 /// System.AppUserModel.IsDestListSeparator
 const IS_SEPARATOR: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 6 };
 
@@ -378,8 +386,41 @@ pub fn read(app_id: Option<&str>, exe: &str) -> (Vec<Group>, Notes) {
     (groups, notes)
 }
 
-/// Opens a shortcut the way a double click on it would.
+/// What a shortcut passes to the program it starts.
+pub fn arguments(link: &IShellLinkW) -> String {
+    let mut text = [0u16; 2048];
+    unsafe {
+        let _ = link.GetArguments(&mut text);
+    }
+    text_until_nul(&text)
+}
+
+/// The file a shortcut points at, as far as it names one.
+fn path(link: &IShellLinkW) -> String {
+    let mut text = [0u16; 1024];
+    unsafe {
+        let _ = link.GetPath(&mut text, std::ptr::null_mut(), 0);
+    }
+    text_until_nul(&text)
+}
+
+/// Starts a Store app by its id and hands it `arguments`, as Windows does for the entries
+/// such an app puts on its list.
+unsafe fn activate(app_id: &str, arguments: &str) -> bool {
+    let Ok(manager) = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER) else {
+        return false;
+    };
+    // Lets the app come to the front.
+    let _ = CoAllowSetForegroundWindow(&manager, None);
+    let (id, arguments) = (wide(app_id), wide(arguments));
+    manager.ActivateApplication(PCWSTR(id.as_ptr()), PCWSTR(arguments.as_ptr()), AO_NONE).is_ok()
+}
+
+/// Opens a shortcut the way a double click on it would. Never asks anything: a shortcut
+/// whose target is gone just does not open.
 unsafe fn invoke(link: &IShellLinkW) -> bool {
+    /// "Show no windows of your own" (CMIC_MASK_FLAG_NO_UI).
+    const QUIETLY: u32 = 0x400;
     let Ok(menu) = link.cast::<IContextMenu>() else { return false };
     let Ok(popup) = CreatePopupMenu() else { return false };
     let mut done = false;
@@ -388,6 +429,7 @@ unsafe fn invoke(link: &IShellLinkW) -> bool {
         if chosen != u32::MAX && chosen >= 1 {
             let command = CMINVOKECOMMANDINFO {
                 cbSize: std::mem::size_of::<CMINVOKECOMMANDINFO>() as u32,
+                fMask: QUIETLY,
                 // A command is named by its number here, written where a text would go.
                 lpVerb: PCSTR((chosen - 1) as usize as *const u8),
                 nShow: SW_SHOWNORMAL.0,
@@ -400,23 +442,37 @@ unsafe fn invoke(link: &IShellLinkW) -> bool {
     done
 }
 
-/// Opens an entry. `exe` is the app's program: its files open in it, not in whatever
-/// Windows would pick for the kind of file.
-pub fn open(item: &Item, exe: &str) {
+/// Opens an entry. `exe` is the app's program and `app_id` the id it is known by: a file
+/// opens in that app, not in whatever Windows would pick for the kind of file.
+pub fn open(item: &Item, exe: &str, app_id: Option<&str>) {
     unsafe {
         match &item.opens {
             Opens::Shortcut(link) => {
-                if invoke(link) {
+                let target = path(link);
+                let there = !target.is_empty() && std::path::Path::new(&target).exists();
+                // A Store app's entries name no file: they carry words for the app itself
+                // (on Spotify's, which song), and the app is started with those.
+                if !there {
+                    let (mut words, mut id) = (String::new(), String::new());
+                    if let Ok(store) = link.cast::<IPropertyStore>() {
+                        words = property_text(&store, &ACTIVATION_CONTEXT);
+                        id = property_text(&store, &APP_ID);
+                    }
+                    if words.is_empty() {
+                        words = arguments(link);
+                    }
+                    if id.is_empty() {
+                        id = app_id.unwrap_or("").to_owned();
+                    }
+                    if id.contains('!') && activate(&id, &words) {
+                        return;
+                    }
+                }
+                if invoke(link) || !there {
                     return;
                 }
-                let mut buffer = [0u16; 1024];
-                let _ = link.GetPath(&mut buffer, std::ptr::null_mut(), 0);
-                let path = wide(&text_until_nul(&buffer));
-                let mut arguments = [0u16; 2048];
-                let _ = link.GetArguments(&mut arguments);
-                if path.len() > 1 {
-                    ShellExecuteW(None, PCWSTR::null(), PCWSTR(path.as_ptr()), PCWSTR(arguments.as_ptr()), None, SW_SHOWNORMAL);
-                }
+                let (target, arguments) = (wide(&target), wide(&arguments(link)));
+                ShellExecuteW(None, PCWSTR::null(), PCWSTR(target.as_ptr()), PCWSTR(arguments.as_ptr()), None, SW_SHOWNORMAL);
             }
             Opens::File(file) => {
                 // A Store app's program cannot be started by its file name; let Windows pick.

@@ -378,7 +378,7 @@ fn menu_chosen(window: HWND, id: usize) {
     match (id, entry) {
         (id, Some(entry)) if id >= MENU_JUMP => {
             if let Some(item) = jumps.get(id - MENU_JUMP) {
-                crate::jumplist::open(item, &entry.exe);
+                crate::jumplist::open(item, &entry.exe, entry.app_id.as_deref());
             }
         }
         (MENU_OPEN, Some(entry)) => launch(&entry.launch),

@@ -415,6 +415,7 @@ fn jump_lists(run: &mut Run) {
                     "withIcon": group.items.iter().filter(|item| !item.icon.0.is_empty()).count(),
                     "iconsRead": group.items.iter().filter(|item| icon_can_be_read(&item.icon)).count(),
                     "targets": group.items.iter().filter(|item| Path::new(&item.target).exists()).count(),
+                    "withArguments": group.items.iter().filter(|item| matches!(&item.opens, hotdock::jumplist::Opens::Shortcut(link) if !hotdock::jumplist::arguments(link).is_empty())).count(),
                     "numberedIcons": group.items.iter().filter(|item| item.icon.1 != 0).count(),
                     "lines": group.items.iter().filter(|item| item.separator).count(),
                     // The kind of each icon file: for a program its name, otherwise only its ending.
