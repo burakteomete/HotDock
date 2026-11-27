@@ -37,8 +37,11 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 /// Sizes at 100% scale.
 const EDGE: f32 = 8.0;
 const GAP: f32 = 4.0;
-const CARD: f32 = 208.0;
-const SMALLEST_CARD: f32 = 104.0;
+/// The room a window's picture gets at most. Wide windows fill its width, tall ones its
+/// height, and a card is only as wide as its picture, down to `NARROWEST`.
+const WIDEST: f32 = 192.0;
+const TALLEST: f32 = 108.0;
+const NARROWEST: f32 = 112.0;
 const INSET: f32 = 8.0;
 const HEADER: f32 = 24.0;
 const ICON: f32 = 16.0;
@@ -53,7 +56,8 @@ struct Item {
     thumbnail: isize,
     card: RECT,
     close: RECT,
-    /// The X in its corner, shown while the pointer is on the card.
+    /// The plate under the card and the X in its corner, shown while the pointer is on it.
+    plate: Option<ShapeVisual>,
     cross: Option<SpriteVisual>,
 }
 
@@ -66,8 +70,7 @@ struct State {
     gfx: Option<Gfx>,
     _target: Option<DesktopWindowTarget>,
     root: Option<ContainerVisual>,
-    /// The plate under the card the pointer is on, and the one under its X.
-    plate: Option<ShapeVisual>,
+    /// The plate under the X while the pointer is on it.
     close_plate: Option<ShapeVisual>,
     items: Vec<Item>,
     hot: Option<usize>,
@@ -171,6 +174,7 @@ pub fn show(windows: &[isize], anchor_x: i32, dock_top: i32, dpi: u32) {
                     thumbnail: DwmRegisterThumbnail(popup, handle).unwrap_or(0),
                     card: RECT::default(),
                     close: RECT::default(),
+                    plate: None,
                     cross: None,
                 });
             }
@@ -209,7 +213,6 @@ fn release(state: &mut State) {
     if let Some(root) = &state.root {
         let _ = root.Children().and_then(|children| children.RemoveAll());
     }
-    state.plate = None;
     state.close_plate = None;
     state.hot = None;
     state.hot_close = false;
@@ -257,31 +260,65 @@ fn lay_out(state: &mut State) -> Result<()> {
         let _ = GetMonitorInfoW(monitor, &mut screen);
     }
     let room = (screen.rcMonitor.right - screen.rcMonitor.left) as f32 - 2.0 * px(EDGE) - px(16.0);
-    let card_width = px(CARD).min(((room - (count - 1.0) * px(GAP)) / count).floor()).max(px(SMALLEST_CARD));
-    let picture_width = card_width - 2.0 * px(INSET);
-    let picture_height = (picture_width * 9.0 / 16.0).round();
+
+    // Each window's picture keeps the window's shape and is never drawn larger than the
+    // window is: as on the Windows taskbar, a narrow window gets a narrow card. If the cards
+    // do not fit side by side, all of them shrink together.
+    let sources: Vec<(f32, f32)> = state
+        .items
+        .iter()
+        .map(|item| {
+            let (width, height) = unsafe { pictured_size(HWND(item.window as _), item.thumbnail) };
+            (width as f32, height as f32)
+        })
+        .collect();
+    let sized = |shrink: f32| -> Vec<(f32, f32, f32)> {
+        sources
+            .iter()
+            .map(|(width, height)| {
+                let fit = (px(WIDEST) * shrink / width).min(px(TALLEST) * shrink / height).min(1.0);
+                let (drawn_width, drawn_height) = ((width * fit).floor().max(1.0), (height * fit).floor().max(1.0));
+                (drawn_width, drawn_height, drawn_width.max((px(NARROWEST) * shrink).floor()))
+            })
+            .collect()
+    };
+    let total = |pictures: &[(f32, f32, f32)]| {
+        pictures.iter().map(|(_, _, area)| area + 2.0 * px(INSET)).sum::<f32>() + (count - 1.0) * px(GAP)
+    };
+    let mut pictures = sized(1.0);
+    if total(pictures.as_slice()) > room {
+        pictures = sized((room / total(pictures.as_slice())).clamp(0.3, 1.0));
+    }
+    let picture_height = pictures.iter().map(|(_, drawn_height, _)| *drawn_height).fold(1.0, f32::max);
     let header_top = px(6.0);
     let picture_top = header_top + px(HEADER) + px(6.0);
     let card_height = picture_top + picture_height + px(INSET);
-    let width = 2.0 * px(EDGE) + count * card_width + (count - 1.0) * px(GAP);
+    let width = 2.0 * px(EDGE) + total(pictures.as_slice());
     let height = 2.0 * px(EDGE) + card_height;
 
     gfx.panel(&root, width, height, px(CORNER))?;
     let children = root.Children()?;
-    let plate = gfx.rounded_rect(card_width, card_height, px(CARD_CORNER), gfx::PLATE)?;
-    plate.SetOpacity(0.0)?;
-    children.InsertAtTop(&plate)?;
-    state.plate = Some(plate);
+    // The plates lie under everything else on the cards.
+    for (item, (_, _, area)) in state.items.iter_mut().zip(&pictures) {
+        let plate = gfx.rounded_rect(area + 2.0 * px(INSET), card_height, px(CARD_CORNER), gfx::PLATE)?;
+        plate.SetOpacity(0.0)?;
+        children.InsertAtTop(&plate)?;
+        item.plate = Some(plate);
+    }
     let close_plate = gfx.rounded_rect(px(CLOSE), px(CLOSE), px(8.0), color(0x29, 0xFF, 0xFF, 0xFF))?;
     close_plate.SetOpacity(0.0)?;
     children.InsertAtTop(&close_plate)?;
     state.close_plate = Some(close_plate);
 
     let dump = std::env::var_os("HOTDOCK_DUMP").is_some();
-    for (index, item) in state.items.iter_mut().enumerate() {
+    let mut left = px(EDGE);
+    for (item, (drawn_width, drawn_height, area)) in state.items.iter_mut().zip(&pictures) {
         let handle = HWND(item.window as _);
-        let left = px(EDGE) + index as f32 * (card_width + px(GAP));
+        let card_width = area + 2.0 * px(INSET);
         let top = px(EDGE);
+        if let Some(plate) = &item.plate {
+            plate.SetOffset(v3(left, top))?;
+        }
         item.card = RECT { left: left as i32, top: top as i32, right: (left + card_width) as i32, bottom: (top + card_height) as i32 };
         let close_left = left + card_width - px(INSET) - px(CLOSE) + px(2.0);
         item.close = RECT {
@@ -320,21 +357,18 @@ fn lay_out(state: &mut State) -> Result<()> {
         children.InsertAtTop(&cross_visual)?;
         item.cross = Some(cross_visual);
 
-        // The window's picture, as large as fits, in the middle of its area.
-        let (source_width, source_height) = unsafe { pictured_size(handle, item.thumbnail) };
-        let fitted_width = picture_width.min((picture_height * source_width as f32 / source_height as f32).floor()).max(1.0);
-        let fitted_height = (fitted_width * source_height as f32 / source_width as f32).floor().min(picture_height).max(1.0);
-        let picture_left = left + px(INSET) + ((picture_width - fitted_width) / 2.0).floor();
-        let fitted_top = top + picture_top + ((picture_height - fitted_height) / 2.0).floor();
+        // The window's picture, in the middle of its area.
+        let picture_left = left + px(INSET) + ((area - drawn_width) / 2.0).floor();
+        let fitted_top = top + picture_top + ((picture_height - drawn_height) / 2.0).floor();
         let picture = RECT {
             left: picture_left as i32,
             top: fitted_top as i32,
-            right: (picture_left + fitted_width) as i32,
-            bottom: (fitted_top + fitted_height) as i32,
+            right: (picture_left + drawn_width) as i32,
+            bottom: (fitted_top + drawn_height) as i32,
         };
         if dump {
             log::info(&format!(
-                "Preview of {:#x}: thumbnail {}, laid out for {source_width}x{source_height}, drawn at {}x{}.",
+                "Preview of {:#x}: thumbnail {}, drawn at {}x{} on a card {card_width} wide.",
                 item.window,
                 if item.thumbnail != 0 { "registered" } else { "refused" },
                 picture.right - picture.left,
@@ -352,6 +386,7 @@ fn lay_out(state: &mut State) -> Result<()> {
                 let _ = DwmUpdateThumbnailProperties(item.thumbnail, &properties);
             }
         }
+        left += card_width + px(GAP);
     }
 
     let (width, height) = (width as i32, height as i32);
@@ -378,28 +413,23 @@ fn point_at(state: &mut State, hot: Option<usize>, hot_close: bool) {
     if hot == state.hot && hot_close == state.hot_close {
         return;
     }
-    if let Some(cross) = state.hot.and_then(|index| state.items.get(index)).and_then(|item| item.cross.as_ref()) {
-        let _ = cross.SetOpacity(0.0);
+    let shown = |item: Option<&Item>, opacity: f32| {
+        let Some(item) = item else { return };
+        if let Some(plate) = &item.plate {
+            let _ = plate.SetOpacity(opacity);
+        }
+        if let Some(cross) = &item.cross {
+            let _ = cross.SetOpacity(opacity);
+        }
+    };
+    if hot != state.hot {
+        shown(state.hot.and_then(|index| state.items.get(index)), 0.0);
+        shown(hot.and_then(|index| state.items.get(index)), 1.0);
     }
     state.hot = hot;
     state.hot_close = hot_close;
-    let item = hot.and_then(|index| state.items.get(index));
-    if let Some(plate) = &state.plate {
-        match item {
-            Some(item) => {
-                let _ = plate.SetOffset(v3(item.card.left as f32, item.card.top as f32));
-                let _ = plate.SetOpacity(1.0);
-            }
-            None => {
-                let _ = plate.SetOpacity(0.0);
-            }
-        }
-    }
-    if let Some(cross) = item.and_then(|item| item.cross.as_ref()) {
-        let _ = cross.SetOpacity(1.0);
-    }
     if let Some(close_plate) = &state.close_plate {
-        match item.filter(|_| hot_close) {
+        match hot.and_then(|index| state.items.get(index)).filter(|_| hot_close) {
             Some(item) => {
                 let _ = close_plate.SetOffset(v3(item.close.left as f32, item.close.top as f32));
                 let _ = close_plate.SetOpacity(1.0);

@@ -95,6 +95,10 @@ unsafe extern "system" fn test_window_proc(window: HWND, message: u32, wparam: W
 
 /// An ordinary application window of our own, for the dock to show and to act on.
 fn open_test_window() -> Option<HWND> {
+    open_test_window_at(120, 120, 420, 260)
+}
+
+fn open_test_window_at(x: i32, y: i32, width: i32, height: i32) -> Option<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None).ok()?;
         let class = WNDCLASSW {
@@ -109,10 +113,10 @@ fn open_test_window() -> Option<HWND> {
             w!("HotDockTestWindow"),
             w!("HotDock test window"),
             WS_OVERLAPPEDWINDOW,
-            120,
-            120,
-            420,
-            260,
+            x,
+            y,
+            width,
+            height,
             None,
             None,
             Some(instance.into()),
@@ -492,9 +496,54 @@ fn clicks(run: &mut Run) {
     scene["goneAfterMs"] = json!(gone);
     run.scenes.push(scene);
     menus(run, dock);
+    shapes(run, dock);
     panel_toggle(run, dock, "start", hotdock::panels::Panel::Start);
     panel_toggle(run, dock, "search", hotdock::panels::Panel::Search);
     drag_reorder(run, dock);
+}
+
+/// Windows of unlike shapes side by side in the previews: a narrow one, a wide one and a
+/// small one. Their pictures must keep their shapes and not be drawn larger than they are.
+fn shapes(run: &mut Run, dock: [i32; 4]) {
+    let windows: Vec<HWND> = [(140, 100, 240, 520), (420, 100, 760, 220), (420, 360, 180, 120)]
+        .into_iter()
+        .filter_map(|(x, y, width, height)| open_test_window_at(x, y, width, height))
+        .collect();
+    let ours = |run: &Run| shown_apps(run).into_iter().find(|app| app["name"] == json!("hdtest"));
+    let appeared = wait_until(4000, || ours(run).is_some_and(|app| app["windows"] == json!(3)));
+    run.check("shapes", "the dock did not show the three test windows", appeared.is_some());
+    let mut before = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut before);
+    }
+    let mut scene = json!({ "name": "shapes" });
+    if let Some(app) = ours(run) {
+        let cell = (dock[0] + app["x"].as_i64().unwrap_or(0) as i32, (dock[1] + dock[3]) / 2);
+        unsafe {
+            let _ = SetCursorPos(cell.0, cell.1 - 700);
+        }
+        wait_until(450, || false);
+        unsafe {
+            let _ = SetCursorPos(cell.0, cell.1);
+        }
+        let shown = wait_until(2000, || preview_rect().is_some());
+        run.check("shapes", "the previews did not come up", shown.is_some());
+        wait_until(400, || false);
+        if let Some((rect, _)) = preview_rect() {
+            probe::capture([rect[0] - 20, rect[1] - 20, rect[2] + 20, rect[3] + 20], &run.folder.join("preview-shapes.bmp"));
+            scene["panel"] = json!([rect[2] - rect[0], rect[3] - rect[1]]);
+        }
+    }
+    unsafe {
+        let _ = SetCursorPos(before.x, before.y);
+        for window in windows {
+            let _ = DestroyWindow(window);
+        }
+    }
+    pump();
+    let gone = wait_until(4000, || ours(run).is_none());
+    run.check("shapes", "the app stayed on the dock after its windows closed", gone.is_some());
+    run.scenes.push(scene);
 }
 
 /// Where the right-click menu is, while it is shown.
