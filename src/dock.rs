@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SendInput, SetCapture, TrackMouseEvent, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_ESCAPE, VK_LWIN, VK_S,
+    TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_ESCAPE, VK_LWIN, VK_S, GetKeyState, VK_CONTROL, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -31,7 +31,7 @@ use windows::Win32::UI::Shell::{
     ABN_POSCHANGED, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, SC_CLOSE, WM_CAPTURECHANGED, WM_RBUTTONUP, DispatchMessageW, GetAncestor, GetForegroundWindow, GA_ROOT,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, SC_CLOSE, WM_CAPTURECHANGED, WM_MBUTTONUP, WM_RBUTTONUP, DispatchMessageW, GetAncestor, GetForegroundWindow, GA_ROOT,
     GetWindowThreadProcessId, RegisterShellHookWindow, HSHELL_WINDOWACTIVATED, HSHELL_WINDOWDESTROYED,
     GetMessageW, IsIconic, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
     RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowPos,
@@ -450,6 +450,33 @@ fn launch(what: &str) {
     let target = wide(what);
     unsafe {
         ShellExecuteW(None, w!("open"), PCWSTR(target.as_ptr()), None, None, SW_SHOWNORMAL);
+    }
+}
+
+/// Starts an app with administrator rights. Windows asks the user first, as always.
+fn launch_as_administrator(what: &str) {
+    let target = wide(what);
+    unsafe {
+        ShellExecuteW(None, w!("runas"), PCWSTR(target.as_ptr()), None, None, SW_SHOWNORMAL);
+    }
+}
+
+/// Whether a key is held down right now.
+fn held(key: VIRTUAL_KEY) -> bool {
+    unsafe { GetKeyState(key.0 as i32) < 0 }
+}
+
+/// A click on an app, as on the Windows taskbar: with Shift it opens one more window of
+/// the app, with Ctrl and Shift it starts it as administrator.
+fn click_app(entry: &Entry) {
+    if held(VK_SHIFT) && held(VK_CONTROL) {
+        log::info(&format!("{}: started as administrator (Ctrl+Shift+click).", entry.name));
+        launch_as_administrator(&entry.launch);
+    } else if held(VK_SHIFT) {
+        log::info(&format!("{}: one more window (Shift+click).", entry.name));
+        launch(&entry.launch);
+    } else {
+        activate(entry);
     }
 }
 
@@ -990,6 +1017,16 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             }
             LRESULT(0)
         }
+        // The middle button opens one more window of an app, as on the Windows taskbar.
+        WM_MBUTTONUP => {
+            let (x, y) = pointer(lparam);
+            let target = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.target(index).cloned())).flatten();
+            if let Some(Target::App(entry)) = target {
+                dismiss();
+                launch(&entry.launch);
+            }
+            LRESULT(0)
+        }
         WM_RBUTTONUP => {
             let (x, y) = pointer(lparam);
             let _ = KillTimer(Some(window), TIP_TIMER);
@@ -1023,7 +1060,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 Some(Target::Start) => toggle(Panel::Start),
                 Some(Target::Search) => toggle(Panel::Search),
                 Some(Target::App(entry)) => {
-                    activate(&entry);
+                    click_app(&entry);
                     refresh_soon();
                 }
                 None => {}

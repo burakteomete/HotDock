@@ -268,7 +268,17 @@ fn main() {
         // Real pixels, like the dock itself.
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let folder = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    // Started without a folder for the report, this is "one more window" of the test
+    // itself: what the dock starts when it is asked for a second window of this program.
+    let Some(folder) = std::env::args().nth(1).map(PathBuf::from) else {
+        if let Some(window) = open_test_window_at(620, 180, 320, 200) {
+            wait_until(2500, || false);
+            unsafe {
+                let _ = DestroyWindow(window);
+            }
+        }
+        return;
+    };
     let _ = std::fs::create_dir_all(&folder);
     let exe = std::env::current_exe()
         .ok()
@@ -498,6 +508,7 @@ fn clicks(run: &mut Run) {
     menus(run, dock);
     shapes(run, dock);
     marks(run, dock);
+    one_more_window(run, dock);
     panel_toggle(run, dock, "start", hotdock::panels::Panel::Start);
     panel_toggle(run, dock, "search", hotdock::panels::Panel::Search);
     drag_reorder(run, dock);
@@ -854,6 +865,58 @@ fn drag_reorder(run: &mut Run, dock: [i32; 4]) {
 
 fn press_escape() {
     press_key(VK_ESCAPE);
+}
+
+/// Holds a key down or lets it go.
+fn key(which: VIRTUAL_KEY, down: bool) {
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT { wVk: which, dwFlags: if down { Default::default() } else { KEYEVENTF_KEYUP }, ..Default::default() },
+        },
+    };
+    unsafe {
+        SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// Shift and a click on a running app must open one more window of it. Tried on the
+/// test itself: started by the dock, this program shows a window for a moment and ends.
+fn one_more_window(run: &mut Run, dock: [i32; 4]) {
+    let Some(window) = open_test_window() else {
+        run.errors.push("oneMoreWindow: the test window could not be opened".into());
+        return;
+    };
+    let ours = |run: &Run| shown_apps(run).into_iter().find(|app| app["name"] == json!("hdtest"));
+    let windows = |run: &Run, count: i64| ours(run).is_some_and(|app| app["windows"].as_i64() == Some(count));
+    let appeared = wait_until(4000, || windows(run, 1));
+    run.check("oneMoreWindow", "the dock did not show the test window", appeared.is_some());
+    let mut pointer = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pointer);
+    }
+    let mut scene = json!({ "name": "oneMoreWindow" });
+    if let Some(app) = ours(run) {
+        key(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT, true);
+        wait_until(80, || false);
+        click(dock[0] + app["x"].as_i64().unwrap_or(0) as i32, (dock[1] + dock[3]) / 2);
+        wait_until(80, || false);
+        key(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT, false);
+        let opened = wait_until(6000, || windows(run, 2));
+        run.check("oneMoreWindow", "Shift and a click did not open one more window", opened.is_some());
+        // The second one ends by itself.
+        let closed = wait_until(8000, || windows(run, 1));
+        run.check("oneMoreWindow", "the extra window did not go away", closed.is_some());
+        scene["openedAfterMs"] = json!(opened);
+    }
+    unsafe {
+        let _ = SetCursorPos(pointer.x, pointer.y);
+        let _ = DestroyWindow(window);
+    }
+    pump();
+    let gone = wait_until(4000, || ours(run).is_none());
+    run.check("oneMoreWindow", "the app stayed on the dock after its window closed", gone.is_some());
+    run.scenes.push(scene);
 }
 
 fn press_key(which: VIRTUAL_KEY) {
