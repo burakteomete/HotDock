@@ -782,12 +782,21 @@ fn panel_toggle(run: &mut Run, dock: [i32; 4], kind: &str, panel: hotdock::panel
         let _ = GetCursorPos(&mut before);
     }
     let mut rounds = Vec::new();
+    let mut placed = Vec::new();
     // How long the panel is left open, and how long closed, before the next click.
     for (round, (open_for, closed_for)) in [(700, 900), (250, 350), (120, 150), (700, 100)].into_iter().enumerate() {
         click(x, y);
         let opened = wait_until(4000, is_open);
         run.check(kind, &format!("round {round}: a click did not open the panel"), opened.is_some());
         wait_until(open_for, || false);
+        // Where the panel is. It may lie over the button, and then a second click lands on
+        // the panel and never reaches the dock.
+        let mut place = windows::Win32::Foundation::RECT::default();
+        unsafe {
+            let _ = GetWindowRect(GetForegroundWindow(), &mut place);
+        }
+        let covers_button = x >= place.left && x < place.right && y >= place.top && y < place.bottom;
+        placed.push(json!({ "panel": [place.left, place.top, place.right, place.bottom], "button": [x, y], "coversButton": covers_button }));
         click(x, y);
         let closed = wait_until(3000, || !is_open());
         run.check(kind, &format!("round {round}: a second click did not close the panel"), closed.is_some());
@@ -802,7 +811,7 @@ fn panel_toggle(run: &mut Run, dock: [i32; 4], kind: &str, panel: hotdock::panel
     unsafe {
         let _ = SetCursorPos(before.x, before.y);
     }
-    run.scenes.push(json!({ "name": kind, "rounds": rounds }));
+    run.scenes.push(json!({ "name": kind, "rounds": rounds, "placed": placed, "dock": dock }));
 }
 
 fn scenes(run: &mut Run, baseline: &Probe) {
