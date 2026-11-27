@@ -1,74 +1,80 @@
-//! Window previews: resting the pointer on a running app shows its windows above the dock,
-//! each with its title and a live picture, the way the Windows taskbar does. A click on
-//! one brings that window to the front; the X in its corner closes it.
+//! Window previews: resting the pointer on a running app shows its windows above the bar,
+//! each with its title and a live picture. A click on one brings that window to the front;
+//! the X in its corner closes it.
 //!
-//! The pictures are DWM thumbnails, which Windows draws straight into the popup and keeps
-//! live. The popup itself is an ordinary window painted with GDI, close to how the Windows
-//! one looks; it will be restyled together with the rest later.
+//! The panel is glass like the bar and built from the same kind of visuals. The pictures
+//! are DWM thumbnails, which Windows draws into the panel itself and keeps live.
 
 use std::cell::RefCell;
-use std::ffi::c_void;
 
-use windows::core::{w, BOOL, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::core::{w, BOOL, Result, PCWSTR};
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::UI::Composition::{ContainerVisual, ShapeVisual, SpriteVisual};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmSetWindowAttribute,
-    DwmUnregisterThumbnail, DwmUpdateThumbnailProperties, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_ROUND, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
+    DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
+    DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
 };
-use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    FillRect, GetMonitorInfoW, GetStockObject, InvalidateRect, LineTo, MonitorFromPoint, MoveToEx,
-    PtInRect, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, NULL_PEN, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, PS_SOLID, TRANSPARENT,
-};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, PtInRect, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DrawIconEx, GetClassLongPtrW, GetClientRect, GetCursorPos,
-    GetWindowPlacement, GetWindowRect, GetWindowTextW, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+    CreateWindowExW, DefWindowProcW, GetClassLongPtrW, GetCursorPos, GetWindowPlacement,
+    GetWindowRect, GetWindowTextW, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
     RegisterClassExW, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    DI_NORMAL, GCLP_HICONSM, HICON, HWND_TOPMOST, ICON_SMALL2, MA_NOACTIVATE, SC_CLOSE,
-    SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, WM_ERASEBKGND,
-    WINDOWPLACEMENT, WM_GETICON, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_SYSCOMMAND,
-    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GCLP_HICONSM, HICON, HWND_TOPMOST, ICON_SMALL2, MA_NOACTIVATE, SC_CLOSE, SMTO_ABORTIFHUNG,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, WINDOWPLACEMENT, WM_GETICON, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_SYSCOMMAND, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
+
+use crate::gfx::{self, color, v3, Gfx};
+use crate::{icons, log};
 
 const CLASS: PCWSTR = w!("HotDockPreview");
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
-const BACKGROUND: COLORREF = COLORREF(0x002B_2B2B);
-const HOT_CARD: COLORREF = COLORREF(0x0040_4040);
-const HOT_CLOSE: COLORREF = COLORREF(0x001C_2BC4);
-const TEXT: COLORREF = COLORREF(0x00FF_FFFF);
+/// Sizes at 100% scale.
+const EDGE: f32 = 8.0;
+const GAP: f32 = 4.0;
+const CARD: f32 = 208.0;
+const SMALLEST_CARD: f32 = 104.0;
+const INSET: f32 = 8.0;
+const HEADER: f32 = 24.0;
+const ICON: f32 = 16.0;
+const CORNER: f32 = 20.0;
+const CARD_CORNER: f32 = 14.0;
+const CLOSE: f32 = 24.0;
 
-/// One window in the popup.
+/// One window in the panel.
 struct Item {
     window: isize,
     /// The DWM thumbnail's handle, or 0.
     thumbnail: isize,
-    title: Vec<u16>,
-    icon: isize,
     card: RECT,
-    picture: RECT,
     close: RECT,
+    /// The X in its corner, shown while the pointer is on the card.
+    cross: Option<SpriteVisual>,
 }
 
 #[derive(Default)]
 struct State {
     popup: isize,
-    /// The dock's window, and the message it wants when the pointer leaves the popup.
+    /// The dock's window, and the message it wants when the pointer leaves the panel.
     dock: isize,
     left_message: u32,
+    gfx: Option<Gfx>,
+    _target: Option<DesktopWindowTarget>,
+    root: Option<ContainerVisual>,
+    /// The plate under the card the pointer is on, and the one under its X.
+    plate: Option<ShapeVisual>,
+    close_plate: Option<ShapeVisual>,
     items: Vec<Item>,
     hot: Option<usize>,
     hot_close: bool,
     tracking: bool,
     scale: f32,
-    font: isize,
-    /// Where the popup points at: the middle of the app's cell, and the dock's top edge.
+    /// Where the panel points at: the middle of the app's cell, and the bar's top edge.
     anchor: (i32, i32),
 }
 
@@ -76,8 +82,9 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
 }
 
-/// Creates the (hidden) popup. `left_message` is posted to `dock` when the pointer leaves it.
-pub fn create(dock: HWND, left_message: u32) -> bool {
+/// Creates the (hidden) panel. `left_message` is posted to `dock` when the pointer leaves
+/// it. `gfx` is what the dock draws with.
+pub fn create(dock: HWND, left_message: u32, gfx: &Gfx) -> bool {
     unsafe {
         let Ok(instance) = GetModuleHandleW(None) else { return false };
         let class = WNDCLASSEXW {
@@ -89,7 +96,7 @@ pub fn create(dock: HWND, left_message: u32) -> bool {
         };
         RegisterClassExW(&class);
         let Ok(popup) = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
             CLASS,
             w!(""),
             WS_POPUP,
@@ -104,13 +111,16 @@ pub fn create(dock: HWND, left_message: u32) -> bool {
         ) else {
             return false;
         };
-        let round = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(popup, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const c_void, 4);
+        gfx::allow_glass(popup);
+        let Ok((target, root)) = gfx.attach(popup) else { return false };
         STATE.with(|state| {
             let mut state = state.borrow_mut();
             state.popup = popup.0 as isize;
             state.dock = dock.0 as isize;
             state.left_message = left_message;
+            state.gfx = Some(gfx.clone());
+            state._target = Some(target);
+            state.root = Some(root);
         });
         true
     }
@@ -120,7 +130,7 @@ pub fn is_shown() -> bool {
     STATE.with(|state| state.try_borrow().map(|state| !state.items.is_empty()).unwrap_or(false))
 }
 
-/// Whether the pointer is over the popup right now.
+/// Whether the pointer is over the panel right now.
 pub fn pointer_inside() -> bool {
     STATE.with(|state| {
         let Ok(state) = state.try_borrow() else { return false };
@@ -136,7 +146,7 @@ pub fn pointer_inside() -> bool {
     })
 }
 
-/// Shows the popup for these windows, pointing at `anchor_x` (screen) above `dock_top`.
+/// Shows the panel for these windows, pointing at `anchor_x` (screen) above `dock_top`.
 pub fn show(windows: &[isize], anchor_x: i32, dock_top: i32, dpi: u32) {
     STATE.with(|state| {
         let Ok(mut state) = state.try_borrow_mut() else { return };
@@ -150,41 +160,18 @@ pub fn show(windows: &[isize], anchor_x: i32, dock_top: i32, dpi: u32) {
         let popup = HWND(state.popup as _);
         state.scale = dpi as f32 / 96.0;
         state.anchor = (anchor_x, dock_top);
-        state.font = unsafe {
-            CreateFontW(
-                -((12.0 * state.scale).round() as i32),
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                0,
-                w!("Segoe UI"),
-            )
-            .0 as isize
-        };
         for &window in windows {
             let handle = HWND(window as _);
             unsafe {
                 if !IsWindow(Some(handle)).as_bool() || !IsWindowVisible(handle).as_bool() {
                     continue;
                 }
-                let mut title = [0u16; 256];
-                let length = GetWindowTextW(handle, &mut title) as usize;
                 state.items.push(Item {
                     window,
                     thumbnail: DwmRegisterThumbnail(popup, handle).unwrap_or(0),
-                    title: title[..length].to_vec(),
-                    icon: small_icon(handle),
                     card: RECT::default(),
-                    picture: RECT::default(),
                     close: RECT::default(),
+                    cross: None,
                 });
             }
         }
@@ -192,7 +179,10 @@ pub fn show(windows: &[isize], anchor_x: i32, dock_top: i32, dpi: u32) {
             release(&mut state);
             return;
         }
-        lay_out(&mut state);
+        if let Err(error) = lay_out(&mut state) {
+            log::error(&format!("The window previews could not be drawn: {error}"));
+            release(&mut state);
+        }
     });
 }
 
@@ -204,7 +194,7 @@ pub fn hide() {
     });
 }
 
-/// Lets go of the thumbnails and hides the popup.
+/// Lets go of the thumbnails and hides the panel.
 fn release(state: &mut State) {
     unsafe {
         for item in state.items.drain(..) {
@@ -212,104 +202,149 @@ fn release(state: &mut State) {
                 let _ = DwmUnregisterThumbnail(item.thumbnail);
             }
         }
-        if state.font != 0 {
-            let _ = DeleteObject(HFONT(state.font as _).into());
-            state.font = 0;
-        }
         if state.popup != 0 {
             let _ = ShowWindow(HWND(state.popup as _), SW_HIDE);
         }
     }
+    if let Some(root) = &state.root {
+        let _ = root.Children().and_then(|children| children.RemoveAll());
+    }
+    state.plate = None;
+    state.close_plate = None;
     state.hot = None;
     state.hot_close = false;
     state.tracking = false;
 }
 
 /// The window's own small icon, as its title bar shows it.
-unsafe fn small_icon(window: HWND) -> isize {
+unsafe fn small_icon(window: HWND) -> HICON {
     let mut icon = 0usize;
     SendMessageTimeoutW(window, WM_GETICON, WPARAM(ICON_SMALL2 as usize), LPARAM(0), SMTO_ABORTIFHUNG, 40, Some(&mut icon));
     if icon == 0 {
         icon = GetClassLongPtrW(window, GCLP_HICONSM);
     }
-    icon as isize
+    HICON(icon as _)
 }
 
-/// Sizes the popup, places each card and its picture, and shows it.
-fn lay_out(state: &mut State) {
-    let scale = state.scale;
-    let px = move |units: f32| (units * scale).round() as i32;
-    let (pad, gap, header, inset) = (px(6.0), px(4.0), px(32.0), px(8.0));
-    let count = state.items.len() as i32;
+/// The size a window's picture is laid out for: its own, or for a minimized window (which
+/// reports its little title bar) the size it has when it is open.
+unsafe fn pictured_size(window: HWND, thumbnail: isize) -> (i32, i32) {
+    let size = DwmQueryThumbnailSourceSize(thumbnail).unwrap_or_default();
+    let (mut width, mut height) = (size.cx.max(1), size.cy.max(1));
+    if IsIconic(window).as_bool() {
+        let mut placement = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        if GetWindowPlacement(window, &mut placement).is_ok() {
+            let normal = placement.rcNormalPosition;
+            if normal.right > normal.left && normal.bottom > normal.top {
+                (width, height) = (normal.right - normal.left, normal.bottom - normal.top);
+            }
+        }
+    }
+    (width, height)
+}
 
-    // The screen the dock is on decides how wide the popup may get.
+/// Sizes the panel, draws each card and places its picture, and shows the panel.
+fn lay_out(state: &mut State) -> Result<()> {
+    let (Some(gfx), Some(root)) = (state.gfx.clone(), state.root.clone()) else { return Ok(()) };
+    let scale = state.scale;
+    let px = move |units: f32| (units * scale).round();
+    let count = state.items.len() as f32;
+
+    // The screen the bar is on decides how wide the panel may get.
     let mut screen = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
         let monitor = MonitorFromPoint(POINT { x: state.anchor.0, y: state.anchor.1 }, MONITOR_DEFAULTTONEAREST);
         let _ = GetMonitorInfoW(monitor, &mut screen);
     }
-    let room = (screen.rcMonitor.right - screen.rcMonitor.left) - 2 * pad - px(16.0);
-    let card_width = px(216.0).min((room - (count - 1) * gap) / count).max(px(96.0));
-    let picture_width = card_width - 2 * inset;
-    let picture_height = picture_width * 9 / 16;
-    let card_height = header + picture_height + inset;
-    let width = 2 * pad + count * card_width + (count - 1) * gap;
-    let height = 2 * pad + card_height;
+    let room = (screen.rcMonitor.right - screen.rcMonitor.left) as f32 - 2.0 * px(EDGE) - px(16.0);
+    let card_width = px(CARD).min(((room - (count - 1.0) * px(GAP)) / count).floor()).max(px(SMALLEST_CARD));
+    let picture_width = card_width - 2.0 * px(INSET);
+    let picture_height = (picture_width * 9.0 / 16.0).round();
+    let header_top = px(6.0);
+    let picture_top = header_top + px(HEADER) + px(6.0);
+    let card_height = picture_top + picture_height + px(INSET);
+    let width = 2.0 * px(EDGE) + count * card_width + (count - 1.0) * px(GAP);
+    let height = 2.0 * px(EDGE) + card_height;
 
+    gfx.panel(&root, width, height, px(CORNER))?;
+    let children = root.Children()?;
+    let plate = gfx.rounded_rect(card_width, card_height, px(CARD_CORNER), gfx::PLATE)?;
+    plate.SetOpacity(0.0)?;
+    children.InsertAtTop(&plate)?;
+    state.plate = Some(plate);
+    let close_plate = gfx.rounded_rect(px(CLOSE), px(CLOSE), px(8.0), color(0x29, 0xFF, 0xFF, 0xFF))?;
+    close_plate.SetOpacity(0.0)?;
+    children.InsertAtTop(&close_plate)?;
+    state.close_plate = Some(close_plate);
+
+    let dump = std::env::var_os("HOTDOCK_DUMP").is_some();
     for (index, item) in state.items.iter_mut().enumerate() {
-        let left = pad + index as i32 * (card_width + gap);
-        item.card = RECT { left, top: pad, right: left + card_width, bottom: pad + card_height };
-        let close = px(26.0);
-        item.close = RECT {
-            left: item.card.right - close - px(3.0),
-            top: item.card.top + px(3.0),
-            right: item.card.right - px(3.0),
-            bottom: item.card.top + px(3.0) + close,
-        };
-        // The window's picture, as large as fits, in the middle of its area.
-        let area = RECT {
-            left: left + inset,
-            top: pad + header,
-            right: left + inset + picture_width,
-            bottom: pad + header + picture_height,
-        };
-        // A minimized window reports the size of its little title bar; its picture is laid out
-        // for the size the window has when it is open.
         let handle = HWND(item.window as _);
-        let minimized = unsafe { IsIconic(handle) }.as_bool();
-        let size = unsafe { DwmQueryThumbnailSourceSize(item.thumbnail) }.unwrap_or_default();
-        let (mut source_width, mut source_height) = (size.cx.max(1), size.cy.max(1));
-        if minimized {
-            let mut placement = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-            if unsafe { GetWindowPlacement(handle, &mut placement) }.is_ok() {
-                let normal = placement.rcNormalPosition;
-                if normal.right > normal.left && normal.bottom > normal.top {
-                    (source_width, source_height) = (normal.right - normal.left, normal.bottom - normal.top);
-                }
-            }
+        let left = px(EDGE) + index as f32 * (card_width + px(GAP));
+        let top = px(EDGE);
+        item.card = RECT { left: left as i32, top: top as i32, right: (left + card_width) as i32, bottom: (top + card_height) as i32 };
+        let close_left = left + card_width - px(INSET) - px(CLOSE) + px(2.0);
+        item.close = RECT {
+            left: close_left as i32,
+            top: (top + header_top) as i32,
+            right: (close_left + px(CLOSE)) as i32,
+            bottom: (top + header_top + px(CLOSE)) as i32,
+        };
+
+        // Its icon and title, as the window's own title bar has them.
+        let mut text_left = left + px(INSET);
+        let icon_size = px(ICON);
+        if let Some(pixels) = icons::of_handle(unsafe { small_icon(handle) }, icon_size as u32) {
+            let picture = gfx.picture(&pixels, icon_size as u32)?;
+            picture.SetOffset(v3(text_left, top + header_top + ((px(HEADER) - icon_size) / 2.0).round()))?;
+            children.InsertAtTop(&picture)?;
+            text_left += icon_size + px(8.0);
         }
-        if std::env::var_os("HOTDOCK_DUMP").is_some() {
-            let mut rect = RECT::default();
-            unsafe {
-                let _ = GetWindowRect(handle, &mut rect);
-            }
-            crate::log::info(&format!(
-                "Preview of {:#x}: minimized {minimized}, picture source {}x{}, window {}x{}, laid out for {source_width}x{source_height}.",
-                item.window, size.cx, size.cy, rect.right - rect.left, rect.bottom - rect.top
+        let mut title = [0u16; 256];
+        let length = unsafe { GetWindowTextW(handle, &mut title) } as usize;
+        let title = String::from_utf16_lossy(&title[..length]);
+        if !title.is_empty() {
+            let room = close_left - px(4.0) - text_left;
+            let text = gfx.text_within(&title, "Segoe UI", px(12.5), 500, gfx::TEXT, Some(room))?;
+            let label = gfx.label(&text)?;
+            label.SetOffset(v3(text_left, top + header_top + ((px(HEADER) - text.height) / 2.0).round()))?;
+            children.InsertAtTop(&label)?;
+        }
+        let cross = gfx.text("\u{E8BB}", "Segoe Fluent Icons", px(10.0), 400, gfx::TEXT)?;
+        let cross_visual = gfx.label(&cross)?;
+        cross_visual.SetOffset(v3(
+            close_left + ((px(CLOSE) - cross.width) / 2.0).round(),
+            top + header_top + ((px(CLOSE) - cross.height) / 2.0).round(),
+        ))?;
+        cross_visual.SetOpacity(0.0)?;
+        children.InsertAtTop(&cross_visual)?;
+        item.cross = Some(cross_visual);
+
+        // The window's picture, as large as fits, in the middle of its area.
+        let (source_width, source_height) = unsafe { pictured_size(handle, item.thumbnail) };
+        let fitted_width = picture_width.min((picture_height * source_width as f32 / source_height as f32).floor()).max(1.0);
+        let fitted_height = (fitted_width * source_height as f32 / source_width as f32).floor().min(picture_height).max(1.0);
+        let picture_left = left + px(INSET) + ((picture_width - fitted_width) / 2.0).floor();
+        let fitted_top = top + picture_top + ((picture_height - fitted_height) / 2.0).floor();
+        let picture = RECT {
+            left: picture_left as i32,
+            top: fitted_top as i32,
+            right: (picture_left + fitted_width) as i32,
+            bottom: (fitted_top + fitted_height) as i32,
+        };
+        if dump {
+            log::info(&format!(
+                "Preview of {:#x}: thumbnail {}, laid out for {source_width}x{source_height}, drawn at {}x{}.",
+                item.window,
+                if item.thumbnail != 0 { "registered" } else { "refused" },
+                picture.right - picture.left,
+                picture.bottom - picture.top
             ));
         }
-        let fitted_width = picture_width.min(picture_height * source_width / source_height).max(1);
-        let fitted_height = (fitted_width * source_height / source_width).min(picture_height).max(1);
-        item.picture = RECT {
-            left: area.left + (picture_width - fitted_width) / 2,
-            top: area.top + (picture_height - fitted_height) / 2,
-            right: area.left + (picture_width - fitted_width) / 2 + fitted_width,
-            bottom: area.top + (picture_height - fitted_height) / 2 + fitted_height,
-        };
         if item.thumbnail != 0 {
             let properties = DWM_THUMBNAIL_PROPERTIES {
                 dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE,
-                rcDestination: item.picture,
+                rcDestination: picture,
                 fVisible: BOOL(1),
                 ..Default::default()
             };
@@ -319,92 +354,64 @@ fn lay_out(state: &mut State) {
         }
     }
 
+    let (width, height) = (width as i32, height as i32);
+    let margin = px(8.0) as i32;
     let left = (state.anchor.0 - width / 2)
-        .min(screen.rcMonitor.right - width - px(8.0))
-        .max(screen.rcMonitor.left + px(8.0));
+        .min(screen.rcMonitor.right - width - margin)
+        .max(screen.rcMonitor.left + margin);
     unsafe {
-        let popup = HWND(state.popup as _);
         let _ = SetWindowPos(
-            popup,
+            HWND(state.popup as _),
             Some(HWND_TOPMOST),
             left,
-            state.anchor.1 - height - px(8.0),
+            state.anchor.1 - height - margin,
             width,
             height,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
-        let _ = InvalidateRect(Some(popup), None, true);
     }
+    Ok(())
 }
 
-fn paint(popup: HWND, state: &State) {
-    unsafe {
-        let mut paint = PAINTSTRUCT::default();
-        let context = BeginPaint(popup, &mut paint);
-        let mut client = RECT::default();
-        let _ = GetClientRect(popup, &mut client);
-        let background = CreateSolidBrush(BACKGROUND);
-        FillRect(context, &client, background);
-        let _ = DeleteObject(background.into());
-
-        let px = |units: f32| (units * state.scale).round() as i32;
-        SetBkMode(context, TRANSPARENT);
-        SetTextColor(context, TEXT);
-        let old_font = SelectObject(context, HFONT(state.font as _).into());
-        let old_pen = SelectObject(context, GetStockObject(NULL_PEN));
-        for (index, item) in state.items.iter().enumerate() {
-            let hot = state.hot == Some(index);
-            if hot {
-                let brush = CreateSolidBrush(HOT_CARD);
-                let old = SelectObject(context, brush.into());
-                let _ = RoundRect(context, item.card.left, item.card.top, item.card.right + 1, item.card.bottom + 1, px(8.0), px(8.0));
-                SelectObject(context, old);
-                let _ = DeleteObject(brush.into());
+/// Shows the plate (and the X, and the plate under the X) for where the pointer is now.
+fn point_at(state: &mut State, hot: Option<usize>, hot_close: bool) {
+    if hot == state.hot && hot_close == state.hot_close {
+        return;
+    }
+    if let Some(cross) = state.hot.and_then(|index| state.items.get(index)).and_then(|item| item.cross.as_ref()) {
+        let _ = cross.SetOpacity(0.0);
+    }
+    state.hot = hot;
+    state.hot_close = hot_close;
+    let item = hot.and_then(|index| state.items.get(index));
+    if let Some(plate) = &state.plate {
+        match item {
+            Some(item) => {
+                let _ = plate.SetOffset(v3(item.card.left as f32, item.card.top as f32));
+                let _ = plate.SetOpacity(1.0);
             }
-            let icon = px(16.0);
-            let top = item.card.top + (px(32.0) - icon) / 2;
-            let mut text_left = item.card.left + px(8.0);
-            if item.icon != 0 {
-                let _ = DrawIconEx(context, text_left, top, HICON(item.icon as _), icon, icon, 0, None, DI_NORMAL);
-                text_left += icon + px(8.0);
-            }
-            let mut title_box = RECT {
-                left: text_left,
-                top: item.card.top,
-                right: item.close.left - px(4.0),
-                bottom: item.card.top + px(32.0),
-            };
-            let mut title = item.title.clone();
-            DrawTextW(context, &mut title, &mut title_box, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-
-            if hot {
-                if state.hot_close {
-                    let brush = CreateSolidBrush(HOT_CLOSE);
-                    let old = SelectObject(context, brush.into());
-                    let _ = RoundRect(context, item.close.left, item.close.top, item.close.right + 1, item.close.bottom + 1, px(6.0), px(6.0));
-                    SelectObject(context, old);
-                    let _ = DeleteObject(brush.into());
-                }
-                // The X.
-                let pen = CreatePen(PS_SOLID, px(1.0).max(1), TEXT);
-                let old = SelectObject(context, pen.into());
-                let (centre_x, centre_y) = ((item.close.left + item.close.right) / 2, (item.close.top + item.close.bottom) / 2);
-                let arm = px(4.5);
-                let _ = MoveToEx(context, centre_x - arm, centre_y - arm, None);
-                let _ = LineTo(context, centre_x + arm + 1, centre_y + arm + 1);
-                let _ = MoveToEx(context, centre_x + arm, centre_y - arm, None);
-                let _ = LineTo(context, centre_x - arm - 1, centre_y + arm + 1);
-                SelectObject(context, old);
-                let _ = DeleteObject(pen.into());
+            None => {
+                let _ = plate.SetOpacity(0.0);
             }
         }
-        SelectObject(context, old_pen);
-        SelectObject(context, old_font);
-        let _ = EndPaint(popup, &paint);
+    }
+    if let Some(cross) = item.and_then(|item| item.cross.as_ref()) {
+        let _ = cross.SetOpacity(1.0);
+    }
+    if let Some(close_plate) = &state.close_plate {
+        match item.filter(|_| hot_close) {
+            Some(item) => {
+                let _ = close_plate.SetOffset(v3(item.close.left as f32, item.close.top as f32));
+                let _ = close_plate.SetOpacity(1.0);
+            }
+            None => {
+                let _ = close_plate.SetOpacity(0.0);
+            }
+        }
     }
 }
 
-/// What a click on the popup should do, decided while the state is borrowed and done after.
+/// What a click on the panel should do, decided while the state is borrowed and done after.
 enum Click {
     Nothing,
     Activate(isize),
@@ -413,18 +420,6 @@ enum Click {
 
 unsafe extern "system" fn window_proc(popup: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
-        WM_ERASEBKGND => LRESULT(1),
-        WM_PAINT => {
-            STATE.with(|state| match state.try_borrow() {
-                Ok(state) => paint(popup, &state),
-                Err(_) => {
-                    let mut paint = PAINTSTRUCT::default();
-                    BeginPaint(popup, &mut paint);
-                    let _ = EndPaint(popup, &paint);
-                }
-            });
-            LRESULT(0)
-        }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_MOUSEMOVE => {
             let point = POINT { x: (lparam.0 & 0xFFFF) as i16 as i32, y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32 };
@@ -441,11 +436,7 @@ unsafe extern "system" fn window_proc(popup: HWND, message: u32, wparam: WPARAM,
                 }
                 let hot = state.items.iter().position(|item| PtInRect(&item.card, point).as_bool());
                 let hot_close = hot.is_some_and(|index| PtInRect(&state.items[index].close, point).as_bool());
-                if hot != state.hot || hot_close != state.hot_close {
-                    state.hot = hot;
-                    state.hot_close = hot_close;
-                    let _ = InvalidateRect(Some(popup), None, false);
-                }
+                point_at(&mut state, hot, hot_close);
             });
             LRESULT(0)
         }
@@ -453,9 +444,7 @@ unsafe extern "system" fn window_proc(popup: HWND, message: u32, wparam: WPARAM,
             let tell = STATE.with(|state| {
                 let Ok(mut state) = state.try_borrow_mut() else { return None };
                 state.tracking = false;
-                state.hot = None;
-                state.hot_close = false;
-                let _ = InvalidateRect(Some(popup), None, false);
+                point_at(&mut state, None, false);
                 Some((state.dock, state.left_message))
             });
             if let Some((dock, message)) = tell {
@@ -472,7 +461,7 @@ unsafe extern "system" fn window_proc(popup: HWND, message: u32, wparam: WPARAM,
                 if !state.hot_close {
                     return Click::Activate(state.items[index].window);
                 }
-                // Closing one window: it leaves the popup, the others stay.
+                // Closing one window: it leaves the panel, the others stay.
                 let item = state.items.remove(index);
                 if item.thumbnail != 0 {
                     let _ = DwmUnregisterThumbnail(item.thumbnail);
@@ -481,8 +470,8 @@ unsafe extern "system" fn window_proc(popup: HWND, message: u32, wparam: WPARAM,
                 state.hot_close = false;
                 if state.items.is_empty() {
                     release(&mut state);
-                } else {
-                    lay_out(&mut state);
+                } else if lay_out(&mut state).is_err() {
+                    release(&mut state);
                 }
                 Click::Close(item.window)
             });

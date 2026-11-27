@@ -644,10 +644,10 @@ pub fn run() -> i32 {
     let (bar, dpi) = bar_rect();
     WINDOW_DPI.store(dpi, Ordering::SeqCst);
     WINDOW_WIDTH.store(bar.right - bar.left, Ordering::SeqCst);
-    crate::preview::create(window, MESSAGE_PREVIEW_LEFT);
     match Ui::new(window, create_tip_window(), dpi, bar.right - bar.left) {
         Ok(ui) => {
             crate::menu::create(window, MESSAGE_MENU_CHOSEN, ui.gfx());
+            crate::preview::create(window, MESSAGE_PREVIEW_LEFT, ui.gfx());
             UI.with(|slot| *slot.borrow_mut() = Some(ui));
             PINS.with(|pins| *pins.borrow_mut() = load_pins());
             refresh();
