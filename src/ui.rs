@@ -30,6 +30,9 @@ mod design {
     pub const DOT: f32 = 4.0;
 }
 
+/// How dark the bar's glass is tinted: 35%, as in the earlier HotDock.
+const BAR_TINT: u8 = 0x59;
+
 #[derive(Clone, Copy)]
 struct Metrics {
     /// Pixels per design unit.
@@ -224,7 +227,8 @@ impl Ui {
         // the top corners are round.
         let tall = m.bar + m.corner;
         pill.Children()?.InsertAtTop(&self.gfx.glass(pill_width, m.bar, tall, m.corner)?)?;
-        pill.Children()?.InsertAtTop(&self.gfx.rounded_rect(pill_width, tall, m.corner, color(0x8C, 0x1C, 0x1C, 0x20))?)?;
+        pill.Children()?.InsertAtTop(&self.gfx.rounded_rect(pill_width, tall, m.corner, color(BAR_TINT, 0x1C, 0x1C, 0x20))?)?;
+        pill.Children()?.InsertAtTop(&self.gfx.liquid_edge(pill_width, m.bar, tall, m.corner)?)?;
 
         let mut cells = Vec::with_capacity(targets.len());
         let glyph_colour = color(0xFF, 0xF5, 0xF5, 0xF7);

@@ -12,7 +12,8 @@ use windows::System::DispatcherQueueController;
 use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionGraphicsDevice, CompositionRoundedRectangleGeometry, CompositionStrokeCap,
+    CompositionBrush, CompositionGraphicsDevice, CompositionMappingMode,
+    CompositionRoundedRectangleGeometry, CompositionStrokeCap,
     CompositionSurfaceBrush, Compositor, ContainerVisual, ShapeVisual, SpriteVisual,
 };
 use windows::core::BOOL;
@@ -184,14 +185,58 @@ impl Gfx {
     }
 
     /// The background of a panel that opens above the bar, put into `root` (which is
-    /// emptied first): glass, its tint and a light edge.
+    /// emptied first): glass, its tint and the light edge of the bar.
     pub fn panel(&self, root: &ContainerVisual, width: f32, height: f32, radius: f32) -> Result<()> {
         let children = root.Children()?;
         children.RemoveAll()?;
         children.InsertAtTop(&self.glass(width, height, height, radius)?)?;
         children.InsertAtTop(&self.rounded_rect(width, height, radius, PANEL_TINT)?)?;
-        children.InsertAtTop(&self.rounded_outline(width, height, radius, color(0x24, 0xFF, 0xFF, 0xFF))?)?;
+        children.InsertAtTop(&self.liquid_edge(width, height, height, radius)?)?;
         Ok(())
+    }
+
+    /// A white that fades from top to bottom: one stop per (place from 0 to 1, opacity),
+    /// laid over `height` pixels.
+    fn fading(&self, height: f32, stops: &[(f32, u8)]) -> Result<CompositionBrush> {
+        let brush = self.compositor.CreateLinearGradientBrush()?;
+        brush.SetMappingMode(CompositionMappingMode::Absolute)?;
+        brush.SetStartPoint(v2(0.0, 0.0))?;
+        brush.SetEndPoint(v2(0.0, height.max(1.0)))?;
+        let list = brush.ColorStops()?;
+        for (place, alpha) in stops {
+            list.Append(&self.compositor.CreateColorGradientStopWithOffsetAndColor(*place, color(*alpha, 0xFF, 0xFF, 0xFF))?)?;
+        }
+        brush.cast()
+    }
+
+    /// The edge that makes glass look like a piece of it: a bright rim where light falls on
+    /// it from above, fading down the sides, a fainter line just inside it, and a soft sheen
+    /// on the upper part. `height` is what can be seen of the shape, `shape_height` the
+    /// shape itself (taller when it runs past the bottom of the window).
+    pub fn liquid_edge(&self, width: f32, height: f32, shape_height: f32, radius: f32) -> Result<ShapeVisual> {
+        let visual = self.compositor.CreateShapeVisual()?;
+        visual.SetSize(v2(width, shape_height))?;
+        let shapes = visual.Shapes()?;
+        // Whether the lower edge can be seen; if so it catches a little light too.
+        let closed = shape_height <= height + 0.5;
+        let bottom = if closed { 0x2E } else { 0x12 };
+
+        let sheen = self.compositor.CreateSpriteShapeWithGeometry(&self.rounded_geometry(width, shape_height, radius)?)?;
+        sheen.SetFillBrush(&self.fading(height, &[(0.0, 0x17), (0.55, 0x00)])?)?;
+        shapes.Append(&sheen)?;
+
+        let line = |inset: f32, stops: &[(f32, u8)]| -> Result<()> {
+            let geometry = self.rounded_geometry(width - 2.0 * inset, shape_height - 2.0 * inset, (radius - inset).max(0.0))?;
+            geometry.SetOffset(v2(inset, inset))?;
+            let shape = self.compositor.CreateSpriteShapeWithGeometry(&geometry)?;
+            shape.SetStrokeBrush(&self.fading(height, stops)?)?;
+            shape.SetStrokeThickness(1.0)?;
+            shapes.Append(&shape)?;
+            Ok(())
+        };
+        line(0.5, &[(0.0, 0x66), (0.18, 0x38), (0.6, 0x16), (1.0, bottom)])?;
+        line(1.5, &[(0.0, 0x1F), (0.3, 0x08), (1.0, 0x00)])?;
+        Ok(visual)
     }
 
     /// The soft shadow a panel casts on what is behind it, as a visual `margin` larger than
