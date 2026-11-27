@@ -19,14 +19,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetForegroundWindow, IsIconic, PeekMessageW, RegisterClassW, SetCursorPos, ShowWindow,
-    TranslateMessage, MSG, PM_REMOVE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos,
+    GetForegroundWindow, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, PeekMessageW,
+    RegisterClassW, SetCursorPos, ShowWindow, TranslateMessage, MSG, PM_REMOVE, SW_MINIMIZE,
+    SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
 use windows::Win32::UI::HiDpi::{
-    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 
 /// How long after a (re)start the Windows taskbars may still be seen. Switching the taskbar
@@ -387,9 +387,10 @@ fn clicks(run: &mut Run) {
             let _ = GetCursorPos(&mut before);
             let _ = SetCursorPos(x, y);
         }
-        // Long enough for the name label to come up; the picture includes the strip above the dock.
+        // Long enough for the window preview to come up; the picture includes the room above the dock.
         wait_until(1000, || false);
-        probe::capture([dock[0], dock[1] - 80, dock[2], dock[3]], &run.folder.join("dock-hover.bmp"));
+        probe::capture([dock[0], dock[1] - 360, dock[2], dock[3]], &run.folder.join("dock-hover.bmp"));
+        run.check("clicks", "resting on a running app did not show its window preview", preview_rect().is_some());
 
         click(x, y);
         let front = wait_until(3000, || unsafe { GetForegroundWindow() == window });
@@ -400,6 +401,7 @@ fn clicks(run: &mut Run) {
         click(x, y);
         let restored = wait_until(3000, || unsafe { !IsIconic(window).as_bool() && GetForegroundWindow() == window });
         run.check("clicks", "a third click did not bring the window back", restored.is_some());
+        previews(run, &mut scene, window, (x, y));
         unsafe {
             let _ = SetCursorPos(before.x, before.y);
         }
@@ -408,7 +410,9 @@ fn clicks(run: &mut Run) {
         scene["restoredAfterMs"] = json!(restored);
     }
     unsafe {
-        let _ = DestroyWindow(window);
+        if IsWindow(Some(window)).as_bool() {
+            let _ = DestroyWindow(window);
+        }
     }
     let gone = wait_until(4000, || ours(run).is_none());
     run.check("clicks", "the app stayed on the dock after its window closed", gone.is_some());
@@ -417,6 +421,93 @@ fn clicks(run: &mut Run) {
     panel_toggle(run, dock, "start", hotdock::panels::Panel::Start);
     panel_toggle(run, dock, "search", hotdock::panels::Panel::Search);
     drag_reorder(run, dock);
+}
+
+/// Where the window-preview popup is, while it is shown: left, top, right, bottom and its DPI.
+fn preview_rect() -> Option<([i32; 4], i32)> {
+    unsafe {
+        let popup = FindWindowW(w!("HotDockPreview"), windows::core::PCWSTR::null()).ok()?;
+        if !IsWindowVisible(popup).as_bool() {
+            return None;
+        }
+        let mut rect = windows::Win32::Foundation::RECT::default();
+        GetWindowRect(popup, &mut rect).ok()?;
+        Some(([rect.left, rect.top, rect.right, rect.bottom], GetDpiForWindow(popup) as i32))
+    }
+}
+
+/// Moves the pointer in small steps, as a hand would.
+fn glide(from: (i32, i32), to: (i32, i32)) {
+    for step in 1..=10 {
+        unsafe {
+            let _ = SetCursorPos(from.0 + (to.0 - from.0) * step / 10, from.1 + (to.1 - from.1) * step / 10);
+        }
+        wait_until(15, || false);
+    }
+}
+
+/// The window preview: it must stay while the pointer goes up to it, a click on it must bring
+/// the window back, and its X must close the window.
+fn previews(run: &mut Run, scene: &mut Value, window: HWND, cell: (i32, i32)) {
+    let away = (cell.0, cell.1 - 700);
+    // From the dock up into the preview; gives back the preview's place.
+    let reach = |run: &mut Run, what: &str| -> Option<([i32; 4], i32)> {
+        unsafe {
+            let _ = SetCursorPos(away.0, away.1);
+        }
+        // Long enough for the dock to notice that the pointer left it.
+        wait_until(450, || false);
+        let closed = wait_until(1500, || preview_rect().is_none());
+        run.check("previews", &format!("{what}: the preview stayed after the pointer left"), closed.is_some());
+        unsafe {
+            let _ = SetCursorPos(cell.0, cell.1);
+        }
+        let shown = wait_until(2000, || preview_rect().is_some());
+        run.check("previews", &format!("{what}: the preview did not come up"), shown.is_some());
+        let (rect, dpi) = preview_rect()?;
+        glide(cell, ((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2));
+        wait_until(700, || false);
+        let stayed = preview_rect().is_some();
+        run.check("previews", &format!("{what}: the preview closed while the pointer went up to it"), stayed);
+        stayed.then_some((rect, dpi))
+    };
+
+    let size = |window: HWND| {
+        let mut rect = windows::Win32::Foundation::RECT::default();
+        unsafe {
+            let _ = GetWindowRect(window, &mut rect);
+        }
+        [rect.right - rect.left, rect.bottom - rect.top]
+    };
+    // The window has only just been brought back by a click; let that finish first.
+    wait_until(700, || false);
+    let open_size = size(window);
+    unsafe {
+        let _ = ShowWindow(window, SW_MINIMIZE);
+    }
+    wait_until(600, || false);
+    if let Some((rect, _)) = reach(run, "open") {
+        probe::capture([rect[0] - 20, rect[1] - 20, rect[2] + 20, rect[3] + 20], &run.folder.join("preview.bmp"));
+        click((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2 + 20);
+        let back = wait_until(3000, || unsafe { !IsIconic(window).as_bool() && GetForegroundWindow() == window });
+        run.check("previews", "a click on the preview did not bring the window back", back.is_some());
+        run.check("previews", "the preview stayed after a click on it", wait_until(1000, || preview_rect().is_none()).is_some());
+        wait_until(500, || false);
+        run.check("previews", &format!("the window came back as {:?}, it was {open_size:?}", size(window)), size(window) == open_size);
+        scene["previewOpenedAfterMs"] = json!(back);
+    }
+    if let Some((rect, dpi)) = reach(run, "close") {
+        // The X sits in the card's top right corner.
+        let inset = 22 * dpi / 96;
+        glide(((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2), (rect[2] - inset, rect[1] + inset));
+        wait_until(250, || false);
+        probe::capture([rect[0] - 20, rect[1] - 20, rect[2] + 20, rect[3] + 20], &run.folder.join("preview-close.bmp"));
+        click(rect[2] - inset, rect[1] + inset);
+        let closed = wait_until(3000, || unsafe { !IsWindow(Some(window)).as_bool() });
+        run.check("previews", "the X on the preview did not close the window", closed.is_some());
+        run.check("previews", "the preview stayed after its only window closed", wait_until(1000, || preview_rect().is_none()).is_some());
+        scene["previewClosedAfterMs"] = json!(closed);
+    }
 }
 
 fn mouse(flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS) {

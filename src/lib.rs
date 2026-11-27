@@ -15,6 +15,7 @@ pub mod journal;
 pub mod log;
 pub mod panels;
 pub mod paths;
+pub mod preview;
 pub mod probe;
 pub mod process;
 pub mod settings;

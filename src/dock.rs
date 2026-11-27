@@ -66,6 +66,9 @@ const REFRESH_TIMER: usize = 3;
 /// One-shot: the pointer has rested on a cell long enough to show its name.
 const TIP_TIMER: usize = 4;
 const TIP_DELAY_MS: u32 = 450;
+/// One-shot: the pointer left the dock or the preview; close the preview unless it is on the other.
+const PREVIEW_CLOSE_TIMER: usize = 5;
+const MESSAGE_PREVIEW_LEFT: u32 = WM_APP + 4;
 const TIP_CLASS: PCWSTR = w!("HotDockTip");
 
 /// Which panel (0: none) was open when the button went down on the dock.
@@ -237,6 +240,35 @@ fn finish_drag() {
         dump();
     }
     refresh_soon();
+}
+
+/// Shows what belongs above the cell the pointer rests on: the windows of a running app,
+/// or the name of anything else.
+fn present(window: HWND, index: usize) {
+    let found = with_ui(|ui| Some((ui.target(index)?.clone(), ui.cell_centre(index)?))).flatten();
+    let Some((target, centre)) = found else { return };
+    match target {
+        Target::App(entry) if !entry.windows.is_empty() => {
+            with_ui(|ui| ui.hide_tip());
+            let mut dock = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(window, &mut dock);
+            }
+            crate::preview::show(&entry.windows, dock.left + centre, dock.top, WINDOW_DPI.load(Ordering::SeqCst));
+        }
+        _ => {
+            crate::preview::hide();
+            with_ui(|ui| {
+                let _ = ui.show_tip(index);
+            });
+        }
+    }
+}
+
+/// Takes down the name label and the previews.
+fn dismiss() {
+    crate::preview::hide();
+    with_ui(|ui| ui.hide_tip());
 }
 
 /// A menu at the pointer, above the dock. Returns the chosen item's number, or 0.
@@ -529,6 +561,7 @@ pub fn run() -> i32 {
     let (bar, dpi) = bar_rect();
     WINDOW_DPI.store(dpi, Ordering::SeqCst);
     WINDOW_WIDTH.store(bar.right - bar.left, Ordering::SeqCst);
+    crate::preview::create(window, MESSAGE_PREVIEW_LEFT);
     match Ui::new(window, create_tip_window(), dpi, bar.right - bar.left) {
         Ok(ui) => {
             UI.with(|slot| *slot.borrow_mut() = Some(ui));
@@ -758,26 +791,22 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 if !ui.hover(over) {
                     return None;
                 }
-                // Onto another cell: a label that is up follows at once, otherwise it waits.
-                match over {
-                    Some(index) if ui.tip_shown() => {
-                        let _ = ui.show_tip(index);
-                        Some(false)
-                    }
-                    Some(_) => Some(true),
-                    None => {
-                        ui.hide_tip();
-                        Some(false)
-                    }
-                }
+                Some((over, ui.tip_shown()))
             })
             .flatten();
+            let _ = KillTimer(Some(window), PREVIEW_CLOSE_TIMER);
+            // Onto another cell: a label or preview that is up follows at once, otherwise it waits.
             match moved {
-                Some(true) => {
+                Some((Some(index), label_up)) if label_up || crate::preview::is_shown() => {
+                    let _ = KillTimer(Some(window), TIP_TIMER);
+                    present(window, index);
+                }
+                Some((Some(_), _)) => {
                     SetTimer(Some(window), TIP_TIMER, TIP_DELAY_MS, None);
                 }
-                Some(false) => {
+                Some((None, _)) => {
                     let _ = KillTimer(Some(window), TIP_TIMER);
+                    dismiss();
                 }
                 None => {}
             }
@@ -785,11 +814,9 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_TIMER if wparam.0 == TIP_TIMER => {
             let _ = KillTimer(Some(window), TIP_TIMER);
-            with_ui(|ui| {
-                if let Some(index) = ui.hovered() {
-                    let _ = ui.show_tip(index);
-                }
-            });
+            if let Some(index) = with_ui(|ui| ui.hovered()).flatten() {
+                present(window, index);
+            }
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
@@ -799,11 +826,25 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 ui.hover(None);
                 ui.hide_tip();
             });
+            // The pointer may be on its way up into the preview: give it a moment.
+            SetTimer(Some(window), PREVIEW_CLOSE_TIMER, 250, None);
+            LRESULT(0)
+        }
+        MESSAGE_PREVIEW_LEFT => {
+            SetTimer(Some(window), PREVIEW_CLOSE_TIMER, 250, None);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == PREVIEW_CLOSE_TIMER => {
+            let _ = KillTimer(Some(window), PREVIEW_CLOSE_TIMER);
+            let on_dock = with_ui(|ui| ui.hovered().is_some()) == Some(true);
+            if !on_dock && !crate::preview::pointer_inside() {
+                crate::preview::hide();
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let _ = KillTimer(Some(window), TIP_TIMER);
-            with_ui(|ui| ui.hide_tip());
+            dismiss();
             PANEL_AT_PRESS.store(panels::open().map(|panel| panel as u32).unwrap_or(0), Ordering::SeqCst);
             let (x, y) = pointer(lparam);
             let cell = with_ui(|ui| ui.hit(x, y)).flatten();
@@ -823,6 +864,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         WM_RBUTTONUP => {
             let (x, y) = pointer(lparam);
             let _ = KillTimer(Some(window), TIP_TIMER);
+            crate::preview::hide();
             let target = with_ui(|ui| {
                 ui.hide_tip();
                 ui.hit(x, y).and_then(|index| ui.target(index).cloned())

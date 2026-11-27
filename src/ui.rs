@@ -382,6 +382,11 @@ impl Ui {
         Some(order)
     }
 
+    /// The middle of a cell, in window pixels from the left.
+    pub fn cell_centre(&self, index: usize) -> Option<i32> {
+        self.cells.get(index).map(|cell| (cell.left + self.metrics.cell / 2.0) as i32)
+    }
+
     pub fn hovered(&self) -> Option<usize> {
         self.hovered
     }
