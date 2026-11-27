@@ -11,7 +11,18 @@ use std::time::{Duration, Instant};
 use hotdock::probe::{self, Probe};
 use hotdock::{instance, paths, process, taskbar, watchdog};
 use serde_json::{json, Value};
-use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows::core::w;
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+    GetForegroundWindow, IsIconic, PeekMessageW, RegisterClassW, SetCursorPos, ShowWindow,
+    TranslateMessage, MSG, PM_REMOVE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WNDCLASSW,
+    WS_OVERLAPPEDWINDOW,
+};
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -22,13 +33,20 @@ use windows::Win32::UI::HiDpi::{
 /// taskbar on a second monitor cannot be hidden. After that none may show up again.
 const SETTLE_LIMIT_MS: u64 = 1500;
 
+/// Later on Windows still shows a taskbar now and then (about three seconds after the
+/// switch, for one). The dock hides it at once; a flash may not last longer than this.
+const FLASH_LIMIT_MS: u64 = 100;
+
 /// Watches the Windows taskbars (all monitors) for a while. Returns every moment (ms) the
-/// number on screen changed, and the last moment any of them was visible.
-fn watch_taskbars(for_ms: u64) -> (Vec<(u64, usize)>, u64) {
+/// number on screen changed, when they were first all hidden, and the longest time any of
+/// them was back on screen after that.
+fn watch_taskbars(for_ms: u64) -> (Vec<(u64, usize)>, Option<u64>, u64) {
     let start = Instant::now();
     let mut last = taskbar::visible_count().0;
     let mut changes = vec![(0, last)];
-    let mut last_visible = 0u64;
+    let mut settled = None;
+    let mut visible_since = None;
+    let mut longest_flash = 0u64;
     loop {
         let at = start.elapsed().as_millis() as u64;
         let now = taskbar::visible_count().0;
@@ -36,19 +54,92 @@ fn watch_taskbars(for_ms: u64) -> (Vec<(u64, usize)>, u64) {
             changes.push((at, now));
             last = now;
         }
-        if now > 0 {
-            last_visible = at;
+        if at >= SETTLE_LIMIT_MS || (now == 0 && settled.is_some()) {
+            // Past the start-up phase: measure how long each reappearance lasts.
+            match (now > 0, visible_since) {
+                (true, None) => visible_since = Some(at),
+                (true, Some(since)) => longest_flash = longest_flash.max(at - since),
+                (false, Some(since)) => {
+                    longest_flash = longest_flash.max(at - since);
+                    visible_since = None;
+                }
+                (false, None) => {}
+            }
+        }
+        if now == 0 && settled.is_none() {
+            settled = Some(at);
         }
         if at >= for_ms {
-            return (changes, last_visible);
+            return (changes, settled, longest_flash);
         }
         std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Lets this program's own test window answer Windows.
+fn pump() {
+    unsafe {
+        let mut message = MSG::default();
+        while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+unsafe extern "system" fn test_window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    DefWindowProcW(window, message, wparam, lparam)
+}
+
+/// An ordinary application window of our own, for the dock to show and to act on.
+fn open_test_window() -> Option<HWND> {
+    unsafe {
+        let instance = GetModuleHandleW(None).ok()?;
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(test_window_proc),
+            hInstance: instance.into(),
+            lpszClassName: w!("HotDockTestWindow"),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let window = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("HotDockTestWindow"),
+            w!("HotDock test window"),
+            WS_OVERLAPPEDWINDOW,
+            120,
+            120,
+            420,
+            260,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .ok()?;
+        let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+        pump();
+        Some(window)
+    }
+}
+
+/// A real left click at a point of the screen.
+fn click(x: i32, y: i32) {
+    let press = |flags| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, ..Default::default() } },
+    };
+    unsafe {
+        let _ = SetCursorPos(x, y);
+        std::thread::sleep(Duration::from_millis(120));
+        SendInput(&[press(MOUSEEVENTF_LEFTDOWN), press(MOUSEEVENTF_LEFTUP)], std::mem::size_of::<INPUT>() as i32);
     }
 }
 
 fn wait_until(limit_ms: u64, mut condition: impl FnMut() -> bool) -> Option<u64> {
     let start = Instant::now();
     loop {
+        pump();
         if condition() {
             return Some(start.elapsed().as_millis() as u64);
         }
@@ -65,6 +156,7 @@ fn sleep(ms: u64) {
 
 struct Run {
     exe: PathBuf,
+    folder: PathBuf,
     scenes: Vec<Value>,
     errors: Vec<String>,
 }
@@ -86,20 +178,25 @@ impl Run {
                 return None;
             }
         }
-        let up = wait_until(8000, || probe::dock_window().is_some());
+        let up = wait_until(10000, || probe::shown_dock_pid().is_some());
         self.check(scene, "the dock window never appeared", up.is_some());
         up
     }
 
     /// Watches the first seconds after a (re)start, when Windows tries to show its taskbars again.
     fn settle(&mut self, scene: &str, for_ms: u64) -> Value {
-        let (changes, last_visible) = watch_taskbars(for_ms);
+        let (changes, settled, longest_flash) = watch_taskbars(for_ms);
         self.check(
             scene,
-            &format!("a Windows taskbar was still on screen {last_visible} ms after the start: {changes:?}"),
-            last_visible <= SETTLE_LIMIT_MS,
+            &format!("the Windows taskbars were not all hidden within {SETTLE_LIMIT_MS} ms: {changes:?}"),
+            settled.is_some_and(|at| at <= SETTLE_LIMIT_MS),
         );
-        json!({ "allHiddenAfterMs": last_visible, "changes": changes })
+        self.check(
+            scene,
+            &format!("a Windows taskbar came back for {longest_flash} ms: {changes:?}"),
+            longest_flash <= FLASH_LIMIT_MS,
+        );
+        json!({ "allHiddenAfterMs": settled, "longestFlashMs": longest_flash, "changes": changes })
     }
 
     /// The state every scene expects while the dock runs.
@@ -169,7 +266,10 @@ fn main() {
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_default()
         .join("hotdock.exe");
-    let mut run = Run { exe, scenes: Vec::new(), errors: Vec::new() };
+    let mut run = Run { exe, folder: folder.clone(), scenes: Vec::new(), errors: Vec::new() };
+    // The docks started from here write what they show into this file.
+    std::env::set_var("HOTDOCK_DUMP", folder.join("dock.json"));
+    let _ = std::fs::remove_file(folder.join("dock.json"));
     let baseline = probe::take();
 
     if !run.exe.exists() {
@@ -210,6 +310,60 @@ fn main() {
     std::process::exit(if report["ok"] == json!(true) { 0 } else { 1 });
 }
 
+/// What the dock says it shows: its apps, each with the middle of its button.
+fn shown_apps(run: &Run) -> Vec<Value> {
+    std::fs::read_to_string(run.folder.join("dock.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Vec<Value>>(&text).ok())
+        .unwrap_or_default()
+}
+
+fn clicks(run: &mut Run) {
+    let Some(dock) = probe::take().dock_rect else { return };
+    let Some(window) = open_test_window() else {
+        run.errors.push("clicks: the test window could not be opened".into());
+        return;
+    };
+    let ours = |run: &Run| shown_apps(run).into_iter().find(|app| app["name"] == json!("hdtest"));
+    let appeared = wait_until(4000, || ours(run).is_some_and(|app| app["windows"] == json!(1)));
+    run.check("clicks", "the dock did not show the new window as a running app", appeared.is_some());
+    let mut scene = json!({ "name": "clicks", "appearedAfterMs": appeared });
+    if let Some(app) = ours(run) {
+        let x = dock[0] + app["x"].as_i64().unwrap_or(0) as i32;
+        let y = (dock[1] + dock[3]) / 2;
+        let mut before = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut before);
+            let _ = SetCursorPos(x, y);
+        }
+        wait_until(400, || false);
+        probe::capture(dock, &run.folder.join("dock-hover.bmp"));
+
+        click(x, y);
+        let front = wait_until(3000, || unsafe { GetForegroundWindow() == window });
+        run.check("clicks", "a click did not bring the window to the front", front.is_some());
+        click(x, y);
+        let minimized = wait_until(3000, || unsafe { IsIconic(window).as_bool() });
+        run.check("clicks", "a second click did not minimize the window", minimized.is_some());
+        click(x, y);
+        let restored = wait_until(3000, || unsafe { !IsIconic(window).as_bool() && GetForegroundWindow() == window });
+        run.check("clicks", "a third click did not bring the window back", restored.is_some());
+        unsafe {
+            let _ = SetCursorPos(before.x, before.y);
+        }
+        scene["frontAfterMs"] = json!(front);
+        scene["minimizedAfterMs"] = json!(minimized);
+        scene["restoredAfterMs"] = json!(restored);
+    }
+    unsafe {
+        let _ = DestroyWindow(window);
+    }
+    let gone = wait_until(4000, || ours(run).is_none());
+    run.check("clicks", "the app stayed on the dock after its window closed", gone.is_some());
+    scene["goneAfterMs"] = json!(gone);
+    run.scenes.push(scene);
+}
+
 fn scenes(run: &mut Run, baseline: &Probe) {
     let _ = std::fs::remove_file(paths::restarts_file());
 
@@ -218,7 +372,17 @@ fn scenes(run: &mut Run, baseline: &Probe) {
     let taskbars = run.settle("start", 8000);
     let state = probe::take();
     run.check_running("start", &state);
-    run.scenes.push(json!({ "name": "start", "windowAfterMs": start_ms, "state": state, "taskbars": taskbars }));
+    // What the dock shows, as a picture of the screen and as a list.
+    let pictured = state.dock_rect.is_some_and(|rect| probe::capture(rect, &run.folder.join("dock.bmp")));
+    run.check("start", "no picture of the dock could be taken", pictured);
+    let shown: Value = std::fs::read_to_string(run.folder.join("dock.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null);
+    run.check("start", "the dock shows no apps", shown.as_array().is_some_and(|apps| !apps.is_empty()));
+    run.scenes.push(json!({
+        "name": "start", "windowAfterMs": start_ms, "state": state, "taskbars": taskbars, "apps": shown
+    }));
 
     // 2. A second start hands over to the running one and leaves.
     let first_pid = state.dock_pid;
@@ -238,6 +402,10 @@ fn scenes(run: &mut Run, baseline: &Probe) {
         Err(e) => run.errors.push(format!("secondStart: {e}")),
     }
 
+    // 2b. The dock at work, on a window of our own: it shows up as a running app, a click
+    // brings it to the front, a second click minimizes it, and it goes when the window does.
+    clicks(run);
+
     // 3. Abrupt ends: the watchdog restores the taskbar and starts HotDock again...
     for round in 1..=watchdog::MAX_RESTARTS + 1 {
         let scene = format!("kill{round}");
@@ -255,7 +423,7 @@ fn scenes(run: &mut Run, baseline: &Probe) {
                 if taskbar_ms.is_none() && taskbar::is_visible() {
                     taskbar_ms = Some(begun.elapsed().as_millis() as u64);
                 }
-                probe::dock_pid().is_some_and(|new| new != pid)
+                probe::shown_dock_pid().is_some_and(|new| new != pid)
             });
             run.check(&scene, "HotDock was not started again", back.is_some());
             let taskbars = if back.is_some() { run.settle(&scene, 4000) } else { Value::Null };

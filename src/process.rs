@@ -5,7 +5,7 @@ use std::path::Path;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::{
-    CreateProcessW, OpenProcess, TerminateProcess, CREATE_BREAKAWAY_FROM_JOB,
+    CreateProcessW, GetCurrentProcess, OpenProcess, TerminateProcess, CREATE_BREAKAWAY_FROM_JOB,
     PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW,
 };
 
@@ -55,6 +55,15 @@ pub fn spawn(exe: &Path, arguments: &[&str]) -> Result<(u32, HANDLE), String> {
         }
     }
     Err(last_error)
+}
+
+/// Ends this process at once. For the dock's normal exit, after everything that matters
+/// is done: unloading the graphics libraries the polite way can take seconds.
+pub fn leave(code: u32) -> ! {
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), code);
+    }
+    std::process::exit(code as i32)
 }
 
 /// Ends a process abruptly, the way Task Manager's "End task" does.

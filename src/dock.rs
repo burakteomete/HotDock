@@ -1,17 +1,21 @@
 //! The dock process: its window, the screen space it reserves, and every way out.
 //!
-//! This is the foundation stage: the bar is a plain placeholder strip. What matters here
-//! is that the Windows taskbar always comes back, whichever way HotDock ends.
+//! Two things live here: making sure the Windows taskbar always comes back, whichever way
+//! HotDock ends, and passing what happens to the window (pointer, clicks, windows opening
+//! and closing elsewhere) on to the dock's contents in [`crate::ui`].
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::core::{w, BOOL, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DrawTextW, EndPaint, FillRect, GetMonitorInfoW,
-    MonitorFromPoint, SetBkMode, SetTextColor, DT_CENTER, DT_SINGLELINE, DT_VCENTER, HMONITOR,
-    MONITORINFO, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT, TRANSPARENT,
+    GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -24,15 +28,21 @@ use windows::Win32::UI::Shell::{
     ABN_POSCHANGED, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, EVENT_OBJECT_SHOW, WINEVENT_OUTOFCONTEXT, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    KillTimer, LoadCursorW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer,
-    SetWindowPos, TranslateMessage, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, MSG, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_ENDSESSION, WM_PAINT, WM_QUERYENDSESSION, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetAncestor, GetForegroundWindow, GA_ROOT,
+    GetMessageW, IsIconic, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowPos,
+    ShowWindow, TranslateMessage, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
+    EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
+    HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, MSG, SC_MINIMIZE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUERYENDSESSION,
+    WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::{instance, journal, log, taskbar, watchdog, wide};
+use crate::apps::{self, Entry, Pin};
+use crate::ui::Ui;
+use crate::{instance, journal, log, taskbar, tracker, watchdog, wide};
 
 pub const WINDOW_CLASS: PCWSTR = w!("HotDockBar");
 
@@ -46,6 +56,126 @@ const UNSETTLED_MS: u64 = 3000;
 const MESSAGE_APPBAR: u32 = WM_APP + 1;
 const MESSAGE_EXIT: u32 = WM_APP + 2;
 const MESSAGE_SHOW_HOME: u32 = WM_APP + 3;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+/// One-shot: look at the open windows again a moment after something changed.
+const REFRESH_TIMER: usize = 3;
+
+thread_local! {
+    /// The dock's contents. Only the window's thread touches it.
+    static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+    static PINS: RefCell<Vec<Pin>> = const { RefCell::new(Vec::new()) };
+}
+static WINDOW_WIDTH: AtomicI32 = AtomicI32::new(0);
+static WINDOW_DPI: AtomicU32 = AtomicU32::new(96);
+static TRACKING_POINTER: AtomicBool = AtomicBool::new(false);
+/// The windows the dock currently shows a running app for.
+static KNOWN_WINDOWS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+
+/// Runs `action` on the dock's contents, unless they are busy (a message arrived in the
+/// middle of another one) or not there.
+fn with_ui<T>(action: impl FnOnce(&mut Ui) -> T) -> Option<T> {
+    UI.with(|ui| ui.try_borrow_mut().ok().and_then(|mut ui| ui.as_mut().map(action)))
+}
+
+/// Windows calls this (on the dock's thread) when any window opens, closes, hides, is
+/// renamed or comes to the front. Many arrive together, so only note that a look is due.
+unsafe extern "system" fn windows_changed(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    window: HWND,
+    object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if object != 0 {
+        return;
+    }
+    // Most of these are about buttons and panes inside windows. Only two kinds matter:
+    // a window we show going away, and a top-level window appearing or coming forward.
+    let relevant = match event {
+        EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED => {
+            KNOWN_WINDOWS.lock().is_ok_and(|known| known.contains(&(window.0 as isize)))
+        }
+        _ => GetAncestor(window, GA_ROOT) == window,
+    };
+    if relevant {
+        refresh_soon();
+    }
+}
+
+fn refresh_soon() {
+    let window = DOCK_WINDOW.load(Ordering::SeqCst);
+    if window != 0 && !CLEANED_UP.load(Ordering::SeqCst) {
+        unsafe {
+            SetTimer(Some(HWND(window as _)), REFRESH_TIMER, 60, None);
+        }
+    }
+}
+
+fn watch_windows() {
+    for (first, last) in [
+        (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+        (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
+        (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+    ] {
+        unsafe {
+            SetWinEventHook(first, last, None, Some(windows_changed), 0, 0, WINEVENT_OUTOFCONTEXT);
+        }
+    }
+}
+
+/// Looks at the open windows and shows the apps accordingly.
+fn refresh() {
+    let windows = tracker::snapshot();
+    if let Ok(mut known) = KNOWN_WINDOWS.lock() {
+        *known = windows.iter().map(|window| window.hwnd).collect();
+    }
+    let entries = PINS.with(|pins| apps::entries(&pins.borrow(), &windows));
+    match with_ui(|ui| ui.show(entries)) {
+        Some(Ok(true)) => dump(),
+        Some(Ok(false)) => {}
+        Some(Err(e)) => log::error(&format!("dock contents could not be drawn: {e}")),
+        // Busy: try again shortly.
+        None => refresh_soon(),
+    }
+}
+
+/// For the test program: with HOTDOCK_DUMP set to a file, what the dock shows is written there.
+fn dump() {
+    let Some(path) = std::env::var_os("HOTDOCK_DUMP") else { return };
+    let Some(layout) = with_ui(|ui| ui.layout()) else { return };
+    let list: Vec<serde_json::Value> = layout
+        .iter()
+        .map(|(e, x)| serde_json::json!({ "name": e.name, "pinned": e.pinned, "windows": e.windows.len(), "x": x }))
+        .collect();
+    let _ = std::fs::write(path, serde_json::to_string_pretty(&list).unwrap_or_default());
+}
+
+/// A click on an app: open it, bring it to the front, or (if it is in front) minimize it.
+fn activate(entry: &Entry) {
+    unsafe {
+        let Some(&first) = entry.windows.first() else {
+            let target = wide(&entry.launch);
+            ShellExecuteW(None, w!("open"), PCWSTR(target.as_ptr()), None, None, SW_SHOWNORMAL);
+            return;
+        };
+        let front = GetForegroundWindow();
+        if entry.windows.contains(&(front.0 as isize)) {
+            let _ = PostMessageW(Some(front), WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0));
+        } else {
+            let window = HWND(first as _);
+            if IsIconic(window).as_bool() {
+                let _ = ShowWindow(window, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(window);
+        }
+    }
+}
+
+fn pointer(lparam: LPARAM) -> (i32, i32) {
+    ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32)
+}
 
 /// "TaskbarCreated": Explorer broadcasts it when it (re)starts.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -151,6 +281,23 @@ pub fn run() -> i32 {
             return 1;
         }
     };
+    DOCK_WINDOW.store(window.0 as isize, Ordering::SeqCst);
+
+    // Everything slow comes first, while the Windows taskbar is still in its place: set up
+    // drawing, find the apps, load their icons. The switch itself is then a matter of
+    // milliseconds. If drawing cannot be set up the bar stays empty, but the rest works.
+    let (bar, dpi) = bar_rect();
+    WINDOW_DPI.store(dpi, Ordering::SeqCst);
+    WINDOW_WIDTH.store(bar.right - bar.left, Ordering::SeqCst);
+    match Ui::new(window, dpi, bar.right - bar.left) {
+        Ok(ui) => {
+            UI.with(|slot| *slot.borrow_mut() = Some(ui));
+            PINS.with(|pins| *pins.borrow_mut() = apps::windows_taskbar_pins());
+            refresh();
+            watch_windows();
+        }
+        Err(e) => log::error(&format!("drawing could not be set up: {e}")),
+    }
 
     // The watchdog first: from the moment the taskbar is touched, someone must be watching.
     match watchdog::start() {
@@ -162,7 +309,6 @@ pub fn run() -> i32 {
         watchdog::mark_clean_exit(CLEAN_EXIT_EVENT.load(Ordering::SeqCst));
         return 1;
     }
-    DOCK_WINDOW.store(window.0 as isize, Ordering::SeqCst);
     watch_explorer();
     taskbar_unsettled();
     register_appbar(window);
@@ -202,7 +348,9 @@ fn create_window() -> Result<HWND, String> {
             return Err("window class was refused".into());
         }
         CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            // No surface of its own: the compositor draws straight to the screen, and whatever
+            // is not drawn is transparent.
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
             WINDOW_CLASS,
             w!("HotDock"),
             WS_POPUP,
@@ -216,6 +364,16 @@ fn create_window() -> Result<HWND, String> {
             None,
         )
         .map_err(|e| e.to_string())
+        .inspect(|window| {
+            // Lets the glass brush see what is behind the window.
+            let on = BOOL(1);
+            let _ = DwmSetWindowAttribute(
+                *window,
+                DWMWA_USE_HOSTBACKDROPBRUSH,
+                &on as *const BOOL as *const c_void,
+                std::mem::size_of::<BOOL>() as u32,
+            );
+        })
     }
 }
 
@@ -252,23 +410,30 @@ fn primary_monitor() -> (HMONITOR, RECT) {
     }
 }
 
-/// Puts the bar along the bottom of the primary monitor and reserves that strip.
-fn position(window: HWND) {
-    if POSITIONING.swap(true, Ordering::SeqCst) {
-        return;
-    }
+/// Where the bar goes: a strip along the bottom of the primary monitor. Also that monitor's scale.
+fn bar_rect() -> (RECT, u32) {
     let (monitor, screen) = primary_monitor();
     let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
     unsafe {
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
     }
     let height = (BAR_HEIGHT_DIP * dpi_y as i32 + 48) / 96;
-    let mut rect = RECT {
+    let rect = RECT {
         left: screen.left,
         top: screen.bottom - height,
         right: screen.right,
         bottom: screen.bottom,
     };
+    (rect, dpi_y)
+}
+
+/// Puts the bar in its place and reserves that strip of the screen.
+fn position(window: HWND) {
+    if POSITIONING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let (mut rect, dpi_y) = bar_rect();
+    let height = rect.bottom - rect.top;
     if APPBAR_REGISTERED.load(Ordering::SeqCst) {
         let mut data = appbar_data(window);
         data.rc = rect;
@@ -292,6 +457,14 @@ fn position(window: HWND) {
         );
     }
     POSITIONING.store(false, Ordering::SeqCst);
+    let (width, old_width) = (rect.right - rect.left, WINDOW_WIDTH.load(Ordering::SeqCst));
+    let old_dpi = WINDOW_DPI.swap(dpi_y, Ordering::SeqCst);
+    WINDOW_WIDTH.store(width, Ordering::SeqCst);
+    if width != old_width || dpi_y != old_dpi {
+        if let Some(Err(e)) = with_ui(|ui| ui.resize(dpi_y, width)) {
+            log::error(&format!("dock contents could not be redrawn: {e}"));
+        }
+    }
 }
 
 /// Everything an orderly exit owes: give the screen strip back, restore the taskbar,
@@ -313,28 +486,43 @@ fn clean_up(window: HWND) {
     watchdog::mark_clean_exit(CLEAN_EXIT_EVENT.load(Ordering::SeqCst));
 }
 
-fn paint(window: HWND) {
-    unsafe {
-        let mut paint = PAINTSTRUCT::default();
-        let context = BeginPaint(window, &mut paint);
-        let mut client = RECT::default();
-        let _ = GetClientRect(window, &mut client);
-        let brush = CreateSolidBrush(COLORREF(0x0019_1919));
-        FillRect(context, &client, brush);
-        let _ = windows::Win32::Graphics::Gdi::DeleteObject(brush.into());
-        SetBkMode(context, TRANSPARENT);
-        SetTextColor(context, COLORREF(0x008E_8E93));
-        let mut text = wide("HotDock");
-        text.pop();
-        DrawTextW(context, &mut text, &mut client, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        let _ = EndPaint(window, &paint);
-    }
-}
-
 unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
-        WM_PAINT => {
-            paint(window);
+        WM_MOUSEMOVE => {
+            if !TRACKING_POINTER.swap(true, Ordering::SeqCst) {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: window,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut track);
+            }
+            let (x, y) = pointer(lparam);
+            with_ui(|ui| {
+                let over = ui.hit(x, y);
+                ui.hover(over);
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            TRACKING_POINTER.store(false, Ordering::SeqCst);
+            with_ui(|ui| ui.hover(None));
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = pointer(lparam);
+            // Decide inside, act outside: starting or switching apps can send this window messages.
+            let clicked = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.entry(index).cloned())).flatten();
+            if let Some(entry) = clicked {
+                activate(&entry);
+                refresh_soon();
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == REFRESH_TIMER => {
+            let _ = KillTimer(Some(window), REFRESH_TIMER);
+            refresh();
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == KEEP_HIDDEN_TIMER => {

@@ -20,7 +20,10 @@ fn main() {
                 1
             }
         }
-        _ => dock::run(),
+        _ => {
+            let code = dock::run();
+            hotdock::process::leave(code as u32)
+        }
     };
     std::process::exit(code);
 }

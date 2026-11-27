@@ -40,6 +40,12 @@ pub fn dock_window() -> Option<HWND> {
     unsafe { FindWindowW(crate::dock::WINDOW_CLASS, w!("HotDock")).ok().filter(|w| !w.is_invalid()) }
 }
 
+/// The process of a dock that is up: its window is on screen, the taskbar is taken over.
+pub fn shown_dock_pid() -> Option<u32> {
+    let window = dock_window()?;
+    unsafe { IsWindowVisible(window).as_bool() }.then(dock_pid).flatten()
+}
+
 pub fn dock_pid() -> Option<u32> {
     let window = dock_window()?;
     let mut pid = 0u32;
@@ -86,6 +92,70 @@ pub fn primary_monitor() -> (RECT, RECT) {
         let _ = GetMonitorInfoW(monitor, &mut info);
     }
     (info.rcMonitor, info.rcWork)
+}
+
+/// Saves what is on screen inside `rect` (left, top, right, bottom) as a 24-bit BMP.
+pub fn capture(rect: [i32; 4], path: &std::path::Path) -> bool {
+    use windows::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        SRCCOPY,
+    };
+    let (width, height) = (rect[2] - rect[0], rect[3] - rect[1]);
+    if width <= 0 || height <= 0 {
+        return false;
+    }
+    let row = ((width * 3 + 3) / 4 * 4) as usize;
+    let mut pixels = vec![0u8; row * height as usize];
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: height,
+            biPlanes: 1,
+            biBitCount: 24,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let rows = unsafe {
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        let previous = SelectObject(memory, bitmap.into());
+        let _ = BitBlt(memory, 0, 0, width, height, Some(screen), rect[0], rect[1], SRCCOPY);
+        SelectObject(memory, previous);
+        let rows = GetDIBits(
+            screen,
+            bitmap,
+            0,
+            height as u32,
+            Some(pixels.as_mut_ptr() as *mut std::ffi::c_void),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        rows
+    };
+    if rows == 0 {
+        return false;
+    }
+    let mut file = Vec::with_capacity(54 + pixels.len());
+    file.extend_from_slice(b"BM");
+    file.extend_from_slice(&((54 + pixels.len()) as u32).to_le_bytes());
+    file.extend_from_slice(&[0; 4]);
+    file.extend_from_slice(&54u32.to_le_bytes());
+    file.extend_from_slice(&40u32.to_le_bytes());
+    file.extend_from_slice(&width.to_le_bytes());
+    file.extend_from_slice(&height.to_le_bytes());
+    file.extend_from_slice(&1u16.to_le_bytes());
+    file.extend_from_slice(&24u16.to_le_bytes());
+    file.extend_from_slice(&[0; 24]);
+    file.extend_from_slice(&pixels);
+    std::fs::write(path, file).is_ok()
 }
 
 pub fn take() -> Probe {
