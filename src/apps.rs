@@ -36,8 +36,20 @@ pub struct Entry {
     /// The file (or shell name) whose icon is shown.
     pub icon: String,
     pub pinned: bool,
+    /// Its place among the pins, if it is one.
+    pub pin: Option<usize>,
+    /// The program behind it and its application id, as far as known.
+    pub exe: String,
+    pub app_id: Option<String>,
     /// Its open windows, front to back.
     pub windows: Vec<isize>,
+}
+
+impl Entry {
+    /// This app as a pin.
+    pub fn to_pin(&self) -> Pin {
+        Pin { name: self.name.clone(), launch: self.launch.clone(), exe: self.exe.clone(), app_id: self.app_id.clone() }
+    }
 }
 
 /// Where a shortcut points, and the application id it carries.
@@ -156,7 +168,16 @@ fn running_entry(window: &AppWindow) -> Entry {
     // An app Windows lists by its id (Store apps above all) is named, drawn and opened through it.
     if let Some((id, name)) = window.app_id.as_ref().and_then(|id| Some((id, appid::display_name(id)?))) {
         let path = appid::shell_path(id);
-        return Entry { name, launch: path.clone(), icon: path, pinned: false, windows: vec![window.hwnd] };
+        return Entry {
+            name,
+            launch: path.clone(),
+            icon: path,
+            pinned: false,
+            pin: None,
+            exe: window.exe.clone(),
+            app_id: Some(id.clone()),
+            windows: vec![window.hwnd],
+        };
     }
     let name = Path::new(&window.exe)
         .file_stem()
@@ -167,6 +188,9 @@ fn running_entry(window: &AppWindow) -> Entry {
         launch: window.exe.clone(),
         icon: window.exe.clone(),
         pinned: false,
+        pin: None,
+        exe: window.exe.clone(),
+        app_id: window.app_id.clone(),
         windows: vec![window.hwnd],
     }
 }
@@ -176,11 +200,15 @@ fn running_entry(window: &AppWindow) -> Entry {
 pub fn entries(pins: &[Pin], windows: &[AppWindow]) -> Vec<Entry> {
     let mut entries: Vec<Entry> = pins
         .iter()
-        .map(|pin| Entry {
+        .enumerate()
+        .map(|(index, pin)| Entry {
             name: pin.name.clone(),
             launch: pin.launch.clone(),
             icon: pin_icon(pin),
             pinned: true,
+            pin: Some(index),
+            exe: pin.exe.clone(),
+            app_id: pin.app_id.clone(),
             windows: Vec::new(),
         })
         .collect();

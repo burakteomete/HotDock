@@ -412,6 +412,83 @@ fn clicks(run: &mut Run) {
     scene["goneAfterMs"] = json!(gone);
     run.scenes.push(scene);
     search_toggle(run, dock);
+    drag_reorder(run, dock);
+}
+
+fn mouse(flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS) {
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, ..Default::default() } },
+    };
+    unsafe {
+        SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// Holds the left button at one point of the screen and lets go at another, moving there in steps.
+fn drag(from: (i32, i32), to: (i32, i32)) {
+    unsafe {
+        let _ = SetCursorPos(from.0, from.1);
+    }
+    wait_until(120, || false);
+    mouse(MOUSEEVENTF_LEFTDOWN);
+    wait_until(80, || false);
+    for step in 1..=24 {
+        let x = from.0 + (to.0 - from.0) * step / 24;
+        unsafe {
+            let _ = SetCursorPos(x, from.1);
+        }
+        wait_until(14, || false);
+    }
+    wait_until(120, || false);
+    mouse(MOUSEEVENTF_LEFTUP);
+    wait_until(500, || false);
+}
+
+/// Dragging a pinned app to another place: the pins change order, and dragging it back restores it.
+fn drag_reorder(run: &mut Run, dock: [i32; 4]) {
+    let pinned = |run: &Run| -> Vec<(String, i32)> {
+        shown_apps(run)
+            .into_iter()
+            .filter(|cell| cell["kind"] == json!("app") && cell["pinned"] == json!(true))
+            .map(|cell| (cell["name"].as_str().unwrap_or("").to_owned(), cell["x"].as_i64().unwrap_or(0) as i32))
+            .collect()
+    };
+    let before = pinned(run);
+    if before.len() < 3 {
+        return;
+    }
+    let y = (dock[1] + dock[3]) / 2;
+    let mut cursor = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut cursor);
+    }
+    // The first pin to the third place...
+    drag((dock[0] + before[0].1, y), (dock[0] + before[2].1 + 4, y));
+    let after = pinned(run);
+    let names = |list: &[(String, i32)]| list.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    let mut expected = names(&before);
+    let first = expected.remove(0);
+    expected.insert(2, first);
+    run.check(
+        "drag",
+        &format!("after the drag the pins are {:?}, expected {:?}", names(&after), expected),
+        names(&after) == expected,
+    );
+    // ...and back again, so the user's order is left as it was.
+    if after.len() == before.len() {
+        drag((dock[0] + after[2].1, y), (dock[0] + after[0].1 - 4, y));
+    }
+    let restored = pinned(run);
+    run.check(
+        "drag",
+        &format!("after dragging back the pins are {:?}", names(&restored)),
+        names(&restored) == names(&before),
+    );
+    unsafe {
+        let _ = SetCursorPos(cursor.x, cursor.y);
+    }
+    run.scenes.push(json!({ "name": "drag", "before": names(&before), "after": names(&after), "restored": names(&restored) }));
 }
 
 fn search_is_front() -> bool {

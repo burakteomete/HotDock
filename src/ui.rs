@@ -71,7 +71,19 @@ struct Cell {
     target: Target,
     /// Left edge, in window pixels.
     left: f32,
+    visual: ContainerVisual,
     plate: ShapeVisual,
+}
+
+/// A pinned app being dragged to another place among the pins.
+struct Drag {
+    /// Where the dragged cell currently belongs.
+    index: usize,
+    /// From the cell's left edge to the pointer, so the cell stays under it as grabbed.
+    grab: f32,
+    /// The first and last cell it may take (the pins).
+    first: usize,
+    last: usize,
 }
 
 /// The small label with an app's name that appears above it. It lives in a window of its
@@ -86,6 +98,9 @@ pub struct Ui {
     window: HWND,
     tip: Option<Tip>,
     tip_shown: bool,
+    pill: Option<ContainerVisual>,
+    pill_left: f32,
+    drag: Option<Drag>,
     gfx: Gfx,
     metrics: Metrics,
     window_width: f32,
@@ -105,6 +120,9 @@ impl Ui {
             window,
             tip,
             tip_shown: false,
+            pill: None,
+            pill_left: 0.0,
+            drag: None,
             gfx,
             metrics: Metrics::at(dpi),
             window_width: window_width as f32,
@@ -240,13 +258,16 @@ impl Ui {
             }
 
             pill.Children()?.InsertAtTop(&cell)?;
-            cells.push(Cell { target, left: pill_left + left, plate });
+            cells.push(Cell { target, left: pill_left + left, visual: cell, plate });
         }
 
         self.hide_tip();
         let root = self.gfx.root.Children()?;
         root.RemoveAll()?;
         root.InsertAtTop(&pill)?;
+        self.pill = Some(pill);
+        self.pill_left = pill_left;
+        self.drag = None;
         self.cells = cells;
         let hovered = self.hovered.take();
         self.hover(hovered.filter(|index| *index < self.cells.len()));
@@ -272,6 +293,93 @@ impl Ui {
             .iter()
             .map(|cell| (cell.target.clone(), (cell.left + self.metrics.cell / 2.0) as i32))
             .collect()
+    }
+
+    /// A cell's left edge inside the pill.
+    fn slot(&self, index: usize) -> f32 {
+        self.metrics.inset + index as f32 * (self.metrics.cell + self.metrics.gap)
+    }
+
+    fn slide(&self, visual: &ContainerVisual, left: f32, milliseconds: u64) -> Result<()> {
+        let animation = self.gfx.compositor.CreateVector3KeyFrameAnimation()?;
+        animation.InsertKeyFrame(1.0, v3(left, self.metrics.inset))?;
+        animation.SetDuration(Duration::from_millis(milliseconds).into())?;
+        visual.StartAnimation(&HSTRING::from("Offset"), &animation)
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Starts dragging the cell at `index` if it is a pinned app. `pointer` is where the
+    /// button went down (window pixels from the left).
+    pub fn drag_begin(&mut self, index: usize, pointer: i32) -> bool {
+        let pinned = |cell: &Cell| matches!(&cell.target, Target::App(entry) if entry.pinned);
+        let Some(cell) = self.cells.get(index).filter(|cell| pinned(cell)) else {
+            return false;
+        };
+        let (Some(first), Some(last)) = (self.cells.iter().position(pinned), self.cells.iter().rposition(pinned)) else {
+            return false;
+        };
+        // Above its neighbours while it moves.
+        if let Some(pill) = &self.pill {
+            if let Ok(children) = pill.Children() {
+                let _ = children.Remove(&cell.visual);
+                let _ = children.InsertAtTop(&cell.visual);
+            }
+        }
+        let grab = pointer as f32 - cell.left;
+        self.drag = Some(Drag { index, grab, first, last });
+        self.hide_tip();
+        true
+    }
+
+    /// The pointer moved during a drag: the cell follows it, and the others make room.
+    pub fn drag_move(&mut self, pointer: i32) {
+        let Some(drag) = &self.drag else { return };
+        let (from, grab, first, last) = (drag.index, drag.grab, drag.first, drag.last);
+        let step = self.metrics.cell + self.metrics.gap;
+        let left = (pointer as f32 - grab - self.pill_left).clamp(self.slot(first), self.slot(last));
+        let visual = self.cells[from].visual.clone();
+        let _ = visual.StopAnimation(&HSTRING::from("Offset"));
+        let _ = visual.SetOffset(v3(left, self.metrics.inset));
+
+        let to = (((left - self.metrics.inset) / step).round() as usize).clamp(first, last);
+        if to == from {
+            return;
+        }
+        let moved = self.cells.remove(from);
+        self.cells.insert(to, moved);
+        for index in from.min(to)..=from.max(to) {
+            let home = self.slot(index);
+            self.cells[index].left = self.pill_left + home;
+            if index != to {
+                let _ = self.slide(&self.cells[index].visual, home, 160);
+            }
+        }
+        self.hovered = Some(to);
+        if let Some(drag) = &mut self.drag {
+            drag.index = to;
+        }
+    }
+
+    /// The drag is over: the cell settles into its place. Returns the pins' former
+    /// positions in their new order.
+    pub fn drag_end(&mut self) -> Option<Vec<usize>> {
+        let drag = self.drag.take()?;
+        let home = self.slot(drag.index);
+        self.cells[drag.index].left = self.pill_left + home;
+        let _ = self.slide(&self.cells[drag.index].visual, home, 140);
+        let mut order = Vec::new();
+        for cell in &mut self.cells {
+            if let Target::App(entry) = &mut cell.target {
+                if let Some(former) = entry.pin {
+                    entry.pin = Some(order.len());
+                    order.push(former);
+                }
+            }
+        }
+        Some(order)
     }
 
     pub fn hovered(&self) -> Option<usize> {

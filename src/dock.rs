@@ -9,13 +9,13 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 
 use windows::core::{w, BOOL, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, TrackMouseEvent, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    ReleaseCapture, SendInput, SetCapture, TrackMouseEvent, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
     TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_ESCAPE, VK_LWIN, VK_S,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -31,7 +31,7 @@ use windows::Win32::UI::Shell::{
     ABN_POSCHANGED, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetAncestor, GetForegroundWindow, GA_ROOT,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetCursorPos, GetWindowRect, TrackPopupMenu, MF_SEPARATOR, MF_STRING, SC_CLOSE, TPM_BOTTOMALIGN, TPM_CENTERALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CAPTURECHANGED, WM_NULL, WM_RBUTTONUP, DispatchMessageW, GetAncestor, GetForegroundWindow, GA_ROOT,
     GetMessageW, IsIconic, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
     RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowPos,
     ShowWindow, TranslateMessage, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::apps::{self, Entry, Pin};
 use crate::ui::{Target, Ui};
-use crate::{instance, journal, log, taskbar, tracker, watchdog, wide};
+use crate::{instance, journal, log, taskbar, tracker, watchdog, wide, words};
 
 pub const WINDOW_CLASS: PCWSTR = w!("HotDockBar");
 
@@ -142,6 +142,10 @@ thread_local! {
 static WINDOW_WIDTH: AtomicI32 = AtomicI32::new(0);
 static WINDOW_DPI: AtomicU32 = AtomicU32::new(96);
 static TRACKING_POINTER: AtomicBool = AtomicBool::new(false);
+/// Where the left button went down: the cell (or -1) and the pointer's x.
+static PRESSED_CELL: AtomicI32 = AtomicI32::new(-1);
+static PRESSED_AT: AtomicI32 = AtomicI32::new(0);
+static DRAGGING: AtomicBool = AtomicBool::new(false);
 /// The windows the dock currently shows a running app for.
 static KNOWN_WINDOWS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
 
@@ -221,8 +225,134 @@ fn load_pins() -> Vec<Pin> {
     }
 }
 
+fn save_pins() {
+    let pins = PINS.with(|pins| pins.borrow().clone());
+    crate::settings::save(&crate::settings::Settings { import_version: crate::import::VERSION, pins });
+}
+
+/// A drag ended (or was cut short): keep the order the pins were left in.
+fn finish_drag() {
+    if !DRAGGING.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(order) = with_ui(|ui| ui.drag_end()).flatten() {
+        PINS.with(|pins| {
+            let mut pins = pins.borrow_mut();
+            if order.len() == pins.len() && order.iter().all(|index| *index < pins.len()) {
+                *pins = order.iter().map(|index| pins[*index].clone()).collect();
+            }
+        });
+        save_pins();
+        dump();
+    }
+    refresh_soon();
+}
+
+/// A menu at the pointer, above the dock. Returns the chosen item's number, or 0.
+/// An item numbered 0 is a separator line.
+fn menu(window: HWND, items: &[(usize, &str)]) -> usize {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return 0 };
+        for (id, text) in items {
+            if *id == 0 {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            } else {
+                let text = wide(text);
+                let _ = AppendMenuW(menu, MF_STRING, *id, PCWSTR(text.as_ptr()));
+            }
+        }
+        let mut pointer = POINT::default();
+        let _ = GetCursorPos(&mut pointer);
+        let mut dock = RECT::default();
+        let _ = GetWindowRect(window, &mut dock);
+        // A menu only closes on a click elsewhere if its window is in front.
+        let _ = SetForegroundWindow(window);
+        let chosen = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_CENTERALIGN | TPM_RIGHTBUTTON,
+            pointer.x,
+            dock.top - 6,
+            None,
+            window,
+            None,
+        );
+        let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+        chosen.0 as usize
+    }
+}
+
+const MENU_OPEN: usize = 1;
+const MENU_PIN: usize = 2;
+const MENU_UNPIN: usize = 3;
+const MENU_CLOSE: usize = 4;
+const MENU_TASK_MANAGER: usize = 90;
+const MENU_QUIT: usize = 99;
+
+/// The right-click menu of a cell (or of the bar itself).
+fn context_menu(window: HWND, target: Option<Target>) {
+    let mut items: Vec<(usize, &str)> = Vec::new();
+    let entry = match &target {
+        Some(Target::App(entry)) => Some(entry),
+        _ => None,
+    };
+    if let Some(entry) = entry {
+        items.push((MENU_OPEN, if entry.windows.is_empty() { words::open() } else { words::new_window() }));
+        items.push(if entry.pinned { (MENU_UNPIN, words::unpin()) } else { (MENU_PIN, words::pin()) });
+        match entry.windows.len() {
+            0 => {}
+            1 => items.push((MENU_CLOSE, words::close_window())),
+            _ => items.push((MENU_CLOSE, words::close_all_windows())),
+        }
+        items.push((0, ""));
+    }
+    items.push((MENU_TASK_MANAGER, words::task_manager()));
+    items.push((MENU_QUIT, words::quit()));
+
+    match (menu(window, &items), entry) {
+        (MENU_OPEN, Some(entry)) => launch(&entry.launch),
+        (MENU_PIN, Some(entry)) => {
+            PINS.with(|pins| pins.borrow_mut().push(entry.to_pin()));
+            save_pins();
+        }
+        (MENU_UNPIN, Some(entry)) => {
+            PINS.with(|pins| {
+                let mut pins = pins.borrow_mut();
+                if let Some(index) = entry.pin.filter(|index| *index < pins.len()) {
+                    pins.remove(index);
+                }
+            });
+            save_pins();
+        }
+        (MENU_CLOSE, Some(entry)) => unsafe {
+            // What the window's own close button does; the app may ask to save first.
+            for handle in &entry.windows {
+                let _ = PostMessageW(Some(HWND(*handle as _)), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
+            }
+        },
+        (MENU_TASK_MANAGER, _) => launch("taskmgr.exe"),
+        (MENU_QUIT, _) => unsafe {
+            let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+        },
+        _ => {}
+    }
+    refresh_soon();
+}
+
+fn launch(what: &str) {
+    let target = wide(what);
+    unsafe {
+        ShellExecuteW(None, w!("open"), PCWSTR(target.as_ptr()), None, None, SW_SHOWNORMAL);
+    }
+}
+
 /// Looks at the open windows and shows the apps accordingly.
 fn refresh() {
+    if DRAGGING.load(Ordering::SeqCst) {
+        // Not in the middle of a drag: the cells are on the move.
+        refresh_soon();
+        return;
+    }
     let windows = tracker::snapshot();
     if let Ok(mut known) = KNOWN_WINDOWS.lock() {
         *known = windows.iter().map(|window| window.hwnd).collect();
@@ -256,8 +386,7 @@ fn dump() {
 fn activate(entry: &Entry) {
     unsafe {
         let Some(&first) = entry.windows.first() else {
-            let target = wide(&entry.launch);
-            ShellExecuteW(None, w!("open"), PCWSTR(target.as_ptr()), None, None, SW_SHOWNORMAL);
+            launch(&entry.launch);
             return;
         };
         let front = GetForegroundWindow();
@@ -619,6 +748,20 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 let _ = TrackMouseEvent(&mut track);
             }
             let (x, y) = pointer(lparam);
+            // With the button held on a pinned app, moving a little starts a drag.
+            let pressed = PRESSED_CELL.load(Ordering::SeqCst);
+            if wparam.0 & 0x0001 != 0 && pressed >= 0 && !DRAGGING.load(Ordering::SeqCst) {
+                let from = PRESSED_AT.load(Ordering::SeqCst);
+                let slack = 6 * WINDOW_DPI.load(Ordering::SeqCst) as i32 / 96;
+                if (x - from).abs() > slack && with_ui(|ui| ui.drag_begin(pressed as usize, from)) == Some(true) {
+                    DRAGGING.store(true, Ordering::SeqCst);
+                    let _ = KillTimer(Some(window), TIP_TIMER);
+                }
+            }
+            if DRAGGING.load(Ordering::SeqCst) {
+                with_ui(|ui| ui.drag_move(x));
+                return LRESULT(0);
+            }
             let moved = with_ui(|ui| {
                 let over = ui.hit(x, y);
                 if !ui.hover(over) {
@@ -671,10 +814,45 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             let _ = KillTimer(Some(window), TIP_TIMER);
             with_ui(|ui| ui.hide_tip());
             SEARCH_AT_PRESS.store(is_search(GetForegroundWindow()), Ordering::SeqCst);
+            let (x, y) = pointer(lparam);
+            let cell = with_ui(|ui| ui.hit(x, y)).flatten();
+            PRESSED_CELL.store(cell.map(|index| index as i32).unwrap_or(-1), Ordering::SeqCst);
+            PRESSED_AT.store(x, Ordering::SeqCst);
+            // Keep getting the pointer if it leaves the bar while the button is held.
+            SetCapture(window);
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            // Something else took the pointer mid-drag.
+            if lparam.0 != window.0 as isize {
+                finish_drag();
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = pointer(lparam);
+            let _ = KillTimer(Some(window), TIP_TIMER);
+            let target = with_ui(|ui| {
+                ui.hide_tip();
+                ui.hit(x, y).and_then(|index| ui.target(index).cloned())
+            })
+            .flatten();
+            context_menu(window, target);
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            let pressed = PRESSED_CELL.swap(-1, Ordering::SeqCst);
+            if DRAGGING.load(Ordering::SeqCst) {
+                finish_drag();
+                let _ = ReleaseCapture();
+                return LRESULT(0);
+            }
+            let _ = ReleaseCapture();
             let (x, y) = pointer(lparam);
+            // A click is a press and a release on the same cell.
+            if with_ui(|ui| ui.hit(x, y)).flatten().map(|index| index as i32) != Some(pressed) {
+                return LRESULT(0);
+            }
             // Decide inside, act outside: starting or switching apps can send this window messages.
             let clicked = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.target(index).cloned())).flatten();
             match clicked {
