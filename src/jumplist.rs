@@ -8,22 +8,32 @@
 //! interface to read another app's, so that file is read here. Its layout is not
 //! documented by Microsoft; what is relied on is small (a few counts, then shortcuts in
 //! the form Windows itself loads), and anything unexpected ends the reading quietly.
+//!
+//! Which entries the user has pinned to a list is a third thing, kept in another file per
+//! app under `Recent\AutomaticDestinations`. That one is a compound file (the container
+//! format of old Office documents, which Windows can open), holding one shortcut per
+//! entry and a table, "DestList", that says which of them are pinned. The table's layout
+//! is not documented either; only each row's number, its pin mark and its length are used.
 
 use std::ffi::c_void;
 use std::path::PathBuf;
 
 use windows::core::{Interface, GUID, PCSTR, PCWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
-use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToBoolean, PropVariantToString};
+use windows::Win32::System::Com::StructuredStorage::{
+    CreateILockBytesOnHGlobal, IStorage, PropVariantClear, PropVariantToBoolean, PropVariantToString,
+    StgOpenStorageOnILockBytes,
+};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Com::{
     CoAllowSetForegroundWindow, CoCreateInstance, CoTaskMemFree, IPersistStream, IStream, CLSCTX_INPROC_SERVER,
-    CLSCTX_LOCAL_SERVER,
+    CLSCTX_LOCAL_SERVER, STGM_READ, STGM_SHARE_EXCLUSIVE,
 };
 use windows::Win32::UI::Shell::Common::IObjectArray;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
     ApplicationActivationManager, ApplicationDocumentLists, IApplicationActivationManager,
-    IApplicationDocumentLists, IContextMenu, AO_NONE, IShellItem, IShellLinkW,
+    IApplicationDocumentLists, IContextMenu, ILFree, SHGetNameFromIDList, AO_NONE, IShellItem, IShellLinkW,
     SHCreateMemStream, SHLoadIndirectString, ShellExecuteW, ShellLink, ADLT_FREQUENT, ADLT_RECENT,
     APPDOCLISTTYPE, CMF_DEFAULTONLY, CMINVOKECOMMANDINFO, SIGDN_DESKTOPABSOLUTEPARSING,
     SIGDN_NORMALDISPLAY,
@@ -66,6 +76,8 @@ pub struct Item {
 }
 
 pub enum Heading {
+    /// What the user pinned to the list.
+    Pinned,
     /// A group of the app's own, under the name it gave.
     Named(String),
     Recent,
@@ -87,6 +99,8 @@ pub struct Notes {
     pub file_start: Vec<u32>,
     /// Why reading the file ended early, if it did.
     pub stopped: Option<String>,
+    /// The table of pins, if the app has one: its version, its rows, and how many are pinned.
+    pub pin_table: Option<(u32, u32, usize)>,
 }
 
 /// The id Windows uses for a program that has not given itself one: its path, with the
@@ -355,6 +369,107 @@ fn own_groups(app_id: &str, notes: &mut Notes) -> Option<Vec<Section>> {
     Some(sections)
 }
 
+/// A whole stream, as bytes.
+unsafe fn all_of(stream: &IStream) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut piece = [0u8; 16384];
+    loop {
+        let mut got = 0u32;
+        let result = stream.Read(piece.as_mut_ptr() as *mut c_void, piece.len() as u32, Some(&mut got));
+        if result.is_err() || got == 0 || bytes.len() > 16 << 20 {
+            return bytes;
+        }
+        bytes.extend_from_slice(&piece[..got as usize]);
+    }
+}
+
+/// A compound file opened from memory, so that nobody else's use of the file is in the way.
+unsafe fn compound(content: &[u8]) -> Option<IStorage> {
+    let memory = GlobalAlloc(GMEM_MOVEABLE, content.len().max(1)).ok()?;
+    let place = GlobalLock(memory);
+    if place.is_null() {
+        return None;
+    }
+    std::ptr::copy_nonoverlapping(content.as_ptr(), place as *mut u8, content.len());
+    let _ = GlobalUnlock(memory);
+    // The memory now belongs to this object and goes with it.
+    let bytes = CreateILockBytesOnHGlobal(Some(memory), true).ok()?;
+    StgOpenStorageOnILockBytes(&bytes, None::<&IStorage>, STGM_READ | STGM_SHARE_EXCLUSIVE, None, None).ok()
+}
+
+/// What an entry of the pin table opens, made into an entry of ours.
+unsafe fn item_of_pin(link: IShellLinkW) -> Option<Item> {
+    let titled = link.cast::<IPropertyStore>().is_ok_and(|store| !property_text(&store, &TITLE).is_empty());
+    if titled || !arguments(&link).is_empty() {
+        // One of the app's own entries (a page, a song): it opens the way the app set it up.
+        return Some(item_of_shortcut(link));
+    }
+    // A file or a folder: named the way Windows shows it, and opened with the app.
+    let place = link.GetIDList().ok()?;
+    let name = |kind| {
+        SHGetNameFromIDList(place, kind).ok().map(|text| {
+            let name = text.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(text.0 as *const c_void));
+            name
+        })
+    };
+    let (title, target) = (name(SIGDN_NORMALDISPLAY), name(SIGDN_DESKTOPABSOLUTEPARSING));
+    ILFree(Some(place));
+    let (title, target) = (title?, target?);
+    (!title.is_empty() && !target.is_empty())
+        .then(|| Item { title, icon: (String::new(), 0), target: target.clone(), opens: Opens::File(target), separator: false })
+}
+
+/// The entries the user pinned to an app's list, in their order.
+fn pinned(app_id: &str, notes: &mut Notes) -> Vec<Item> {
+    let mut items = Vec::new();
+    let Some(roaming) = std::env::var_os("APPDATA") else { return items };
+    let file = PathBuf::from(roaming)
+        .join("Microsoft\\Windows\\Recent\\AutomaticDestinations")
+        .join(format!("{}.automaticDestinations-ms", file_stem(app_id)));
+    let Ok(content) = std::fs::read(file) else { return items };
+    unsafe {
+        let Some(storage) = compound(&content) else { return items };
+        let Ok(table) = storage.OpenStream(windows::core::w!("DestList"), None, STGM_READ | STGM_SHARE_EXCLUSIVE, 0) else {
+            return items;
+        };
+        let table = all_of(&table);
+        let number = |at: usize| table.get(at..at + 4).map(|four| u32::from_le_bytes([four[0], four[1], four[2], four[3]]));
+        let (Some(version), Some(rows)) = (number(0), number(4)) else { return items };
+        // Rows of this shape came with Windows 10; older tables are left alone.
+        if version < 3 {
+            notes.pin_table = Some((version, rows, 0));
+            return items;
+        }
+        // Each row: fixed fields (its number at 88, its pin mark at 108), then the length
+        // of a name at 128, the name, and four more bytes.
+        let mut pins = Vec::new();
+        let mut at = 32usize;
+        for _ in 0..rows.min(4000) {
+            let (Some(entry), Some(pin), Some(length)) = (number(at + 88), number(at + 108), table.get(at + 128..at + 130)) else { break };
+            if pin != u32::MAX {
+                pins.push((pin, entry));
+            }
+            at += 130 + u16::from_le_bytes([length[0], length[1]]) as usize * 2 + 4;
+        }
+        notes.pin_table = Some((version, rows, pins.len()));
+        pins.sort();
+        for (_, entry) in pins.into_iter().take(40) {
+            // The shortcut of row n is the stream named n, in hexadecimal.
+            let name = wide(&format!("{entry:x}"));
+            let Ok(stream) = storage.OpenStream(PCWSTR(name.as_ptr()), None, STGM_READ | STGM_SHARE_EXCLUSIVE, 0) else { continue };
+            let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { continue };
+            if link.cast::<IPersistStream>().and_then(|persist| persist.Load(&stream)).is_err() {
+                continue;
+            }
+            if let Some(item) = item_of_pin(link) {
+                items.push(item);
+            }
+        }
+    }
+    items
+}
+
 /// The jump list of an app, top to bottom. `app_id` is the id it is known by, if it has
 /// one; `exe` its program.
 pub fn read(app_id: Option<&str>, exe: &str) -> (Vec<Group>, Notes) {
@@ -381,6 +496,21 @@ pub fn read(app_id: Option<&str>, exe: &str) -> (Vec<Group>, Notes) {
         }
         // An app that set nothing up gets its recent files.
         None => groups.push(Group { heading: Heading::Recent, items: listed(&id, ADLT_RECENT) }),
+    }
+    // Pinned entries come first, and are not listed a second time further down.
+    let pins = pinned(&id, &mut notes);
+    if !pins.is_empty() {
+        let same = |one: &Item, other: &Item| match (&one.opens, &other.opens) {
+            (Opens::File(a), Opens::File(b)) => a.eq_ignore_ascii_case(b),
+            (Opens::Shortcut(_), Opens::Shortcut(_)) => one.title == other.title && one.target.eq_ignore_ascii_case(&other.target),
+            _ => false,
+        };
+        for group in &mut groups {
+            if !matches!(group.heading, Heading::Tasks) {
+                group.items.retain(|item| !pins.iter().any(|pin| same(pin, item)));
+            }
+        }
+        groups.insert(0, Group { heading: Heading::Pinned, items: pins });
     }
     groups.retain(|group| !group.items.is_empty());
     (groups, notes)

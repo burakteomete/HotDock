@@ -403,6 +403,7 @@ fn jump_lists(run: &mut Run) {
             .iter()
             .map(|group| {
                 let heading = match &group.heading {
+                    Heading::Pinned => "pinned".into(),
                     Heading::Named(name) => format!("own: {name}"),
                     Heading::Recent => "recent".into(),
                     Heading::Frequent => "frequent".into(),
@@ -434,7 +435,7 @@ fn jump_lists(run: &mut Run) {
             .collect();
         apps.push(json!({
             "app": app["name"], "id": notes.app_id, "ownFile": notes.own_file, "fileStart": notes.file_start,
-            "stopped": notes.stopped, "groups": groups, "ms": started.elapsed().as_millis() as u64,
+            "stopped": notes.stopped, "pinTable": notes.pin_table.map(|(version, rows, pinned)| json!({ "version": version, "rows": rows, "pinned": pinned })), "groups": groups, "ms": started.elapsed().as_millis() as u64,
         }));
     }
     run.scenes.push(json!({ "name": "jumpLists", "lists": apps }));

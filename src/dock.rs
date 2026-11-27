@@ -342,6 +342,7 @@ fn context_menu(window: HWND, target: Option<Target>, centre: Option<i32>) {
         let (groups, _) = crate::jumplist::read(entry.app_id.as_deref(), &entry.exe);
         for group in groups {
             rows.push(Row::Heading(match group.heading {
+                Heading::Pinned => words::pinned().into(),
                 Heading::Named(name) => name,
                 Heading::Recent => words::recent().into(),
                 Heading::Frequent => words::frequent().into(),

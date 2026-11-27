@@ -50,3 +50,7 @@ pub fn frequent() -> &'static str {
 pub fn tasks() -> &'static str {
     if turkish() { "Görevler" } else { "Tasks" }
 }
+
+pub fn pinned() -> &'static str {
+    if turkish() { "Sabit" } else { "Pinned" }
+}
