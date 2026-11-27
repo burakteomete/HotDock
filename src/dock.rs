@@ -14,7 +14,10 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDRO
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, TrackMouseEvent, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_LWIN, VK_S,
+};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
@@ -41,7 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::apps::{self, Entry, Pin};
-use crate::ui::Ui;
+use crate::ui::{Target, Ui};
 use crate::{instance, journal, log, taskbar, tracker, watchdog, wide};
 
 pub const WINDOW_CLASS: PCWSTR = w!("HotDockBar");
@@ -125,6 +128,22 @@ fn watch_windows() {
     }
 }
 
+/// The pinned apps: the saved ones, or on the first run those found on this machine.
+fn load_pins() -> Vec<Pin> {
+    match crate::settings::load() {
+        Some(saved) if saved.import_version >= crate::import::VERSION => saved.pins,
+        _ => {
+            let pins = crate::import::first_pins();
+            log::info(&format!("First run: {} pinned apps found.", pins.len()));
+            crate::settings::save(&crate::settings::Settings {
+                import_version: crate::import::VERSION,
+                pins: pins.clone(),
+            });
+            pins
+        }
+    }
+}
+
 /// Looks at the open windows and shows the apps accordingly.
 fn refresh() {
     let windows = tracker::snapshot();
@@ -170,6 +189,26 @@ fn activate(entry: &Entry) {
             }
             let _ = SetForegroundWindow(window);
         }
+    }
+}
+
+/// Presses and releases keys together, as if typed: this is how the Windows Start menu
+/// (Win) and Search (Win+S) are asked to open.
+fn press(keys: &[VIRTUAL_KEY]) {
+    let key = |key: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                ..Default::default()
+            },
+        },
+    };
+    let mut inputs: Vec<INPUT> = keys.iter().map(|k| key(*k, false)).collect();
+    inputs.extend(keys.iter().rev().map(|k| key(*k, true)));
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
     }
 }
 
@@ -292,7 +331,7 @@ pub fn run() -> i32 {
     match Ui::new(window, dpi, bar.right - bar.left) {
         Ok(ui) => {
             UI.with(|slot| *slot.borrow_mut() = Some(ui));
-            PINS.with(|pins| *pins.borrow_mut() = apps::windows_taskbar_pins());
+            PINS.with(|pins| *pins.borrow_mut() = load_pins());
             refresh();
             watch_windows();
         }
@@ -513,10 +552,15 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         WM_LBUTTONUP => {
             let (x, y) = pointer(lparam);
             // Decide inside, act outside: starting or switching apps can send this window messages.
-            let clicked = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.entry(index).cloned())).flatten();
-            if let Some(entry) = clicked {
-                activate(&entry);
-                refresh_soon();
+            let clicked = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.target(index).cloned())).flatten();
+            match clicked {
+                Some(Target::Start) => press(&[VK_LWIN]),
+                Some(Target::Search) => press(&[VK_LWIN, VK_S]),
+                Some(Target::App(entry)) => {
+                    activate(&entry);
+                    refresh_soon();
+                }
+                None => {}
             }
             LRESULT(0)
         }

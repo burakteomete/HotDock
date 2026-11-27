@@ -415,6 +415,7 @@ fn scenes(run: &mut Run, baseline: &Probe) {
     let _ = std::fs::remove_file(paths::restarts_file());
 
     // 1. Start.
+    let before = hotdock::tracker::snapshot();
     let Some(start_ms) = run.start_dock("start") else { return };
     let taskbars = run.settle("start", 8000);
     let state = probe::take();
@@ -427,6 +428,13 @@ fn scenes(run: &mut Run, baseline: &Probe) {
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or(Value::Null);
     run.check("start", "the dock shows no apps", shown.as_array().is_some_and(|apps| !apps.is_empty()));
+    // Starting the dock must not open anything else (the earlier HotDock opened Windows Settings).
+    let opened: Vec<String> = hotdock::tracker::snapshot()
+        .into_iter()
+        .filter(|window| !before.iter().any(|known| known.hwnd == window.hwnd))
+        .map(|window| window.app_id.unwrap_or(window.exe))
+        .collect();
+    run.check("start", &format!("starting the dock opened other windows: {opened:?}"), opened.is_empty());
     run.scenes.push(json!({
         "name": "start", "windowAfterMs": start_ms, "state": state, "taskbars": taskbars, "apps": shown
     }));

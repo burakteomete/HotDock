@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
@@ -14,7 +16,7 @@ use crate::tracker::AppWindow;
 use crate::{appid, wide};
 
 /// An app pinned to the dock.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Pin {
     pub name: String,
     /// What a click opens: a shortcut or an executable.
@@ -22,6 +24,7 @@ pub struct Pin {
     /// The executable behind it, if known.
     pub exe: String,
     /// Its application id, if the shortcut carries one. Windows are matched by this first.
+    #[serde(default)]
     pub app_id: Option<String>,
 }
 
@@ -132,9 +135,20 @@ fn pin_of(pins: &[Pin], window: &AppWindow) -> Option<usize> {
     }
     pins.iter().position(|pin| {
         !pin.exe.is_empty()
-            && pin.exe.eq_ignore_ascii_case(&window.exe)
             && (pin.app_id.is_none() || window.app_id.is_none())
+            && crate::import::program_key(&pin.exe) == crate::import::program_key(&window.exe)
     })
+}
+
+/// Where a pin's icon comes from: a Store app's from Windows' own list (its program's path
+/// changes with every update), a program's from the program, anything else from the shortcut.
+fn pin_icon(pin: &Pin) -> String {
+    let packaged = crate::import::package_family(&pin.exe).is_some();
+    match &pin.app_id {
+        Some(id) if (packaged || pin.exe.is_empty()) && appid::display_name(id).is_some() => appid::shell_path(id),
+        _ if !pin.exe.is_empty() && Path::new(&pin.exe).exists() => pin.exe.clone(),
+        _ => pin.launch.clone(),
+    }
 }
 
 /// A button for a running app that is not pinned.
@@ -165,7 +179,7 @@ pub fn entries(pins: &[Pin], windows: &[AppWindow]) -> Vec<Entry> {
         .map(|pin| Entry {
             name: pin.name.clone(),
             launch: pin.launch.clone(),
-            icon: if pin.exe.is_empty() { pin.launch.clone() } else { pin.exe.clone() },
+            icon: pin_icon(pin),
             pinned: true,
             windows: Vec::new(),
         })

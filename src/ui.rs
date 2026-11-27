@@ -50,8 +50,18 @@ impl Metrics {
     }
 }
 
+/// What a cell of the dock is, and so what a click on it does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// Opens the Windows Start menu.
+    Start,
+    /// Opens Windows Search.
+    Search,
+    App(Entry),
+}
+
 struct Cell {
-    entry: Entry,
+    target: Target,
     /// Left edge, in window pixels.
     left: f32,
     plate: ShapeVisual,
@@ -88,12 +98,18 @@ impl Ui {
     }
 
     pub fn entries(&self) -> Vec<Entry> {
-        self.cells.iter().map(|cell| cell.entry.clone()).collect()
+        self.cells
+            .iter()
+            .filter_map(|cell| match &cell.target {
+                Target::App(entry) => Some(entry.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Shows these apps. Does nothing if they are what is shown already.
     pub fn show(&mut self, entries: Vec<Entry>) -> Result<bool> {
-        if self.cells.len() == entries.len() && self.cells.iter().zip(&entries).all(|(cell, entry)| cell.entry == *entry) {
+        if !self.cells.is_empty() && self.entries() == entries {
             return Ok(false);
         }
         self.build(entries)?;
@@ -114,7 +130,12 @@ impl Ui {
     fn build(&mut self, entries: Vec<Entry>) -> Result<()> {
         let m = self.metrics;
         let compositor = self.gfx.compositor.clone();
-        let count = entries.len().max(1) as f32;
+        // Start and Search come first, then the apps.
+        let targets: Vec<Target> = [Target::Start, Target::Search]
+            .into_iter()
+            .chain(entries.into_iter().map(Target::App))
+            .collect();
+        let count = targets.len() as f32;
         let pill_width = 2.0 * m.inset + count * m.cell + (count - 1.0) * m.gap;
         let pill_left = ((self.window_width - pill_width) / 2.0).round();
 
@@ -127,8 +148,9 @@ impl Ui {
         pill.Children()?.InsertAtTop(&self.gfx.glass(pill_width, m.bar, tall, m.corner)?)?;
         pill.Children()?.InsertAtTop(&self.gfx.rounded_rect(pill_width, tall, m.corner, color(0x8C, 0x1C, 0x1C, 0x20))?)?;
 
-        let mut cells = Vec::with_capacity(entries.len());
-        for (index, entry) in entries.into_iter().enumerate() {
+        let mut cells = Vec::with_capacity(targets.len());
+        let glyph_colour = color(0xFF, 0xF5, 0xF5, 0xF7);
+        for (index, target) in targets.into_iter().enumerate() {
             let left = m.inset + index as f32 * (m.cell + m.gap);
             let cell = compositor.CreateContainerVisual()?;
             cell.SetSize(v2(m.cell, m.cell))?;
@@ -139,23 +161,38 @@ impl Ui {
             plate.SetOpacity(0.0)?;
             cell.Children()?.InsertAtTop(&plate)?;
 
-            if let Some(brush) = self.icon_brush(&entry.icon) {
-                let icon = compositor.CreateSpriteVisual()?;
-                icon.SetSize(v2(m.icon, m.icon))?;
-                let margin = ((m.cell - m.icon) / 2.0).round();
-                icon.SetOffset(v3(margin, margin))?;
-                icon.SetBrush(&brush)?;
-                cell.Children()?.InsertAtTop(&icon)?;
-            }
-
-            if !entry.windows.is_empty() {
-                let dot = self.gfx.rounded_rect(m.dot, m.dot, m.dot / 2.0, color(0xFF, 0x0A, 0x84, 0xFF))?;
-                dot.SetOffset(v3(((m.cell - m.dot) / 2.0).round(), m.cell - m.dot - (m.dot / 2.0).round()))?;
-                cell.Children()?.InsertAtTop(&dot)?;
+            match &target {
+                Target::Start | Target::Search => {
+                    // A little smaller than an app icon, as glyphs fill their box edge to edge.
+                    let size = (m.icon * 0.74).round();
+                    let glyph = if target == Target::Start {
+                        self.gfx.grid_glyph(size, glyph_colour)?
+                    } else {
+                        self.gfx.search_glyph(size, glyph_colour)?
+                    };
+                    let margin = ((m.cell - size) / 2.0).round();
+                    glyph.SetOffset(v3(margin, margin))?;
+                    cell.Children()?.InsertAtTop(&glyph)?;
+                }
+                Target::App(entry) => {
+                    if let Some(brush) = self.icon_brush(&entry.icon) {
+                        let icon = compositor.CreateSpriteVisual()?;
+                        icon.SetSize(v2(m.icon, m.icon))?;
+                        let margin = ((m.cell - m.icon) / 2.0).round();
+                        icon.SetOffset(v3(margin, margin))?;
+                        icon.SetBrush(&brush)?;
+                        cell.Children()?.InsertAtTop(&icon)?;
+                    }
+                    if !entry.windows.is_empty() {
+                        let dot = self.gfx.rounded_rect(m.dot, m.dot, m.dot / 2.0, color(0xFF, 0x0A, 0x84, 0xFF))?;
+                        dot.SetOffset(v3(((m.cell - m.dot) / 2.0).round(), m.cell - m.dot - (m.dot / 2.0).round()))?;
+                        cell.Children()?.InsertAtTop(&dot)?;
+                    }
+                }
             }
 
             pill.Children()?.InsertAtTop(&cell)?;
-            cells.push(Cell { entry, left: pill_left + left, plate });
+            cells.push(Cell { target, left: pill_left + left, plate });
         }
 
         let root = self.gfx.root.Children()?;
@@ -184,12 +221,15 @@ impl Ui {
     pub fn layout(&self) -> Vec<(Entry, i32)> {
         self.cells
             .iter()
-            .map(|cell| (cell.entry.clone(), (cell.left + self.metrics.cell / 2.0) as i32))
+            .filter_map(|cell| match &cell.target {
+                Target::App(entry) => Some((entry.clone(), (cell.left + self.metrics.cell / 2.0) as i32)),
+                _ => None,
+            })
             .collect()
     }
 
-    pub fn entry(&self, index: usize) -> Option<&Entry> {
-        self.cells.get(index).map(|cell| &cell.entry)
+    pub fn target(&self, index: usize) -> Option<&Target> {
+        self.cells.get(index).map(|cell| &cell.target)
     }
 
     /// Lights the plate under the pointer (and lets the previous one fade).

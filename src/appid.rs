@@ -12,7 +12,10 @@ use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToString};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
-use windows::Win32::UI::Shell::{IShellItem, IShellLinkW, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY};
+use windows::Win32::UI::Shell::{
+    BHID_EnumItems, IEnumShellItems, IShellItem, IShellLinkW, SHCreateItemFromParsingName,
+    SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+};
 
 use crate::wide;
 
@@ -54,6 +57,45 @@ pub fn of_process(process: HANDLE) -> Option<String> {
     }
     let length = text.iter().position(|c| *c == 0).unwrap_or(0);
     (length > 0).then(|| String::from_utf16_lossy(&text[..length]))
+}
+
+/// The id of an installed app of a package family (`Name_publisher`): the first one Windows
+/// lists whose id starts with `family!`.
+pub fn in_family(family: &str) -> Option<String> {
+    static LISTED: Mutex<Option<Vec<String>>> = Mutex::new(None);
+    let mut listed = LISTED.lock().ok()?;
+    let ids = listed.get_or_insert_with(installed);
+    let prefix = format!("{}!", family.to_lowercase());
+    ids.iter().find(|id| id.to_lowercase().starts_with(&prefix)).cloned()
+}
+
+/// The ids of every app Windows lists (the contents of its "Applications" folder).
+fn installed() -> Vec<String> {
+    let mut ids = Vec::new();
+    let folder = wide("shell:AppsFolder");
+    unsafe {
+        let Ok(apps) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(folder.as_ptr()), None) else {
+            return ids;
+        };
+        let Ok(items) = apps.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else {
+            return ids;
+        };
+        loop {
+            let mut item = [None];
+            let mut fetched = 0u32;
+            if items.Next(&mut item, Some(&mut fetched)).is_err() || fetched == 0 {
+                break;
+            }
+            let Some(item) = item[0].take() else { break };
+            if let Ok(text) = item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING) {
+                if let Ok(id) = text.to_string() {
+                    ids.push(id);
+                }
+                CoTaskMemFree(Some(text.0 as *const std::ffi::c_void));
+            }
+        }
+    }
+    ids
 }
 
 /// Where Windows keeps an app with this id: the name the shell opens, shows and takes the icon from.

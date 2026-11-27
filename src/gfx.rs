@@ -12,8 +12,8 @@ use windows::System::DispatcherQueueController;
 use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionGraphicsDevice, CompositionRoundedRectangleGeometry, CompositionSurfaceBrush,
-    Compositor, ContainerVisual, ShapeVisual, SpriteVisual,
+    CompositionGraphicsDevice, CompositionRoundedRectangleGeometry, CompositionStrokeCap,
+    CompositionSurfaceBrush, Compositor, ContainerVisual, ShapeVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::{HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -116,6 +116,56 @@ impl Gfx {
         let visual = self.compositor.CreateShapeVisual()?;
         visual.SetSize(v2(width, height))?;
         visual.Shapes()?.Append(&shape)?;
+        Ok(visual)
+    }
+
+    /// A launcher glyph: a three-by-three grid of dots, `size` pixels square.
+    pub fn grid_glyph(&self, size: f32, fill: Color) -> Result<ShapeVisual> {
+        let visual = self.compositor.CreateShapeVisual()?;
+        visual.SetSize(v2(size, size))?;
+        let dot = (size / 5.0).round().max(2.0);
+        let step = (size - dot) / 2.0;
+        let brush = self.compositor.CreateColorBrushWithColor(fill)?;
+        for row in 0..3 {
+            for column in 0..3 {
+                let shape = self
+                    .compositor
+                    .CreateSpriteShapeWithGeometry(&self.rounded_geometry(dot, dot, dot / 2.0)?)?;
+                shape.SetFillBrush(&brush)?;
+                shape.SetOffset(v2((column as f32 * step).round(), (row as f32 * step).round()))?;
+                visual.Shapes()?.Append(&shape)?;
+            }
+        }
+        Ok(visual)
+    }
+
+    /// A magnifying glass, `size` pixels square.
+    pub fn search_glyph(&self, size: f32, stroke: Color) -> Result<ShapeVisual> {
+        let visual = self.compositor.CreateShapeVisual()?;
+        visual.SetSize(v2(size, size))?;
+        let thickness = (size / 9.0).max(1.5);
+        let brush = self.compositor.CreateColorBrushWithColor(stroke)?;
+        let radius = size * 0.34;
+        let centre = radius + thickness / 2.0;
+
+        let lens = self.compositor.CreateEllipseGeometry()?;
+        lens.SetCenter(v2(centre, centre))?;
+        lens.SetRadius(v2(radius, radius))?;
+        let lens = self.compositor.CreateSpriteShapeWithGeometry(&lens)?;
+        lens.SetStrokeBrush(&brush)?;
+        lens.SetStrokeThickness(thickness)?;
+        visual.Shapes()?.Append(&lens)?;
+
+        let handle = self.compositor.CreateLineGeometry()?;
+        let from = centre + radius * 0.74;
+        handle.SetStart(v2(from, from))?;
+        handle.SetEnd(v2(size - thickness / 2.0, size - thickness / 2.0))?;
+        let handle = self.compositor.CreateSpriteShapeWithGeometry(&handle)?;
+        handle.SetStrokeBrush(&brush)?;
+        handle.SetStrokeThickness(thickness)?;
+        handle.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+        handle.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+        visual.Shapes()?.Append(&handle)?;
         Ok(visual)
     }
 
