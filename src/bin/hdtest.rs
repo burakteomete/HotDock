@@ -517,6 +517,7 @@ fn clicks(run: &mut Run) {
     status(run, dock);
     media(run, dock);
     claude(run, dock);
+    system(run, dock);
     snipping(run, dock);
     panel_toggle(run, dock, "start", hotdock::panels::Panel::Start);
     panel_toggle(run, dock, "search", hotdock::panels::Panel::Search);
@@ -716,6 +717,59 @@ fn claude(run: &mut Run, dock: [i32; 4]) {
     run.scenes.push(json!({
         "name": "claude", "state": state, "answeredAfterMs": answered, "numbersFine": numbers_fine,
         "resetsKnown": tile["resetsKnown"], "logClean": !leaked
+    }));
+}
+
+/// The system tile: it shows readings, they are percentages, the memory and the GPU
+/// temperature agree with what Windows and the graphics driver say, and it widens under
+/// the pointer (bars) and narrows after.
+fn system(run: &mut Run, dock: [i32; 4]) {
+    let find = |run: &Run| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("system"));
+    if find(run).is_none() {
+        run.errors.push("system: the dock has no system tile".into());
+        return;
+    }
+    let read = wait_until(6000, || find(run).is_some_and(|cell| cell["cpu"].is_number()));
+    run.check("system", "the system tile shows no readings", read.is_some());
+    let tile = find(run).unwrap_or(Value::Null);
+    let percent = |value: &Value| value.as_f64().is_some_and(|value| (0.0..=100.0).contains(&value));
+    run.check("system", "the system tile shows numbers that are not percentages", percent(&tile["cpu"]) && percent(&tile["ram"]));
+    let windows_says = hotdock::system::take_once();
+    let ram_agrees = tile["ram"].as_f64().is_some_and(|ram| (ram - windows_says.ram as f64).abs() <= 5.0);
+    run.check("system", "the memory shown differs from what Windows says", ram_agrees);
+    let gpu_agrees = match (tile["gpu"].as_f64(), windows_says.gpu) {
+        (Some(shown), Some(said)) => (shown - said as f64).abs() <= 8.0,
+        (None, None) => true,
+        _ => false,
+    };
+    run.check("system", "the GPU temperature shown differs from what the driver says", gpu_agrees);
+    let x = dock[0] + tile["x"].as_i64().unwrap_or(0) as i32;
+    probe::capture([x - 120, dock[1] - 6, x + 120, dock[3]], &run.folder.join("system.bmp"));
+
+    let mut before = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut before);
+    }
+    let y = (dock[1] + dock[3]) / 2;
+    let expanded = |run: &Run| find(run).is_some_and(|cell| cell["expanded"] == json!(true));
+    glide((x, y - 200), (x, y));
+    let widened = wait_until(1500, || expanded(run));
+    run.check("system", "the system tile did not widen under the pointer", widened.is_some());
+    wait_until(400, || false);
+    let wide_x = find(run).and_then(|cell| cell["x"].as_i64()).unwrap_or(0) as i32 + dock[0];
+    probe::capture([wide_x - 150, dock[1] - 6, wide_x + 150, dock[3]], &run.folder.join("system-wide.bmp"));
+    unsafe {
+        let _ = SetCursorPos(x, y - 300);
+    }
+    let narrowed = wait_until(2000, || !expanded(run));
+    run.check("system", "the system tile did not narrow after the pointer left", narrowed.is_some());
+    unsafe {
+        let _ = SetCursorPos(before.x, before.y);
+    }
+    run.scenes.push(json!({
+        "name": "system", "readAfterMs": read, "cpu": tile["cpu"], "ram": tile["ram"], "gpu": tile["gpu"],
+        "windowsRam": windows_says.ram, "driverGpu": windows_says.gpu, "card": windows_says.gpu_name,
+        "hover": { "widenedAfterMs": widened, "narrowedAfterMs": narrowed }
     }));
 }
 

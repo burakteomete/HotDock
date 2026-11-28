@@ -446,6 +446,48 @@ impl Gfx {
         Ok(visual)
     }
 
+    /// A ring `diameter` across with a stroke `thickness` wide: a faint full track, and over
+    /// it an arc from the top, clockwise, `share` (0 to 1) of the way round.
+    pub fn ring(&self, diameter: f32, thickness: f32, share: f32, track: Color, arc: Color) -> Result<ShapeVisual> {
+        let visual = self.compositor.CreateShapeVisual()?;
+        visual.SetSize(v2(diameter, diameter))?;
+        let centre = v2(diameter / 2.0, diameter / 2.0);
+        let radius = (diameter - thickness) / 2.0;
+        let circle = |colour: Color, share: f32| -> Result<windows::UI::Composition::CompositionSpriteShape> {
+            let geometry = self.compositor.CreateEllipseGeometry()?;
+            geometry.SetCenter(centre)?;
+            geometry.SetRadius(v2(radius, radius))?;
+            geometry.SetTrimEnd(share)?;
+            let shape = self.compositor.CreateSpriteShapeWithGeometry(&geometry)?;
+            shape.SetStrokeBrush(&self.compositor.CreateColorBrushWithColor(colour)?)?;
+            shape.SetStrokeThickness(thickness)?;
+            shape.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+            shape.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+            // The compositor's ellipse outline already starts at the top and runs clockwise.
+            Ok(shape)
+        };
+        visual.Shapes()?.Append(&circle(track, 1.0)?)?;
+        if share > 0.0 {
+            visual.Shapes()?.Append(&circle(arc, share.min(1.0))?)?;
+        }
+        Ok(visual)
+    }
+
+    /// A thin upright line that fades out towards both ends, `width` by `height`.
+    pub fn separator(&self, width: f32, height: f32, colour: Color) -> Result<SpriteVisual> {
+        let sprite = self.compositor.CreateSpriteVisual()?;
+        sprite.SetSize(v2(width, height))?;
+        let brush = self.compositor.CreateLinearGradientBrush()?;
+        brush.SetStartPoint(v2(0.0, 0.0))?;
+        brush.SetEndPoint(v2(0.0, 1.0))?;
+        let clear = Color { A: 0, ..colour };
+        for (offset, stop) in [(0.0, clear), (0.25, colour), (0.75, colour), (1.0, clear)] {
+            brush.ColorStops()?.Append(&self.compositor.CreateColorGradientStopWithOffsetAndColor(offset, stop)?)?;
+        }
+        sprite.SetBrush(&brush)?;
+        Ok(sprite)
+    }
+
     /// The blurred picture of whatever is behind the window, clipped to a rounded rectangle.
     pub fn glass(&self, width: f32, height: f32, clip_height: f32, radius: f32) -> Result<SpriteVisual> {
         let sprite = self.compositor.CreateSpriteVisual()?;

@@ -162,3 +162,17 @@ pub fn claude_refused(status: u32) -> String {
 pub fn claude_unreadable() -> &'static str {
     if turkish() { "Kullanım alınamadı: cevap okunamadı" } else { "Usage unavailable: the answer could not be read" }
 }
+
+/// The system tile's label: the graphics card and its temperature, the processor, and the
+/// memory in use out of all of it.
+pub fn system(gpu: Option<f32>, card: &str, cpu: f32, used: f64, total: f64) -> String {
+    let card = if card.is_empty() { "GPU" } else { card };
+    let temperature = gpu.map_or("—".to_owned(), |gpu| format!("{} °C", gpu.round() as i32));
+    let cpu = cpu.round() as u32;
+    if turkish() {
+        let gigabytes = |value: f64| format!("{value:.1}").replace('.', ",");
+        format!("{card}: {temperature}  ·  İşlemci %{cpu}  ·  Bellek {} / {} GB", gigabytes(used), gigabytes(total))
+    } else {
+        format!("{card}: {temperature}  ·  Processor {cpu}%  ·  Memory {used:.1} / {total:.1} GB")
+    }
+}

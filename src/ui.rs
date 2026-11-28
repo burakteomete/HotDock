@@ -89,6 +89,31 @@ mod design {
     /// The narrow tile's bar, under the session's name (73 pixels at 125%: room is kept
     /// for "%100" after it).
     pub const CLAUDE_NARROW_BAR: f32 = 58.4;
+    /// The system tile, measured on the earlier one at 125%: 156 pixels wide (216 under the
+    /// pointer, with the bars), the GPU ring 41 pixels across with a 4-pixel stroke, 12
+    /// from the left; "GPU" (cap height 6) 8 pixels above the middle and the temperature
+    /// (cap height 10) 5 below; the row names from 66, 24 apart; the bars 53 by 6 from 104;
+    /// the percentages ending 16 from the right.
+    pub const SYSTEM_TILE: f32 = 124.8;
+    pub const SYSTEM_WIDE: f32 = 172.8;
+    pub const SYSTEM_RING: f32 = 32.8;
+    pub const SYSTEM_RING_STROKE: f32 = 3.2;
+    pub const SYSTEM_RING_LEFT: f32 = 9.6;
+    pub const SYSTEM_GPU_FONT: f32 = 7.0;
+    pub const SYSTEM_GPU_RISE: f32 = 6.4;
+    pub const SYSTEM_TEMP_FONT: f32 = 11.0;
+    pub const SYSTEM_TEMP_DROP: f32 = 4.0;
+    pub const SYSTEM_TEXT: f32 = 52.8;
+    pub const SYSTEM_ROWS: f32 = 19.2;
+    pub const SYSTEM_BAR_LEFT: f32 = 83.2;
+    pub const SYSTEM_BAR: f32 = 42.4;
+    pub const SYSTEM_END: f32 = 12.0;
+    /// The separators, as on the earlier dock: 2 by 36 pixels at 125%, fading out over a
+    /// quarter at each end, 5 pixels after Search and 9 from the tiles beside them.
+    pub const SEPARATOR_WIDTH: f32 = 1.6;
+    pub const SEPARATOR_HEIGHT: f32 = 28.8;
+    pub const SEPARATOR_LEAD: f32 = 4.0;
+    pub const SEPARATOR_GAP: f32 = 7.2;
     pub const CLAUDE_ICON: f32 = 32.0;
     pub const CLAUDE_PAD: f32 = 8.8;
     pub const CLAUDE_TEXT: f32 = 49.6;
@@ -100,6 +125,10 @@ mod design {
     pub const CLAUDE_FONT: f32 = 12.0;
 }
 
+/// How much wider the bar is just now, as a compositor expression over its growth: the
+/// sum of what each tile that widens adds.
+const GROWN: &str = "(p.Media + p.Claude + p.System)";
+
 /// Stands for the wired network sign, which is drawn rather than taken from the font.
 const WIRED: char = '\u{0}';
 
@@ -109,10 +138,14 @@ const TILE_SHADE: windows::UI::Color = windows::UI::Color { A: 0x1F, R: 0x00, G:
 const USAGE_GREEN: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0x30, G: 0xD1, B: 0x58 };
 const USAGE_ORANGE: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xFF, G: 0x9F, B: 0x0A };
 const USAGE_RED: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xFF, G: 0x45, B: 0x3A };
+/// The system tile's bars, and its GPU ring while the card is cool.
+const SYSTEM_BLUE: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0x0A, G: 0x84, B: 0xFF };
+/// The separators: 31% white, as on the earlier dock.
+const SEPARATOR_COLOUR: windows::UI::Color = windows::UI::Color { A: 0x50, R: 0xFF, G: 0xFF, B: 0xFF };
 /// The plate drawn when Claude's own icon is not at hand.
 const CLAUDE_ORANGE: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xD9, G: 0x77, B: 0x57 };
-/// Quiet text, such as the Claude tile's notes: as on the earlier tile.
-const SECONDARY_TEXT: windows::UI::Color = windows::UI::Color { A: 0x99, R: 0xEB, G: 0xEB, B: 0xF5 };
+/// Quiet text, such as the Claude tile's notes and "GPU": as on the earlier tiles.
+const SECONDARY_TEXT: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xA6, G: 0xA6, B: 0xB0 };
 /// The day's name on the date tile.
 const DAY_RED: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xFF, G: 0x69, B: 0x61 };
 
@@ -174,6 +207,7 @@ impl Metrics {
 pub enum Grow {
     Media,
     Claude,
+    System,
 }
 
 /// What a cell of the dock is, and so what a click on it does.
@@ -194,6 +228,9 @@ pub enum Target {
     Media,
     /// How much of Claude's usage limits is used; a click asks again.
     Claude,
+    /// The graphics card's temperature, how busy the processor is and how much memory is
+    /// in use; opens Task Manager.
+    System,
 }
 
 /// The parts of the media tile a click can land on.
@@ -304,6 +341,8 @@ pub struct Ui {
     media_extra: f32,
     claude_expanded: bool,
     claude_extra: f32,
+    system_expanded: bool,
+    system_extra: f32,
     extra: f32,
     growth: Option<windows::UI::Composition::CompositionPropertySet>,
     /// Where the apps and the tiles after them hang; it moves when the media tile widens.
@@ -317,6 +356,9 @@ pub struct Ui {
     claude: Option<crate::claude::State>,
     claude_parts: Option<ContainerVisual>,
     claude_icon: Option<String>,
+    /// The machine's readings as last told, and the visual the system tile draws them into.
+    system: Option<crate::system::Reading>,
+    system_parts: Option<ContainerVisual>,
 }
 
 struct ClockParts {
@@ -360,6 +402,8 @@ impl Ui {
             media_extra: 0.0,
             claude_expanded: false,
             claude_extra: 0.0,
+            system_expanded: false,
+            system_extra: 0.0,
             extra: 0.0,
             growth: None,
             right: None,
@@ -368,6 +412,8 @@ impl Ui {
             claude: None,
             claude_parts: None,
             claude_icon: None,
+            system: None,
+            system_parts: None,
         })
     }
 
@@ -434,7 +480,15 @@ impl Ui {
         let tray_width = (design::TRAY_TILE * m.scale).round();
         let status_width = self.status_width();
         let tile_gap = (design::TILE_GAP * m.scale).round();
+        // After the apps: the system tile, a separator, then the notification area's arrow.
+        let system_width = self.system_width();
+        let separator = (design::SEPARATOR_WIDTH * m.scale).round();
+        let separator_gap = (design::SEPARATOR_GAP * m.scale).round();
         let tile_room = ((design::TILE_LEAD - design::INSET + design::TILE_END) * m.scale).round()
+            + system_width
+            + separator_gap
+            + separator
+            + separator_gap
             + tray_width
             + tile_gap
             + status_width
@@ -444,8 +498,11 @@ impl Ui {
         // (when it is on).
         let media_width = (design::MEDIA_TILE * m.scale).round();
         let tile_lead = (design::TILE_LEAD * m.scale).round();
+        // Between Search and the media tile, a separator.
+        let separator_lead = (design::SEPARATOR_LEAD * m.scale).round();
         let claude_width = if self.claude.is_some() { self.claude_width() } else { 0.0 };
-        self.lead = tile_lead + media_width + tile_lead + if self.claude.is_some() { tile_gap + claude_width } else { 0.0 };
+        self.lead = separator_lead + separator + separator_gap + media_width + tile_lead
+            + if self.claude.is_some() { tile_gap + claude_width } else { 0.0 };
         // Claude's own icon, if the dock has the app.
         self.claude_icon = targets.iter().find_map(|target| match target {
             Target::App(entry) if entry.exe.to_lowercase().ends_with("\\claude.exe") => Some(entry.icon.clone()),
@@ -459,22 +516,25 @@ impl Ui {
         let growth = compositor.CreatePropertySet()?;
         let media_extra = if self.media_expanded && self.media.is_some() { self.media_expand_width() } else { 0.0 };
         let claude_extra = if self.claude_expanded && self.claude_expandable() { self.claude_expand_width() } else { 0.0 };
+        let system_extra = if self.system_expanded { self.system_expand_width() } else { 0.0 };
         self.media_expanded = media_extra > 0.0;
         self.claude_expanded = claude_extra > 0.0;
-        (self.media_extra, self.claude_extra) = (media_extra, claude_extra);
-        let extra = media_extra + claude_extra;
+        self.system_expanded = system_extra > 0.0;
+        (self.media_extra, self.claude_extra, self.system_extra) = (media_extra, claude_extra, system_extra);
+        let extra = media_extra + claude_extra + system_extra;
         self.extra = extra;
         growth.InsertScalar(&HSTRING::from("Media"), media_extra)?;
         growth.InsertScalar(&HSTRING::from("Claude"), claude_extra)?;
+        growth.InsertScalar(&HSTRING::from("System"), system_extra)?;
         self.growth = Some(growth.clone());
 
         let pill: ContainerVisual = compositor.CreateContainerVisual()?;
-        pill.SetSize(v2(pill_width + self.media_expand_width() + self.claude_expand_width(), m.bar))?;
-        self.tie(&pill, "Offset", format!("Vector3({pill_left:.3} - (p.Media + p.Claude) / 2, 0, 0)"))?;
+        pill.SetSize(v2(pill_width + self.media_expand_width() + self.claude_expand_width() + self.system_expand_width(), m.bar))?;
+        self.tie(&pill, "Offset", format!("Vector3({pill_left:.3} - {GROWN} / 2, 0, 0)"))?;
         // Attached to the screen edge: the shape runs past the bottom of the window, so only
         // the top corners are round.
         let tall = m.bar + m.corner;
-        self.gfx.growing(Some((&growth, "(p.Media + p.Claude)")));
+        self.gfx.growing(Some((&growth, GROWN)));
         let background = (
             self.gfx.glass(pill_width, m.bar, tall, m.corner),
             self.gfx.rounded_rect(pill_width, tall, m.corner, color(BAR_TINT, 0x1C, 0x1C, 0x20)),
@@ -484,15 +544,21 @@ impl Ui {
         pill.Children()?.InsertAtTop(&background.0?)?;
         pill.Children()?.InsertAtTop(&background.1?)?;
         pill.Children()?.InsertAtTop(&background.2?)?;
-        // The apps and everything after them move over as the media tile or the Claude tile
-        // widens; the Claude tile itself as the media tile does.
-        let right = compositor.CreateContainerVisual()?;
-        self.tie(&right, "Offset", "Vector3(p.Media + p.Claude, 0, 0)".to_owned())?;
-        pill.Children()?.InsertAtTop(&right)?;
+        // Each tile that widens moves over what comes after it: the Claude tile follows the
+        // media tile, the apps and the system tile follow both, and what comes after the
+        // system tile follows all three.
         let middle = compositor.CreateContainerVisual()?;
         self.tie(&middle, "Offset", "Vector3(p.Media, 0, 0)".to_owned())?;
         pill.Children()?.InsertAtTop(&middle)?;
-        let (left_origin, right_origin) = (pill_left - extra / 2.0, pill_left + extra / 2.0);
+        let right = compositor.CreateContainerVisual()?;
+        self.tie(&right, "Offset", "Vector3(p.Media + p.Claude, 0, 0)".to_owned())?;
+        pill.Children()?.InsertAtTop(&right)?;
+        let far = compositor.CreateContainerVisual()?;
+        self.tie(&far, "Offset", format!("Vector3({GROWN}, 0, 0)"))?;
+        pill.Children()?.InsertAtTop(&far)?;
+        let left_origin = pill_left - extra / 2.0;
+        let right_origin = left_origin + media_extra + claude_extra;
+        let far_origin = left_origin + extra;
 
         let mut cells = Vec::with_capacity(targets.len());
         let glyph_colour = color(0xFF, 0xF5, 0xF5, 0xF7);
@@ -537,7 +603,7 @@ impl Ui {
                     }
                 }
                 // Drawn on their own, after the apps.
-                Target::Clock | Target::Tray | Target::Status | Target::Media | Target::Claude => {}
+                Target::Clock | Target::Tray | Target::Status | Target::Media | Target::Claude | Target::System => {}
                 Target::App(entry) => {
                     if let Some(brush) = self.icon_brush(&entry.icon) {
                         let icon = compositor.CreateSpriteVisual()?;
@@ -557,14 +623,34 @@ impl Ui {
             cells.push(Cell { target, left: origin + left, width: m.cell, visual: cell, plate, mark: Mark::None, dot: None, attention: None });
         }
 
-        // After the apps: the notification area's arrow, then the date and time.
-        let tray_left = self.slot(cells.len()) - m.gap + (design::TILE_LEAD * m.scale).round();
+        // After the apps: the system tile, a separator, the notification area's arrow, the
+        // network and sound, then the date and time.
+        let system_left = self.slot(cells.len()) - m.gap + tile_lead;
+        let (system, system_plate) = self.system_tile(system_width)?;
+        system.SetOffset(v3(system_left, self.tile_box().0))?;
+        right.Children()?.InsertAtTop(&system)?;
+        cells.push(Cell {
+            target: Target::System,
+            left: right_origin + system_left,
+            width: system_width + system_extra,
+            visual: system,
+            plate: system_plate,
+            mark: Mark::None,
+            dot: None,
+            attention: None,
+        });
+        let separator_height = (design::SEPARATOR_HEIGHT * m.scale).round();
+        let separator_top = ((m.bar - separator_height) / 2.0).round();
+        let line = self.gfx.separator(separator, separator_height, SEPARATOR_COLOUR)?;
+        line.SetOffset(v3(system_left + system_width + separator_gap, separator_top))?;
+        far.Children()?.InsertAtTop(&line)?;
+        let tray_left = system_left + system_width + separator_gap + separator + separator_gap;
         let (tray, tray_plate) = self.tray_tile(tray_width)?;
         tray.SetOffset(v3(tray_left, self.tile_box().0))?;
-        right.Children()?.InsertAtTop(&tray)?;
+        far.Children()?.InsertAtTop(&tray)?;
         cells.push(Cell {
             target: Target::Tray,
-            left: right_origin + tray_left,
+            left: far_origin + tray_left,
             width: tray_width,
             visual: tray,
             plate: tray_plate,
@@ -575,10 +661,10 @@ impl Ui {
         let status_left = tray_left + tray_width + tile_gap;
         let (status, status_plate) = self.status_tile(status_width)?;
         status.SetOffset(v3(status_left, self.tile_box().0))?;
-        right.Children()?.InsertAtTop(&status)?;
+        far.Children()?.InsertAtTop(&status)?;
         cells.push(Cell {
             target: Target::Status,
-            left: right_origin + status_left,
+            left: far_origin + status_left,
             width: status_width,
             visual: status,
             plate: status_plate,
@@ -586,7 +672,11 @@ impl Ui {
             dot: None,
             attention: None,
         });
-        let media_left = self.slot(2) - self.lead + tile_lead;
+        // Between Search and the media tile, a separator.
+        let line = self.gfx.separator(separator, separator_height, SEPARATOR_COLOUR)?;
+        line.SetOffset(v3(self.slot(2) - self.lead - m.gap + separator_lead, separator_top))?;
+        pill.Children()?.InsertAtTop(&line)?;
+        let media_left = self.slot(2) - self.lead - m.gap + separator_lead + separator + separator_gap;
         let (media, media_plate) = self.media_tile(media_width)?;
         media.SetOffset(v3(media_left, self.tile_box().0))?;
         pill.Children()?.InsertAtTop(&media)?;
@@ -622,10 +712,10 @@ impl Ui {
         let tile_left = status_left + status_width + tile_gap;
         let (tile, tile_plate) = self.clock_tile(&face, tile_width)?;
         tile.SetOffset(v3(tile_left, self.tile_box().0))?;
-        right.Children()?.InsertAtTop(&tile)?;
+        far.Children()?.InsertAtTop(&tile)?;
         cells.push(Cell {
             target: Target::Clock,
-            left: right_origin + tile_left,
+            left: far_origin + tile_left,
             width: tile_width,
             visual: tile,
             plate: tile_plate,
@@ -1001,6 +1091,133 @@ impl Ui {
         format!("{network}  ·  {sound}")
     }
 
+    /// How wide the system tile is, and how much wider it gets under the pointer (room for
+    /// the bars).
+    fn system_width(&self) -> f32 {
+        (design::SYSTEM_TILE * self.metrics.scale).round()
+    }
+
+    fn system_expand_width(&self) -> f32 {
+        (design::SYSTEM_WIDE * self.metrics.scale).round() - self.system_width()
+    }
+
+    pub fn system_expanded(&self) -> bool {
+        self.system_expanded
+    }
+
+    pub fn system(&self) -> Option<&crate::system::Reading> {
+        self.system.as_ref()
+    }
+
+    /// Tells the system tile the latest readings.
+    pub fn set_system(&mut self, reading: Option<crate::system::Reading>) -> Result<()> {
+        if reading == self.system {
+            return Ok(());
+        }
+        self.system = reading;
+        self.draw_system()
+    }
+
+    /// The system tile; what is in it is drawn by `draw_system`.
+    fn system_tile(&mut self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
+        self.gfx.growing(self.growth.as_ref().map(|growth| (growth, "p.System")));
+        let base = self.tile(width);
+        self.gfx.growing(None);
+        let (tile, plate) = base?;
+        let (top, height) = self.tile_box();
+        let parts = self.gfx.compositor.CreateContainerVisual()?;
+        parts.SetSize(v2(width, height))?;
+        let radius = (self.metrics.corner - top).max(4.0);
+        self.gfx.growing(self.growth.as_ref().map(|growth| (growth, "p.System")));
+        let shape = self.gfx.rounded_geometry(width, height, radius);
+        self.gfx.growing(None);
+        parts.SetClip(&self.gfx.compositor.CreateGeometricClipWithGeometry(&shape?)?)?;
+        tile.Children()?.InsertAtTop(&parts)?;
+        self.system_parts = Some(parts);
+        self.draw_system()?;
+        Ok((tile, plate))
+    }
+
+    /// Draws the readings into the system tile, as on the earlier one: on the left a ring
+    /// for the graphics card's temperature (a full turn is 100 °C) with "GPU" and the degrees
+    /// in it; then a row each for the processor and the memory, name and percentage.
+    /// Widened under the pointer, a bar comes in between each name and its percentage.
+    fn draw_system(&mut self) -> Result<()> {
+        let Some(container) = self.system_parts.clone() else { return Ok(()) };
+        let m = self.metrics;
+        let px = |units: f32| (units * m.scale).round();
+        let height = self.tile_box().1;
+        let width = self.system_width();
+        let full = self.system_expand_width().max(1.0);
+        let children = container.Children()?;
+        children.RemoveAll()?;
+        let white = color(0xFF, 0xF5, 0xF5, 0xF7);
+        let reading = self.system.clone();
+        let middle = height / 2.0;
+
+        // The ring and what is in it.
+        let gpu = reading.as_ref().and_then(|reading| reading.gpu);
+        let diameter = px(design::SYSTEM_RING);
+        let ring_left = px(design::SYSTEM_RING_LEFT);
+        let temperature = gpu.unwrap_or(0.0);
+        let arc = match temperature {
+            t if t >= 90.0 => USAGE_RED,
+            t if t >= 75.0 => USAGE_ORANGE,
+            _ => USAGE_GREEN,
+        };
+        let share = (temperature / 100.0).clamp(0.0, 1.0);
+        let ring = self.gfx.ring(diameter, px(design::SYSTEM_RING_STROKE), share, color(0x24, 0xFF, 0xFF, 0xFF), arc)?;
+        ring.SetOffset(v3(ring_left, ((height - diameter) / 2.0).round()))?;
+        children.InsertAtTop(&ring)?;
+        let centre = ring_left + diameter / 2.0;
+        let small = design::SYSTEM_GPU_FONT * m.scale;
+        let label = self.gfx.text("GPU", crate::gfx::UI_FONT, small, 500, SECONDARY_TEXT)?;
+        let sprite = self.gfx.label(&label)?;
+        sprite.SetOffset(v3((centre - label.width / 2.0).round(), cap_top(middle - px(design::SYSTEM_GPU_RISE), small)))?;
+        children.InsertAtTop(&sprite)?;
+        let degrees = gpu.map_or("—".to_owned(), |gpu| format!("{}°", gpu.round() as i32));
+        let big = design::SYSTEM_TEMP_FONT * m.scale;
+        let text = self.gfx.text(&degrees, crate::gfx::UI_FONT, big, 700, white)?;
+        let sprite = self.gfx.label(&text)?;
+        sprite.SetOffset(v3((centre - text.width / 2.0).round(), cap_top(middle + px(design::SYSTEM_TEMP_DROP), big)))?;
+        children.InsertAtTop(&sprite)?;
+
+        // The rows; the bars fade in as the tile widens, the percentages ride its end.
+        let bars = self.gfx.compositor.CreateContainerVisual()?;
+        bars.SetSize(v2(width + full, height))?;
+        children.InsertAtTop(&bars)?;
+        self.tie(&bars, "Opacity", format!("Clamp((p.System / {full:.3} - 0.25) / 0.75, 0, 1)"))?;
+        let font = design::CLAUDE_FONT * m.scale;
+        let step = px(design::SYSTEM_ROWS);
+        let rows = [("CPU", reading.as_ref().map(|reading| reading.cpu)), ("RAM", reading.as_ref().map(|reading| reading.ram))];
+        for (row, (name, value)) in rows.into_iter().enumerate() {
+            let middle = middle + (row as f32 - 0.5) * step;
+            let text = self.gfx.text(name, crate::gfx::UI_FONT, font, 500, white)?;
+            let sprite = self.gfx.label(&text)?;
+            sprite.SetOffset(v3(px(design::SYSTEM_TEXT), cap_top(middle, font)))?;
+            children.InsertAtTop(&sprite)?;
+            self.meter(&bars, px(design::SYSTEM_BAR_LEFT), middle, px(design::SYSTEM_BAR), value, SYSTEM_BLUE)?;
+            // Written as on the earlier tile: "54%".
+            let shown = value.map_or("—".to_owned(), |value| format!("{}%", value.round() as i32));
+            let text = self.gfx.text(&shown, crate::gfx::UI_FONT, font, 600, white)?;
+            let sprite = self.gfx.label(&text)?;
+            let (left, top) = ((width - px(design::SYSTEM_END) - text.width).round(), cap_top(middle, font));
+            sprite.SetOffset(v3(left, top))?;
+            self.tie(&sprite, "Offset", format!("Vector3({left:.3} + p.System, {top:.3}, 0)"))?;
+            children.InsertAtTop(&sprite)?;
+        }
+        Ok(())
+    }
+
+    /// What the system tile's label says: the card's temperature, the processor, and the
+    /// memory in gigabytes.
+    fn system_words(&self) -> String {
+        match &self.system {
+            Some(reading) => words::system(reading.gpu, &reading.gpu_name, reading.cpu, reading.ram_used, reading.ram_total),
+            None => String::new(),
+        }
+    }
+
     /// How wide the Claude usage tile is.
     fn claude_width(&self) -> f32 {
         (design::CLAUDE_TILE * self.metrics.scale).round()
@@ -1141,7 +1358,7 @@ impl Ui {
             let left = words::time_left(resets - crate::claude::now_seconds());
             self.claude_text(&narrow, &left, small, 400, SECONDARY_TEXT, upper, Some(width))?;
         }
-        self.usage_bar(&narrow, px(design::CLAUDE_TEXT), lower, px(design::CLAUDE_NARROW_BAR), session)?;
+        self.meter(&narrow, px(design::CLAUDE_TEXT), lower, px(design::CLAUDE_NARROW_BAR), session.map(|limit| limit.used), USAGE_GREEN)?;
         self.claude_text(&narrow, &percent(session), font, 600, white, lower, Some(width))?;
 
         // Widened: both rows, as on the earlier tile.
@@ -1152,7 +1369,7 @@ impl Ui {
             self.tie(&wide, "Opacity", format!("Clamp((p.Claude / {full:.3} - 0.45) / 0.55, 0, 1)"))?;
             for (name, limit, middle) in [(words::session(), usage.session, upper), (words::weekly(), usage.weekly, lower)] {
                 self.claude_text(&wide, name, font, 500, white, middle, None)?;
-                self.usage_bar(&wide, px(design::CLAUDE_BAR_LEFT), middle, px(design::CLAUDE_BAR), Some(limit))?;
+                self.meter(&wide, px(design::CLAUDE_BAR_LEFT), middle, px(design::CLAUDE_BAR), Some(limit.used), USAGE_GREEN)?;
                 self.claude_text(&wide, &percent(Some(limit)), font, 600, white, middle, Some(width))?;
             }
         }
@@ -1179,23 +1396,23 @@ impl Ui {
         Ok(())
     }
 
-    /// A usage bar: a faint track, filled as far as the limit is used (green, orange from
-    /// 75%, red from 90%), rounded at the ends.
-    fn usage_bar(&self, into: &ContainerVisual, left: f32, middle: f32, length: f32, limit: Option<crate::claude::Limit>) -> Result<()> {
+    /// A bar: a faint track, filled as far as `value` (0 to 100) goes, in `colour` (orange
+    /// from 75, red from 90), rounded at the ends.
+    fn meter(&self, into: &ContainerVisual, left: f32, middle: f32, length: f32, value: Option<f32>, colour: windows::UI::Color) -> Result<()> {
         let thickness = (design::CLAUDE_BAR_HEIGHT * self.metrics.scale).round();
         let top = (middle - thickness / 2.0).round();
         let children = into.Children()?;
         let track = self.gfx.rounded_rect(length, thickness, thickness / 2.0, color(0x26, 0xFF, 0xFF, 0xFF))?;
         track.SetOffset(v3(left, top))?;
         children.InsertAtTop(&track)?;
-        if let Some(limit) = limit.filter(|limit| limit.used > 0.0) {
-            let colour = match limit.used {
-                used if used >= 90.0 => USAGE_RED,
-                used if used >= 75.0 => USAGE_ORANGE,
-                _ => USAGE_GREEN,
+        if let Some(value) = value.filter(|value| *value > 0.0) {
+            let colour = match value {
+                value if value >= 90.0 => USAGE_RED,
+                value if value >= 75.0 => USAGE_ORANGE,
+                _ => colour,
             };
             // Rounded at its end, and kept inside the track's rounded shape.
-            let filled = (length * limit.used / 100.0).max(1.0);
+            let filled = (length * value.min(100.0) / 100.0).max(1.0);
             let fill = self.gfx.rounded_rect(filled, thickness, (thickness / 2.0).min(filled / 2.0), colour)?;
             fill.SetOffset(v3(left, top))?;
             let shape = self.gfx.rounded_geometry(length, thickness, thickness / 2.0)?;
@@ -1415,6 +1632,7 @@ impl Ui {
         match which {
             Grow::Media => self.media_expanded,
             Grow::Claude => self.claude_expanded,
+            Grow::System => self.system_expanded,
         }
     }
 
@@ -1431,6 +1649,7 @@ impl Ui {
         let (target, allowed, expanded, current, full) = match which {
             Grow::Media => (Target::Media, self.media.is_some(), self.media_expanded, self.media_extra, self.media_expand_width()),
             Grow::Claude => (Target::Claude, self.claude_expandable(), self.claude_expanded, self.claude_extra, self.claude_expand_width()),
+            Grow::System => (Target::System, true, self.system_expanded, self.system_extra, self.system_expand_width()),
         };
         let expand = expand && allowed;
         if expand == expanded {
@@ -1465,6 +1684,11 @@ impl Ui {
                 self.claude_extra = to;
                 self.claude_expanded = expand;
                 "Claude"
+            }
+            Grow::System => {
+                self.system_extra = to;
+                self.system_expanded = expand;
+                "System"
             }
         };
         let compositor = &self.gfx.compositor;
@@ -1617,8 +1841,8 @@ impl Ui {
         let Some(drag) = &self.drag else { return };
         let (from, grab, first, last) = (drag.index, drag.grab, drag.first, drag.last);
         let step = self.metrics.cell + self.metrics.gap;
-        // The apps hang from the layer that moves with the media tile.
-        let origin = self.pill_left + self.extra;
+        // The apps hang from the layer that moves with the media and Claude tiles.
+        let origin = self.pill_left + self.media_extra + self.claude_extra;
         let left = (pointer as f32 - grab - origin).clamp(self.slot(first), self.slot(last));
         let visual = self.cells[from].visual.clone();
         let _ = visual.StopAnimation(&HSTRING::from("Offset"));
@@ -1648,7 +1872,7 @@ impl Ui {
     pub fn drag_end(&mut self) -> Option<Vec<usize>> {
         let drag = self.drag.take()?;
         let home = self.slot(drag.index);
-        self.cells[drag.index].left = self.pill_left + self.extra + home;
+        self.cells[drag.index].left = self.pill_left + self.media_extra + self.claude_extra + home;
         let _ = self.slide(&self.cells[drag.index].visual, home, 140);
         let mut order = Vec::new();
         for cell in &mut self.cells {
@@ -1697,6 +1921,7 @@ impl Ui {
                 None => words::nothing_playing().to_owned(),
             },
             Target::Claude => self.claude_words(),
+            Target::System => self.system_words(),
             Target::Clock => String::new(),
         };
         if name.is_empty() {

@@ -80,11 +80,16 @@ const CLOCK_TIMER: usize = 7;
 const TRAY_TIMER: usize = 8;
 /// One-shot: the pointer left the media tile a moment ago; it narrows again.
 const MEDIA_TIMER: usize = 9;
-/// The same for the Claude tile.
+/// The same for the Claude tile and the system tile.
 const CLAUDE_TIMER: usize = 10;
+const SYSTEM_TIMER: usize = 11;
 
 /// The tiles that widen under the pointer, the cell each is, and the timer that narrows it.
-const GROWING: [(Grow, Target, usize); 2] = [(Grow::Media, Target::Media, MEDIA_TIMER), (Grow::Claude, Target::Claude, CLAUDE_TIMER)];
+const GROWING: [(Grow, Target, usize); 3] = [
+    (Grow::Media, Target::Media, MEDIA_TIMER),
+    (Grow::Claude, Target::Claude, CLAUDE_TIMER),
+    (Grow::System, Target::System, SYSTEM_TIMER),
+];
 const MEDIA_LINGER_MS: u32 = 120;
 /// The notification area's icons changed.
 const MESSAGE_TRAY_CHANGED: u32 = WM_APP + 6;
@@ -93,6 +98,7 @@ const MESSAGE_STATUS_CHANGED: u32 = WM_APP + 7;
 /// What is playing changed.
 const MESSAGE_MEDIA_CHANGED: u32 = WM_APP + 8;
 const MESSAGE_CLAUDE_CHANGED: u32 = WM_APP + 9;
+const MESSAGE_SYSTEM_CHANGED: u32 = WM_APP + 10;
 /// Whether the user turned the Claude usage tile on (saved), and whether the test program
 /// asked for it for one run (`HOTDOCK_CLAUDE=1`; not saved, and not passed on to the docks
 /// the watchdog starts later).
@@ -124,6 +130,7 @@ fn toggle_claude(window: HWND) {
         start_claude(window);
     } else {
         crate::claude::stop();
+    crate::system::stop();
     }
     let state = claude_on().then(crate::claude::state);
     if let Some(Err(e)) = with_ui(|ui| ui.set_claude(state)) {
@@ -723,6 +730,15 @@ fn dump() {
                     "expanded": with_ui(|ui| ui.claude_expanded()).unwrap_or(false)
                 })
             }
+            Target::System => {
+                let reading = with_ui(|ui| ui.system().cloned()).flatten();
+                serde_json::json!({
+                    "kind": "system", "name": "System", "pinned": false, "windows": 0, "x": x,
+                    "cpu": reading.as_ref().map(|reading| reading.cpu), "ram": reading.as_ref().map(|reading| reading.ram),
+                    "gpu": reading.as_ref().and_then(|reading| reading.gpu),
+                    "expanded": with_ui(|ui| ui.system_expanded()).unwrap_or(false)
+                })
+            }
             Target::Status => {
                 use crate::status::Network;
                 let (network, sound) = with_ui(|ui| ui.status().clone()).unwrap_or((Network::None, None));
@@ -933,6 +949,7 @@ pub fn run() -> i32 {
             crate::status::start(window, MESSAGE_STATUS_CHANGED);
             with_ui(|ui| ui.set_status(crate::status::network(), crate::status::sound()));
             crate::media::start(window, MESSAGE_MEDIA_CHANGED);
+            crate::system::start(window, MESSAGE_SYSTEM_CHANGED);
             PINS.with(|pins| *pins.borrow_mut() = load_pins());
             if claude_on() {
                 start_claude(window);
@@ -1332,6 +1349,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 Some(Target::Status) => toggle(Panel::QuickSettings),
                 Some(Target::Media) => media_click(x),
                 Some(Target::Claude) => crate::claude::again(),
+                Some(Target::System) => launch("taskmgr.exe"),
                 // A click on the arrow while its panel was open closed it; that is all.
                 Some(Target::Tray) => {
                     let centre = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.cell_centre(index))).flatten();
@@ -1357,7 +1375,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             tray::prune();
             LRESULT(0)
         }
-        WM_TIMER if wparam.0 == MEDIA_TIMER || wparam.0 == CLAUDE_TIMER => {
+        WM_TIMER if wparam.0 == MEDIA_TIMER || wparam.0 == CLAUDE_TIMER || wparam.0 == SYSTEM_TIMER => {
             let _ = KillTimer(Some(window), wparam.0);
             let Some((which, target, _)) = GROWING.into_iter().find(|(_, _, timer)| *timer == wparam.0) else { return LRESULT(0) };
             let narrowed = with_ui(|ui| {
@@ -1371,6 +1389,14 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_TIMER if wparam.0 == TRAY_TIMER => {
             tray::keep_first();
+            LRESULT(0)
+        }
+        MESSAGE_SYSTEM_CHANGED => {
+            crate::system::acknowledge();
+            if let Some(Err(e)) = with_ui(|ui| ui.set_system(crate::system::reading())) {
+                log::error(&format!("the system tile could not be drawn: {e}"));
+            }
+            dump();
             LRESULT(0)
         }
         MESSAGE_CLAUDE_CHANGED => {
