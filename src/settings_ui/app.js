@@ -31,6 +31,7 @@ const DEFAULTS = {
   "themes.preset": 0, "themes.glass": 0, "themes.accent": 0, "themes.custom": "", "dock.dotCustom": "", "widgets.media.colourCustom": "",
   "apps.on": true, "apps.rest": 0, "apps.restBar": "#1C1C20", "apps.restBack": "#1C1C20", "apps.list": DEFAULT_APPS,
   "prefs.lang": 0, "prefs.clock": 0,
+  "home.enabled": true, "home.startup": true,
   "dock.size": 1, "dock.attached": true, "dock.glass": 50, "dock.tiles": 12, "dock.corner": 20, "dock.dot": "orange",
   "dock.sepLeft": true, "dock.sepRight": true,
   "widgets.dock": ["media", "claude", "system", "tray", "status", "clock"],
@@ -118,7 +119,6 @@ function drawSide() {
 }
 
 function draw() {
-  applyAccent();
   const page = current();
   const info = PAGES[page];
   document.title = `HotDock ayarları: ${info.title}`;
@@ -137,9 +137,9 @@ function draw() {
 function drawHome() {
   return `
 <section class="hero"><img src="flame.png" alt="">
-<div style="flex: 1; min-width: 0"><div class="title">HotDock açık</div><div class="text">Windows görev çubuğunun yerinde. Kapatırsan görev çubuğu ve tepsi hemen geri gelir.</div></div>
-<button class="sw big" role="switch" aria-checked="true" aria-label="HotDock"><span></span></button></section>
-${card(`<div class="r"><div class="t">Windows ile başlat<div class="d">Oturum açınca HotDock kendiliğinden gelir.</div></div><button class="sw" role="switch" aria-checked="true" aria-label="Windows ile başlat"><span></span></button></div>
+<div style="flex: 1; min-width: 0"><div class="title">${S["home.enabled"] ? "HotDock açık" : "HotDock kapalı"}</div><div class="text">${S["home.enabled"] ? "Windows görev çubuğunun yerinde. Kapatırsan görev çubuğu ve tepsi hemen geri gelir." : "Windows görev çubuğu geri geldi. Bu pencereyi kapatınca HotDock da kapanır."}</div></div>
+<button class="sw big warm" role="switch" aria-checked="${!!S["home.enabled"]}" data-sw="home.enabled" aria-label="HotDock"><span></span></button></section>
+${card(`<div class="r"><div class="t">Windows ile başlat<div class="d">Oturum açınca HotDock kendiliğinden gelir.</div></div><button class="sw warm" role="switch" aria-checked="${!!S["home.startup"]}" data-sw="home.startup" aria-label="Windows ile başlat"><span></span></button></div>
 <div class="r"><div class="t">Masaüstü kısayolu</div><button class="btn">Oluştur</button></div>
 <div class="r"><div class="t">Başlat menüsü kısayolu</div><button class="btn">Oluştur</button></div>`)}
 <div class="tiles">
@@ -232,17 +232,7 @@ const PRESETS = [
   ["Berrak", "İnce cam; duvar kâğıdın öne çıkar.", "rgba(28,28,32,0.18)", "#0A84FF"],
   ["Kor", "Sıcak, kahve tonlu cam.", "rgba(64,34,22,0.66)", "#FF9F0A"],
 ];
-const ACCENTS = [["Turuncu", "#F2811D"], ["Mavi", "#0A84FF"], ["Yeşil", "#30D158"], ["Pembe", "#FF6482"]];
-// The accent colour: switches, selected buttons and the focus ring of these pages follow it.
-function applyAccent() {
-  const i = S["themes.accent"];
-  const hex = (i >= 0 && i < ACCENTS.length) ? ACCENTS[i][1] : (S["themes.custom"] || ACCENTS[0][1]);
-  const n = parseInt(hex.slice(1), 16);
-  const lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
-  const light = 0.2126 * lin(n >> 16 & 255) + 0.7152 * lin(n >> 8 & 255) + 0.0722 * lin(n & 255);
-  document.documentElement.style.setProperty("--accent", hex);
-  document.documentElement.style.setProperty("--on-accent", light > 0.5 ? "#1C1C20" : "#FFFFFF");
-}
+const ACCENTS = [["Mavi", "#0A84FF"], ["Turuncu", "#FF9F0A"], ["Yeşil", "#30D158"], ["Pembe", "#FF6482"]];
 const PLUS = '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 1.5v9M1.5 6h9"/></svg>';
 // The "+" after a row of colours: any colour, which then joins the row as its last dot.
 function customColour(pickKey, pickValue, customKey) {
@@ -263,7 +253,7 @@ function drawThemes() {
 <p class="muted" style="margin: 10px 4px 0">Tema, Dock sayfasındaki cam, karo ve nokta ayarlarını birlikte değiştirir; sonra tek tek oynayabilirsin.</p></section>
 <section>${heading("Renk ve cam")}${card(
     seg("themes.glass", "Cam", ["Buzlu", "Berrak"], S["themes.glass"] === 0 ? "Arkadaki duvar kâğıdı yumuşakça bulanıklaşır." : "Duvar kâğıdı daha net görünür. Wallpaper Engine açıkken buzlu cama dönülür.") +
-    `<div class="r"><div class="t">Vurgu rengi<div class="d">Anahtarlar, seçili öğeler ve odak halkası.</div></div><div role="group" aria-label="Vurgu rengi" style="display: flex; align-items: center; gap: 8px">${accents}${customColour("themes.accent", 4, "themes.custom")}</div></div>` +
+    `<div class="r"><div class="t">Vurgu rengi<div class="d">Seçili öğeler ve odak halkası.</div></div><div role="group" aria-label="Vurgu rengi" style="display: flex; align-items: center; gap: 8px">${accents}${customColour("themes.accent", 4, "themes.custom")}</div></div>` +
     `<div class="r"><div class="t">Uygulama renkleri<div class="d">Bir pencere ekranı doldurunca dock o uygulamanın rengine bürünür.</div></div>${chip}<a class="btn" href="#themes-apps">Düzenle</a></div>` +
     `<div class="r"><div class="t">Renk modu</div><span style="font-size: 13px; color: #C7C7CC">Koyu</span><span class="chip">Açık tema yakında</span></div>`)}</section>`;
 }
@@ -379,7 +369,7 @@ function drawDock() {
   const attached = S["dock.attached"];
   const radius = attached ? `${px(corner)} ${px(corner)} 0 0` : px(corner);
   const main = screensInOrder()[0];
-  const slider = (key, label, min, max, shown) => `<label class="r"><span class="t">${label}</span><input type="range" min="${min}" max="${max}" value="${S[key]}" data-range="${key}" style="width: 220px; accent-color: var(--accent)"><span data-shown="${key}" style="width: 44px; text-align: right; font-size: 13px; color: #A1A1A6">${shown(S[key])}</span></label>`;
+  const slider = (key, label, min, max, shown) => `<label class="r"><span class="t">${label}</span><input type="range" min="${min}" max="${max}" value="${S[key]}" data-range="${key}" style="width: 220px; accent-color: #0A84FF"><span data-shown="${key}" style="width: 44px; text-align: right; font-size: 13px; color: #A1A1A6">${shown(S[key])}</span></label>`;
   return `<div aria-label="Önizleme" class="dockpv"><div id="dockbar" style="position: absolute; left: 50%; bottom: ${attached ? "0px" : "10px"}; transform: translateX(-50%); height: ${px(fam.bar)}; display: flex; align-items: center; gap: ${px(8)}; padding: 0 ${px(7)}; border-radius: ${radius}; background: rgba(28,28,32,${(S["dock.glass"] / 100).toFixed(2)}); box-shadow: inset 0 1px 0 rgba(255,255,255,0.32), 0 6px 18px rgba(0,0,0,0.18)">${items}</div></div>
 ${card(seg("dock.size", "Boyut", ["Kompakt", "Orta", "Büyük"]) +
     sw("dock.attached", "Ekrana yapışık", "Altta boşluk kalmaz, ekran tarafındaki köşeler düz olur.") +

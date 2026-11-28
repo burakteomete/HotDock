@@ -1,13 +1,13 @@
 /* HotDock settings: the look drawn in the design canvas ("HotDock Ayarlar taslağı"). */
 @font-face { font-family: Inter; src: url("Inter.ttf") format("truetype"); font-weight: 100 900; font-display: block; }
 
-:root { --accent: #F2811D; --on-accent: #FFFFFF; }
+:root { --blue: #0A84FF; --blue-strong: #0A6CD9; --green: #30D158; --orange: #F2811D; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: #1C1C20; }
 body { font-family: Inter, "Segoe UI Variable Text", "Segoe UI", sans-serif; color: #F5F5F7; font-size: 14px; -webkit-font-smoothing: antialiased; user-select: none; cursor: default; }
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
-button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 a { color: #64B5FF; }
 a:hover { color: #9CCFFF; }
 
@@ -64,7 +64,9 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 .d { font-size: 12px; line-height: 1.45; color: #A1A1A6; margin-top: 3px; font-weight: 400; }
 .sw { flex: none; width: 48px; height: 28px; border-radius: 14px; border: 0; padding: 3px; display: flex; justify-content: flex-start; background: #48484F; transition: background 160ms ease; }
 .sw span { width: 22px; height: 22px; border-radius: 11px; background: #FFFFFF; transition: transform 160ms ease; }
-.sw[aria-checked="true"] { background: var(--accent); }
+.sw[aria-checked="true"] { background: var(--green); }
+/* Switches Burak wants in HotDock's orange (Home's two). */
+.sw.warm[aria-checked="true"] { background: var(--orange); }
 .sw[aria-checked="true"] span { transform: translateX(20px); }
 .sw.big { width: 64px; height: 38px; border-radius: 19px; padding: 4px; }
 .sw.big span { width: 30px; height: 30px; border-radius: 15px; }
@@ -93,7 +95,8 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 /* ---------------------------------------------------------------- page parts */
 .seg { display: flex; background: #1C1C20; border-radius: 9px; padding: 3px; gap: 2px; }
 .seg button { min-height: 30px; padding: 0 11px; border-radius: 7px; border: 0; font-size: 12px; font-weight: 600; background: transparent; }
-.seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+/* Choices of one among a few (Kapalı / Akıllı / Hep …): HotDock's orange. */
+.seg button[aria-pressed="true"] { background: var(--orange); color: #FFFFFF; }
 .seg button:not([aria-pressed="true"]):hover { background: #2E2E34; }
 .chip { font-size: 11px; font-weight: 600; color: #C7C7CC; background: #34343B; border-radius: 6px; padding: 3px 7px; }
 .chip.warn { color: #FFB340; }
@@ -108,7 +111,7 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 .plus svg { display: block; }
 .plus:hover { border-color: #8E8E96; color: #FFFFFF; }
 .plus input, .swatch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
-.plus:focus-within, .swatch:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.plus:focus-within, .swatch:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; }
 
 /* Davranış: the little scene that shows what auto-hide does. */
 .scene { position: relative; height: 118px; border-radius: 12px; overflow: hidden; background: linear-gradient(160deg, #F0A060 0%, #D9774A 55%, #8A5A78 100%); margin: 12px 0 2px; }
@@ -120,7 +123,7 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 .mapbox { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 30px 20px; }
 .map { position: relative; }
 .mon { position: absolute; border: 0; padding: 0; border-radius: 8px; background: linear-gradient(160deg, #3A3A41, #2C2C32); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.10); display: flex; align-items: center; justify-content: center; font-size: 30px; font-weight: 700; color: rgba(245,245,247,0.85); }
-.mon[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent); }
+.mon[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--blue); }
 .mon .dk { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); height: 12px; border-radius: 6px 6px 0 0; background: rgba(10,10,12,0.7); box-shadow: inset 0 1px 0 rgba(255,255,255,0.25); display: flex; align-items: center; gap: 3px; padding: 0 5px; }
 .mon .dk i { width: 6px; height: 6px; border-radius: 2px; background: #C7C7CC; }
 .mon .dk b { width: 14px; height: 7px; border-radius: 2px; background: rgba(255,255,255,0.22); }
@@ -129,7 +132,7 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 /* Temalar: the ready-made looks. */
 .presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .preset { border: 0; padding: 0; text-align: left; background: #26262B; border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.06); }
-.preset[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent); }
+.preset[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--blue); }
 .preset .wall { height: 92px; position: relative; background: linear-gradient(160deg, #F0A060 0%, #D9774A 55%, #8A5A78 100%); }
 .mini { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); height: 24px; border-radius: 12px 12px 0 0; display: flex; align-items: center; gap: 5px; padding: 0 8px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.3); }
 .mini i { position: relative; width: 12px; height: 12px; border-radius: 3px; }
@@ -173,7 +176,7 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 .wlist { width: 300px; flex: none; padding: 18px 16px; border-right: 1px solid #2A2A30; display: flex; flex-direction: column; gap: 8px; overflow: auto; }
 .wrow { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid transparent; background: #26262B; cursor: grab; touch-action: none; }
 .wrow:hover { background: #2E2E34; }
-.wrow[aria-selected="true"] { background: #2E2E34; border-color: var(--accent); }
+.wrow[aria-selected="true"] { background: #2E2E34; border-color: var(--blue); }
 .wrow.dragging { position: relative; z-index: 2; opacity: .9; cursor: grabbing; box-shadow: 0 8px 20px rgba(0,0,0,.4); }
 .wadd { margin-top: 6px; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; border-radius: 12px; border: 1px dashed #4A4A52; color: #C7C7CC; text-decoration: none; font-size: 14px; font-weight: 500; }
 .wadd:hover { color: #FFFFFF; border-color: #6A6A72; }
@@ -185,7 +188,7 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 
 /* Galeri */
 .pillbtn { min-height: 34px; padding: 0 14px; border-radius: 17px; border: 0; background: #2E2E34; font-size: 13px; font-weight: 600; }
-.pillbtn[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.pillbtn[aria-pressed="true"] { background: var(--blue-strong); }
 .ggrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .gcard { background: #26262B; border-radius: 16px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .gcard.dim { opacity: .55; }
@@ -193,5 +196,5 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 .gstage .wpv { border-radius: 16px; padding: 4px; }
 .gstage .wtile { border-radius: 12px; font-size: 11px; gap: 7px; padding: 0 9px; }
 .gstage .wico { border-radius: 8px; font-size: 10px; }
-.gadd { min-height: 36px; border-radius: 10px; border: 0; background: var(--accent); color: var(--on-accent); font-size: 13px; font-weight: 600; }
+.gadd { min-height: 36px; border-radius: 10px; border: 0; background: var(--blue-strong); color: #FFFFFF; font-size: 13px; font-weight: 600; }
 .gadd[aria-disabled="true"] { background: #2E2E34; color: #A1A1A6; cursor: default; }
