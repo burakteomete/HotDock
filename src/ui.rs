@@ -67,12 +67,13 @@ mod design {
     /// the end).
     pub const MEDIA_TILE: f32 = 192.0;
     pub const MEDIA_INSET: f32 = 4.8;
-    pub const MEDIA_COVER_CORNER: f32 = 8.0;
+    pub const MEDIA_COVER_CORNER: f32 = 10.4;
     pub const MEDIA_TEXT_GAP: f32 = 8.0;
     pub const MEDIA_BUTTON: f32 = 25.6;
     pub const MEDIA_SKIP: f32 = 20.0;
     pub const MEDIA_END: f32 = 9.6;
-    pub const MEDIA_BAR: f32 = 2.0;
+    /// The progress line: 4 pixels at 125%, the earlier tile's pink.
+    pub const MEDIA_BAR: f32 = 3.2;
 }
 
 /// Stands for the wired network sign, which is drawn rather than taken from the font.
@@ -919,29 +920,28 @@ impl Ui {
                 children.InsertAtTop(&label)?;
             }
 
-            // How far the track has got: a line along the bottom, following the tile's shape.
+            // How far the track has got: a pink line along the bottom with a round end, cut
+            // by the tile's own round corners at the start, as on the earlier tile.
             if now.length > 0.0 {
                 let radius = (m.corner - top).max(4.0);
                 let bar = px(design::MEDIA_BAR).max(2.0);
-                let line = compositor.CreateContainerVisual()?;
+                let line = compositor.CreateShapeVisual()?;
                 line.SetSize(v2(width, height))?;
                 line.SetClip(&compositor.CreateGeometricClipWithGeometry(&self.gfx.rounded_geometry(width, height, radius)?)?)?;
-                let track = self.gfx.rounded_rect(width, bar, 0.0, color(0x22, 0xFF, 0xFF, 0xFF))?;
-                track.SetOffset(v3(0.0, height - bar))?;
-                line.Children()?.InsertAtTop(&track)?;
-                let done = self.gfx.rounded_rect(width, bar, 0.0, color(0xCC, 0xFF, 0xFF, 0xFF))?;
-                done.SetOffset(v3(0.0, height - bar))?;
                 let fraction = (crate::media::expected(now) / now.length).clamp(0.0, 1.0) as f32;
-                done.SetScale(windows_numerics::Vector3 { X: fraction, Y: 1.0, Z: 1.0 })?;
+                let geometry = self.gfx.rounded_geometry((width * fraction).max(bar), bar, bar / 2.0)?;
+                geometry.SetOffset(v2(0.0, height - bar - 1.0))?;
+                let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
+                shape.SetFillBrush(&compositor.CreateColorBrushWithColor(color(0xFF, 0xEB, 0x6A, 0x7C))?)?;
+                line.Shapes()?.Append(&shape)?;
                 let left_to_play = now.length - crate::media::expected(now);
                 if now.playing && left_to_play > 0.05 {
-                    let motion = compositor.CreateScalarKeyFrameAnimation()?;
-                    motion.InsertKeyFrame(0.0, fraction)?;
-                    motion.InsertKeyFrameWithEasingFunction(1.0, 1.0, &compositor.CreateLinearEasingFunction()?)?;
+                    let motion = compositor.CreateVector2KeyFrameAnimation()?;
+                    motion.InsertKeyFrame(0.0, v2((width * fraction).max(bar), bar))?;
+                    motion.InsertKeyFrameWithEasingFunction(1.0, v2(width, bar), &compositor.CreateLinearEasingFunction()?)?;
                     motion.SetDuration(Duration::from_secs_f64(left_to_play).into())?;
-                    done.StartAnimation(&HSTRING::from("Scale.X"), &motion)?;
+                    geometry.StartAnimation(&HSTRING::from("Size"), &motion)?;
                 }
-                line.Children()?.InsertAtTop(&done)?;
                 children.InsertAtTop(&line)?;
             }
         }
