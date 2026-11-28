@@ -36,9 +36,8 @@ mod design {
     /// The search glyph is drawn smaller than an icon, as in the earlier HotDock.
     pub const SEARCH: f32 = 13.0;
     /// Widget tiles: close to the bar's top edge, as in the earlier HotDock (4 pixels at
-    /// 125%), with more room below (Burak's choice), 5 pixels from the bar's end.
+    /// 125%); they end where the plate under an app does (see `Ui::tile_box`).
     pub const TILE_TOP: f32 = 3.0;
-    pub const TILE_BOTTOM: f32 = 7.0;
     pub const TILE_LEAD: f32 = 6.0;
     pub const TILE_END: f32 = 4.0;
     /// Room around the words on the date tile, measured on the ink of the earlier one.
@@ -590,8 +589,8 @@ impl Ui {
     fn tile_box(&self) -> (f32, f32) {
         let m = self.metrics;
         let top = (design::TILE_TOP * m.scale).round();
-        let bottom = (design::TILE_BOTTOM * m.scale).round();
-        (top, m.bar - top - bottom)
+        // Level at the bottom with the plate under an app, at every scale.
+        (top, m.inset + m.cell - top)
     }
 
     /// The date and time tile's texts, laid out: the day and date on the left, one under the
