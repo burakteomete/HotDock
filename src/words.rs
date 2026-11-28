@@ -62,3 +62,23 @@ pub fn show_hidden_icons() -> &'static str {
 pub fn no_icons() -> &'static str {
     if turkish() { "Simge yok" } else { "No icons" }
 }
+
+pub fn not_connected() -> &'static str {
+    if turkish() { "Bağlı değil" } else { "Not connected" }
+}
+
+pub fn no_internet() -> &'static str {
+    if turkish() { "internet yok" } else { "no internet" }
+}
+
+pub fn no_speakers() -> &'static str {
+    if turkish() { "Ses aygıtı yok" } else { "No audio device" }
+}
+
+pub fn muted() -> &'static str {
+    if turkish() { "Ses kapalı" } else { "Muted" }
+}
+
+pub fn volume(percent: u32) -> String {
+    if turkish() { format!("Ses %{percent}") } else { format!("Volume {percent}%") }
+}

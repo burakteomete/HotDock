@@ -25,6 +25,9 @@ pub enum Panel {
     Search = 2,
     /// The calendar with the notifications (Win+N).
     Calendar = 3,
+    /// The quick settings: network, sound, brightness (Win+A). It comes from the same
+    /// program as the calendar, so `open` reports either as `Calendar`.
+    QuickSettings = 4,
 }
 
 static START_WINDOW: AtomicIsize = AtomicIsize::new(0);

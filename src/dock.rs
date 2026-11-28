@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SendInput, SetCapture, TrackMouseEvent, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_ESCAPE, VK_LWIN, VK_N, VK_S, GetKeyState, VK_CONTROL, VK_SHIFT,
+    TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_A, VK_ESCAPE, VK_LWIN, VK_N, VK_S, GetKeyState, VK_CONTROL, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -40,7 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, MSG, SC_MINIMIZE, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE,
     WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, HTTRANSPARENT, WS_EX_LAYERED, WS_EX_TRANSPARENT, WM_QUERYENDSESSION,
-    WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WM_MOUSEWHEEL, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -80,6 +80,8 @@ const CLOCK_TIMER: usize = 7;
 const TRAY_TIMER: usize = 8;
 /// The notification area's icons changed.
 const MESSAGE_TRAY_CHANGED: u32 = WM_APP + 6;
+/// The network or the sound changed.
+const MESSAGE_STATUS_CHANGED: u32 = WM_APP + 7;
 const PANEL_FAST_MS: u64 = 700;
 static PANEL_FAST_UNTIL: AtomicU64 = AtomicU64::new(0);
 const TIP_CLASS: PCWSTR = w!("HotDockTip");
@@ -116,9 +118,12 @@ fn tray_tip(what: Option<(&str, i32, i32)>) {
 /// when the button went down and is gone by the time it comes up was closed by that very
 /// press (Windows closes them on a click elsewhere), so the release must not open it again.
 fn toggle(panel: Panel) {
+    // The calendar and the quick settings come from the same Windows program and cannot
+    // be told apart from outside: either counts as the one that is open.
+    let seen_as = if panel == Panel::QuickSettings { Panel::Calendar } else { panel };
     let open = panels::open();
-    let closed_by_this_click = PANEL_AT_PRESS.load(Ordering::SeqCst) == panel as u32;
-    let action = if open == Some(panel) {
+    let closed_by_this_click = PANEL_AT_PRESS.load(Ordering::SeqCst) == seen_as as u32;
+    let action = if open == Some(seen_as) {
         // Still open: close it.
         press(&[VK_ESCAPE]);
         "close"
@@ -133,6 +138,10 @@ fn toggle(panel: Panel) {
             }
             Panel::Calendar => {
                 press(&[VK_LWIN, VK_N]);
+                watch_panels();
+            }
+            Panel::QuickSettings => {
+                press(&[VK_LWIN, VK_A]);
                 watch_panels();
             }
         }
@@ -584,6 +593,20 @@ fn dump() {
                     .collect();
                 serde_json::json!({ "kind": "tray", "name": "Tray", "pinned": false, "windows": 0, "x": x, "open": crate::traypanel::is_shown(), "icons": icons })
             }
+            Target::Status => {
+                use crate::status::Network;
+                let (network, sound) = with_ui(|ui| ui.status().clone()).unwrap_or((Network::None, None));
+                let (kind, internet, bars) = match network {
+                    Network::None => ("none", false, 0),
+                    Network::Wired { internet, .. } => ("wired", internet, 0),
+                    Network::Wireless { internet, bars, .. } => ("wireless", internet, bars),
+                };
+                serde_json::json!({
+                    "kind": "status", "name": "Status", "pinned": false, "windows": 0, "x": x,
+                    "network": kind, "internet": internet, "bars": bars,
+                    "volume": sound.map(|sound| (sound.level * 100.0).round()), "muted": sound.map(|sound| sound.muted)
+                })
+            }
         })
         .collect();
     let _ = std::fs::write(path, serde_json::to_string_pretty(&list).unwrap_or_default());
@@ -765,6 +788,9 @@ pub fn run() -> i32 {
             crate::preview::create(window, MESSAGE_PREVIEW_LEFT, ui.gfx());
             crate::traypanel::create(ui.gfx(), tray_tip);
             UI.with(|slot| *slot.borrow_mut() = Some(ui));
+            // The network and the sound (COM is set up now, by the drawing).
+            crate::status::start(window, MESSAGE_STATUS_CHANGED);
+            with_ui(|ui| ui.set_status(crate::status::network(), crate::status::sound()));
             PINS.with(|pins| *pins.borrow_mut() = load_pins());
             refresh();
             watch_windows();
@@ -972,6 +998,7 @@ fn clean_up(window: HWND) {
         }
     }
     panels::restore_moved();
+    crate::status::stop();
     // Explorer's taskbar has every icon already; it simply gets them first again.
     crate::traypanel::hide();
     tray::close();
@@ -1132,6 +1159,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 Some(Target::Start) => toggle(Panel::Start),
                 Some(Target::Search) => toggle(Panel::Search),
                 Some(Target::Clock) => toggle(Panel::Calendar),
+                Some(Target::Status) => toggle(Panel::QuickSettings),
                 // A click on the arrow while its panel was open closed it; that is all.
                 Some(Target::Tray) => {
                     let centre = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.cell_centre(index))).flatten();
@@ -1159,6 +1187,26 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_TIMER if wparam.0 == TRAY_TIMER => {
             tray::keep_first();
+            LRESULT(0)
+        }
+        MESSAGE_STATUS_CHANGED => {
+            crate::status::acknowledge();
+            let (network, sound) = (crate::status::network(), crate::status::sound());
+            if let Some(Ok(true)) = with_ui(|ui| ui.set_status(network, sound)) {
+                dump();
+            }
+            LRESULT(0)
+        }
+        // The wheel over the network and sound tile sets the volume, 2 percent a notch.
+        WM_MOUSEWHEEL => {
+            let notches = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as f32 / 120.0;
+            let (x, y) = pointer(lparam);
+            let mut dock = RECT::default();
+            let _ = GetWindowRect(window, &mut dock);
+            let over = with_ui(|ui| ui.hit(x - dock.left, y - dock.top).and_then(|index| ui.target(index).cloned())).flatten();
+            if over == Some(Target::Status) {
+                crate::status::change_volume(notches * 0.02);
+            }
             LRESULT(0)
         }
         MESSAGE_TRAY_CHANGED => {

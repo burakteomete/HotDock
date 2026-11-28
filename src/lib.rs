@@ -23,6 +23,7 @@ pub mod probe;
 pub mod process;
 pub mod settings;
 pub mod shadow;
+pub mod status;
 pub mod taskbar;
 pub mod tracker;
 pub mod tray;

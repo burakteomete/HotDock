@@ -10,6 +10,9 @@ repository = "https://github.com/burakteomete/HotDock"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 windows-numerics = "0.3"
+# Needed by the windows crate's `implement` macro (COM objects of our own, such as the
+# volume watcher), whose code names this crate directly.
+windows-core = "0.62"
 
 [dependencies.windows]
 version = "0.62"
@@ -17,6 +20,8 @@ features = [
     "Foundation",
     "Foundation_Collections",
     "Foundation_Numerics",
+    "Networking",
+    "Networking_Connectivity",
     "Graphics",
     "Graphics_DirectX",
     "System",
@@ -25,6 +30,9 @@ features = [
     "UI_Composition_Desktop",
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Direct3D",

@@ -511,9 +511,12 @@ fn clicks(run: &mut Run) {
     one_more_window(run, dock);
     clock(run, dock);
     tray(run, dock);
+    status(run, dock);
     panel_toggle(run, dock, "start", hotdock::panels::Panel::Start);
     panel_toggle(run, dock, "search", hotdock::panels::Panel::Search);
     panel_toggle(run, dock, "clock", hotdock::panels::Panel::Calendar);
+    // The quick settings come from the same program as the calendar and count as it.
+    panel_toggle(run, dock, "status", hotdock::panels::Panel::Calendar);
     drag_reorder(run, dock);
 }
 
@@ -622,6 +625,67 @@ fn clock(run: &mut Run, dock: [i32; 4]) {
     let x = dock[0] + tile["x"].as_i64().unwrap_or(0) as i32;
     probe::capture([x - 110, dock[1] - 6, x + 110, dock[3]], &run.folder.join("clock.bmp"));
     run.scenes.push(json!({ "name": "clock", "day": tile["day"], "date": tile["date"], "time": tile["time"], "windows": face.time }));
+}
+
+/// One notch of the mouse wheel at a point of the screen (up if `up`).
+fn wheel(x: i32, y: i32, up: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_WHEEL;
+    unsafe {
+        let _ = SetCursorPos(x, y);
+    }
+    wait_until(150, || false);
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_WHEEL, mouseData: if up { 120 } else { -120i32 as u32 }, ..Default::default() } },
+    };
+    unsafe {
+        SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// The network and sound tile: it says what Windows says, and the wheel over it moves the
+/// volume by 2 percent a notch. The volume is put back exactly as it was.
+fn status(run: &mut Run, dock: [i32; 4]) {
+    let Some(cell) = shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("status")) else {
+        run.errors.push("status: the dock has no network and sound tile".into());
+        return;
+    };
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    }
+    let x = dock[0] + cell["x"].as_i64().unwrap_or(0) as i32;
+    let y = (dock[1] + dock[3]) / 2;
+    probe::capture([x - 80, dock[1] - 6, x + 80, dock[3]], &run.folder.join("status.bmp"));
+    let original = hotdock::status::speakers_level();
+    let mut scene = json!({ "name": "status", "network": cell["network"], "internet": cell["internet"], "bars": cell["bars"], "volume": cell["volume"], "muted": cell["muted"], "exact": original });
+    run.check("status", "the tile shows no volume though Windows has speakers", original.is_none() || cell["volume"].is_number());
+    if let Some(original) = original {
+        let shown = |run: &Run| {
+            shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("status")).and_then(|cell| cell["volume"].as_f64())
+        };
+        let percent = (original * 100.0).round() as f64;
+        run.check("status", &format!("the tile says {:?}%, Windows {percent}%", shown(run)), shown(run) == Some(percent));
+        let mut before = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut before);
+        }
+        // Up first, unless it is nearly full.
+        let up = percent <= 97.0;
+        let expected = if up { percent + 2.0 } else { percent - 2.0 };
+        wheel(x, y, up);
+        let moved = wait_until(2000, || shown(run) == Some(expected));
+        run.check("status", &format!("a notch of the wheel did not move the volume to {expected}% (it says {:?})", shown(run)), moved.is_some());
+        scene["wheelAfterMs"] = json!(moved);
+        hotdock::status::set_speakers_level(original);
+        let back = wait_until(2000, || shown(run) == Some(percent));
+        run.check("status", "the tile did not follow the volume being put back", back.is_some());
+        let exact = hotdock::status::speakers_level();
+        run.check("status", &format!("the volume was not put back exactly ({exact:?} instead of {original})"), exact.is_some_and(|exact| (exact - original).abs() < 0.0005));
+        unsafe {
+            let _ = SetCursorPos(before.x, before.y);
+        }
+    }
+    run.scenes.push(scene);
 }
 
 /// What the test icon's app heard: the event of each message the dock sent it.

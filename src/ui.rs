@@ -55,7 +55,18 @@ mod design {
     pub const CHEVRON_HEIGHT: f32 = 6.0;
     pub const CHEVRON_STROKE: f32 = 2.0;
     pub const CHEVRON_DROP: f32 = 0.8;
+    /// The network and sound tile, measured on the earlier one: two signs 16 units large,
+    /// 18 pixels of room at each end and 13 between their ink at 125% (87 pixels in all).
+    pub const STATUS_SIGN: f32 = 16.0;
+    pub const STATUS_PAD: f32 = 14.0;
+    pub const STATUS_GAP: f32 = 9.6;
+    /// The symbol font sits its signs low in their line; lifted to the middle as on the
+    /// earlier tile (a pixel above the middle).
+    pub const STATUS_LIFT: f32 = 0.8;
 }
+
+/// Stands for the wired network sign, which is drawn rather than taken from the font.
+const WIRED: char = '\u{0}';
 
 /// Widget tiles are a little darker than the bar.
 const TILE_SHADE: windows::UI::Color = windows::UI::Color { A: 0x1F, R: 0x00, G: 0x00, B: 0x00 };
@@ -120,6 +131,8 @@ pub enum Target {
     Clock,
     /// The arrow that opens the notification area's icons.
     Tray,
+    /// The network and the sound; opens Windows' quick settings, the wheel sets the volume.
+    Status,
 }
 
 /// What a cell says about its app at a glance.
@@ -197,6 +210,9 @@ pub struct Ui {
     wanting: Vec<isize>,
     /// The date and time tile's words, what writes them and how wide it is.
     clock: Option<ClockParts>,
+    /// The network and the sound as last told, and the visual their signs are drawn into.
+    status: (crate::status::Network, Option<crate::status::Sound>),
+    status_signs: Option<ContainerVisual>,
 }
 
 struct ClockParts {
@@ -230,6 +246,8 @@ impl Ui {
             front: None,
             wanting: Vec::new(),
             clock: None,
+            status: (crate::status::Network::None, None),
+            status_signs: None,
         })
     }
 
@@ -294,8 +312,14 @@ impl Ui {
         let face = crate::clock::now();
         let tile_width = self.clock_width(&face)?;
         let tray_width = (design::TRAY_TILE * m.scale).round();
+        let status_width = self.status_width();
         let tile_gap = (design::TILE_GAP * m.scale).round();
-        let tile_room = ((design::TILE_LEAD - design::INSET + design::TILE_END) * m.scale).round() + tray_width + tile_gap + tile_width;
+        let tile_room = ((design::TILE_LEAD - design::INSET + design::TILE_END) * m.scale).round()
+            + tray_width
+            + tile_gap
+            + status_width
+            + tile_gap
+            + tile_width;
         let pill_width = 2.0 * m.inset + count * m.cell + (count - 1.0) * m.gap + tile_room;
         let pill_left = ((self.window_width - pill_width) / 2.0).round();
 
@@ -352,7 +376,7 @@ impl Ui {
                     }
                 }
                 // Drawn on their own, after the apps.
-                Target::Clock | Target::Tray => {}
+                Target::Clock | Target::Tray | Target::Status => {}
                 Target::App(entry) => {
                     if let Some(brush) = self.icon_brush(&entry.icon) {
                         let icon = compositor.CreateSpriteVisual()?;
@@ -386,7 +410,21 @@ impl Ui {
             dot: None,
             attention: None,
         });
-        let tile_left = tray_left + tray_width + tile_gap;
+        let status_left = tray_left + tray_width + tile_gap;
+        let (status, status_plate) = self.status_tile(status_width)?;
+        status.SetOffset(v3(status_left, self.tile_box().0))?;
+        pill.Children()?.InsertAtTop(&status)?;
+        cells.push(Cell {
+            target: Target::Status,
+            left: pill_left + status_left,
+            width: status_width,
+            visual: status,
+            plate: status_plate,
+            mark: Mark::None,
+            dot: None,
+            attention: None,
+        });
+        let tile_left = status_left + status_width + tile_gap;
         let (tile, tile_plate) = self.clock_tile(&face, tile_width)?;
         tile.SetOffset(v3(tile_left, self.tile_box().0))?;
         pill.Children()?.InsertAtTop(&tile)?;
@@ -625,6 +663,124 @@ impl Ui {
         Ok((tile, plate))
     }
 
+    /// How wide the network and sound tile is.
+    fn status_width(&self) -> f32 {
+        let scale = self.metrics.scale;
+        (2.0 * design::STATUS_PAD * scale + 2.0 * (design::STATUS_SIGN * scale).round() + design::STATUS_GAP * scale).round()
+    }
+
+    /// The network and sound tile; its signs are drawn by `draw_status`.
+    fn status_tile(&mut self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
+        let (tile, plate) = self.tile(width)?;
+        let signs = self.gfx.compositor.CreateContainerVisual()?;
+        signs.SetSize(v2(width, self.tile_box().1))?;
+        tile.Children()?.InsertAtTop(&signs)?;
+        self.status_signs = Some(signs);
+        self.draw_status()?;
+        Ok((tile, plate))
+    }
+
+    /// The signs Windows itself uses (Segoe Fluent Icons): which, and how strong (faint when
+    /// there is no internet, or nothing to play through).
+    fn status_signs(&self) -> Vec<(f32, char, f32)> {
+        use crate::status::Network;
+        let faint = 0.5;
+        let mut signs = Vec::new();
+        match &self.status.0 {
+            Network::None => signs.push((0.0, '\u{E774}', faint)),
+            // Drawn by hand (see `gfx.wired_glyph`); this code stands for it.
+            Network::Wired { internet, .. } => signs.push((0.0, WIRED, if *internet { 1.0 } else { faint })),
+            Network::Wireless { bars, internet, .. } => {
+                // The full fan faintly, the bars there are over it.
+                signs.push((0.0, '\u{E701}', 0.3));
+                let level = match bars {
+                    5.. => '\u{E701}',
+                    4 => '\u{E874}',
+                    2 | 3 => '\u{E873}',
+                    _ => '\u{E872}',
+                };
+                signs.push((0.0, level, if *internet { 1.0 } else { faint }));
+            }
+        }
+        let sound = match self.status.1 {
+            None => ('\u{E74F}', faint),
+            Some(sound) if sound.muted => ('\u{E74F}', 1.0),
+            Some(sound) if sound.level <= 0.005 => ('\u{E992}', 1.0),
+            Some(sound) if sound.level < 0.34 => ('\u{E993}', 1.0),
+            Some(sound) if sound.level < 0.67 => ('\u{E994}', 1.0),
+            Some(_) => ('\u{E995}', 1.0),
+        };
+        signs.push((1.0, sound.0, sound.1));
+        signs
+    }
+
+    /// Draws the network and sound signs into their tile.
+    fn draw_status(&self) -> Result<()> {
+        let Some(container) = &self.status_signs else { return Ok(()) };
+        let scale = self.metrics.scale;
+        let em = (design::STATUS_SIGN * scale).round();
+        let (pad, gap) = (design::STATUS_PAD * scale, design::STATUS_GAP * scale);
+        let height = self.tile_box().1;
+        let children = container.Children()?;
+        children.RemoveAll()?;
+        let white = color(0xFF, 0xF5, 0xF5, 0xF7);
+        for (slot, sign, opacity) in self.status_signs() {
+            let left = pad + slot * (em + gap);
+            if sign == WIRED {
+                // Its ink is 8.5 units down from its top; its middle a pixel above the tile's.
+                let drawn = self.gfx.wired_glyph(scale, white)?;
+                drawn.SetOffset(v3(left.round(), (height / 2.0 - 1.0 - 8.5 * scale).round()))?;
+                drawn.SetOpacity(opacity)?;
+                children.InsertAtTop(&drawn)?;
+                continue;
+            }
+            let text = self.gfx.text(&sign.to_string(), "Segoe Fluent Icons", em, 400, white)?;
+            let label = self.gfx.label(&text)?;
+            label.SetOffset(v3((left + (em - text.width) / 2.0).round(), ((height - text.height) / 2.0 - design::STATUS_LIFT * scale).round()))?;
+            label.SetOpacity(opacity)?;
+            children.InsertAtTop(&label)?;
+        }
+        Ok(())
+    }
+
+    /// Tells the tile what the network and the sound are now. Returns whether it changed.
+    pub fn set_status(&mut self, network: crate::status::Network, sound: Option<crate::status::Sound>) -> Result<bool> {
+        // A change in volume too small to change the sign still changes the tip.
+        if self.status == (network.clone(), sound) {
+            return Ok(false);
+        }
+        self.status = (network, sound);
+        self.draw_status()?;
+        Ok(true)
+    }
+
+    /// The network and the sound as the tile shows them.
+    pub fn status(&self) -> &(crate::status::Network, Option<crate::status::Sound>) {
+        &self.status
+    }
+
+    /// What the tile's label says: the connection, then the volume.
+    fn status_words(&self) -> String {
+        use crate::status::Network;
+        let network = match &self.status.0 {
+            Network::None => words::not_connected().to_owned(),
+            Network::Wired { internet, name } | Network::Wireless { internet, name, .. } => {
+                let name = if name.is_empty() {
+                    if matches!(self.status.0, Network::Wired { .. }) { "Ethernet" } else { "Wi-Fi" }.to_owned()
+                } else {
+                    name.clone()
+                };
+                if *internet { name } else { format!("{name} ({})", words::no_internet()) }
+            }
+        };
+        let sound = match self.status.1 {
+            None => words::no_speakers().to_owned(),
+            Some(sound) if sound.muted => words::muted().to_owned(),
+            Some(sound) => words::volume((sound.level * 100.0).round() as u32),
+        };
+        format!("{network}  ·  {sound}")
+    }
+
     /// The date and time tile: its visual and the plate shown while the pointer is on it.
     fn clock_tile(&mut self, face: &crate::clock::Face, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
         let (tile, plate) = self.tile(width)?;
@@ -795,6 +951,7 @@ impl Ui {
             Target::Search => words::search().to_owned(),
             Target::App(entry) => entry.name.clone(),
             Target::Tray => words::show_hidden_icons().to_owned(),
+            Target::Status => self.status_words(),
             Target::Clock => String::new(),
         };
         if name.is_empty() {

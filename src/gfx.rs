@@ -350,6 +350,52 @@ impl Gfx {
         Ok(visual)
     }
 
+    /// The wired network sign as the Windows 11 taskbar draws it: a screen on its stand with
+    /// a small plug at its lower right. Drawn here, as Windows' symbol font has the older
+    /// shape. `scale` is pixels per unit; the visual is 16 units square, the ink ~15 by 12.
+    pub fn wired_glyph(&self, scale: f32, stroke: Color) -> Result<ShapeVisual> {
+        let px = |units: f32| units * scale;
+        let visual = self.compositor.CreateShapeVisual()?;
+        visual.SetSize(v2(px(16.0), px(16.0)))?;
+        let brush = self.compositor.CreateColorBrushWithColor(stroke)?;
+        let thickness = px(1.2);
+        let shapes = visual.Shapes()?;
+        let outline = |geometry: &windows::UI::Composition::CompositionGeometry| -> Result<()> {
+            let shape = self.compositor.CreateSpriteShapeWithGeometry(geometry)?;
+            shape.SetStrokeBrush(&brush)?;
+            shape.SetStrokeThickness(thickness)?;
+            shape.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+            shape.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+            shapes.Append(&shape)
+        };
+        // The screen.
+        let screen = self.rounded_geometry(px(9.36), px(7.2), px(1.2))?;
+        screen.SetOffset(v2(px(0.92), px(2.92)))?;
+        outline(&screen.cast::<windows::UI::Composition::CompositionGeometry>()?)?;
+        // Its neck and foot.
+        for (from, to) in [((5.6, 10.12), (5.6, 12.6)), ((3.04, 13.04), (8.16, 13.04))] {
+            let line = self.compositor.CreateLineGeometry()?;
+            line.SetStart(v2(px(from.0), px(from.1)))?;
+            line.SetEnd(v2(px(to.0), px(to.1)))?;
+            outline(&line.cast::<windows::UI::Composition::CompositionGeometry>()?)?;
+        }
+        // The plug: its body, its prongs and its cable.
+        let body = self.rounded_geometry(px(2.88), px(3.12), px(0.6))?;
+        body.SetOffset(v2(px(11.76), px(8.08)))?;
+        outline(&body.cast::<windows::UI::Composition::CompositionGeometry>()?)?;
+        let prongs = self.compositor.CreateRectangleGeometry()?;
+        prongs.SetSize(v2(px(1.92), px(1.6)))?;
+        prongs.SetOffset(v2(px(12.24), px(6.1)))?;
+        let prongs = self.compositor.CreateSpriteShapeWithGeometry(&prongs)?;
+        prongs.SetFillBrush(&brush)?;
+        shapes.Append(&prongs)?;
+        let cable = self.compositor.CreateLineGeometry()?;
+        cable.SetStart(v2(px(13.2), px(11.7)))?;
+        cable.SetEnd(v2(px(13.2), px(14.1)))?;
+        outline(&cable.cast::<windows::UI::Composition::CompositionGeometry>()?)?;
+        Ok(visual)
+    }
+
     /// An upward arrow ("^") drawn with two strokes: `width` and `height` are those of the
     /// strokes' middle line; the visual is `thickness` larger each way.
     pub fn chevron_glyph(&self, width: f32, height: f32, thickness: f32, stroke: Color) -> Result<ShapeVisual> {
