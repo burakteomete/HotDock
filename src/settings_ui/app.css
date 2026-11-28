@@ -95,8 +95,7 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 /* ---------------------------------------------------------------- page parts */
 .seg { display: flex; background: #1C1C20; border-radius: 9px; padding: 3px; gap: 2px; }
 .seg button { min-height: 30px; padding: 0 11px; border-radius: 7px; border: 0; font-size: 12px; font-weight: 600; background: transparent; }
-/* Choices of one among a few (Kapalı / Akıllı / Hep …): HotDock's orange. */
-.seg button[aria-pressed="true"] { background: var(--orange); color: #FFFFFF; }
+.seg button[aria-pressed="true"] { background: var(--blue-strong); color: #FFFFFF; }
 .seg button:not([aria-pressed="true"]):hover { background: #2E2E34; }
 .chip { font-size: 11px; font-weight: 600; color: #C7C7CC; background: #34343B; border-radius: 6px; padding: 3px 7px; }
 .chip.warn { color: #FFB340; }

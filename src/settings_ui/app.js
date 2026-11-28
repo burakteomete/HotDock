@@ -147,7 +147,7 @@ ${card(`<div class="r"><div class="t">Windows ile başlat<div class="d">Oturum a
 <a class="tile" href="#dock"><b>Dock'un görünümü</b><span>Boyut, cam, karolar, ayraçlar.</span></a>
 </div>
 <div class="spacer"></div>
-<p class="muted">HotDock ${esc(F.version)} · Telemetri yok, güncelleme denetimi yok. İnternete yalnızca açtığın widget'lar çıkar (Claude, GitHub). <a href="https://github.com/burakteomete/HotDock" data-external>Kaynak kodu GitHub'da</a></p>`;
+<p class="muted" style="text-align: right">HotDock ${esc(F.version)}</p>`;
 }
 
 // ---------------------------------------------------------------- Davranış
