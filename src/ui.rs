@@ -193,6 +193,9 @@ struct Dot {
     brush: CompositionColorBrush,
 }
 
+/// How long the media tile takes to widen or narrow.
+const MEDIA_MOTION: Duration = Duration::from_millis(220);
+
 /// How long the dot takes to widen, narrow or change colour.
 const DOT_MOTION: Duration = Duration::from_millis(240);
 
@@ -243,6 +246,13 @@ pub struct Ui {
     media_buttons: Vec<(MediaPart, f32, f32)>,
     /// The room the media tile takes between Search and the apps.
     lead: f32,
+    /// The media tile widens under the pointer to show previous and next: whether it is
+    /// wide now, by how much (window pixels), and what the bar's growing visuals follow.
+    media_expanded: bool,
+    extra: f32,
+    growth: Option<windows::UI::Composition::CompositionPropertySet>,
+    /// Where the apps and the tiles after them hang; it moves when the media tile widens.
+    right: Option<ContainerVisual>,
 }
 
 struct ClockParts {
@@ -282,6 +292,10 @@ impl Ui {
             media_parts: None,
             media_buttons: Vec::new(),
             lead: 0.0,
+            media_expanded: false,
+            extra: 0.0,
+            growth: None,
+            right: None,
         })
     }
 
@@ -361,15 +375,36 @@ impl Ui {
         let pill_width = 2.0 * m.inset + count * m.cell + (count - 1.0) * m.gap + tile_room + self.lead;
         let pill_left = ((self.window_width - pill_width) / 2.0).round();
 
+        // The bar grows with the media tile: "Extra" is how much wider it is just now. The
+        // bar stays centred, so half of it goes to each side.
+        let growth = compositor.CreatePropertySet()?;
+        let extra = if self.media_expanded && self.media.is_some() { self.media_expand_width() } else { 0.0 };
+        self.media_expanded = extra > 0.0;
+        self.extra = extra;
+        growth.InsertScalar(&HSTRING::from("Extra"), extra)?;
+        self.growth = Some(growth.clone());
+
         let pill: ContainerVisual = compositor.CreateContainerVisual()?;
-        pill.SetSize(v2(pill_width, m.bar))?;
-        pill.SetOffset(v3(pill_left, 0.0))?;
+        pill.SetSize(v2(pill_width + self.media_expand_width(), m.bar))?;
+        self.tie(&pill, "Offset", format!("Vector3({pill_left:.3} - p.Extra / 2, 0, 0)"))?;
         // Attached to the screen edge: the shape runs past the bottom of the window, so only
         // the top corners are round.
         let tall = m.bar + m.corner;
-        pill.Children()?.InsertAtTop(&self.gfx.glass(pill_width, m.bar, tall, m.corner)?)?;
-        pill.Children()?.InsertAtTop(&self.gfx.rounded_rect(pill_width, tall, m.corner, color(BAR_TINT, 0x1C, 0x1C, 0x20))?)?;
-        pill.Children()?.InsertAtTop(&self.gfx.liquid_edge(pill_width, m.bar, tall, m.corner)?)?;
+        self.gfx.growing(Some(&growth));
+        let background = (
+            self.gfx.glass(pill_width, m.bar, tall, m.corner),
+            self.gfx.rounded_rect(pill_width, tall, m.corner, color(BAR_TINT, 0x1C, 0x1C, 0x20)),
+            self.gfx.liquid_edge(pill_width, m.bar, tall, m.corner),
+        );
+        self.gfx.growing(None);
+        pill.Children()?.InsertAtTop(&background.0?)?;
+        pill.Children()?.InsertAtTop(&background.1?)?;
+        pill.Children()?.InsertAtTop(&background.2?)?;
+        // The apps and everything after them move over as the media tile widens.
+        let right = compositor.CreateContainerVisual()?;
+        self.tie(&right, "Offset", "Vector3(p.Extra, 0, 0)".to_owned())?;
+        pill.Children()?.InsertAtTop(&right)?;
+        let (left_origin, right_origin) = (pill_left - extra / 2.0, pill_left + extra / 2.0);
 
         let mut cells = Vec::with_capacity(targets.len());
         let glyph_colour = color(0xFF, 0xF5, 0xF5, 0xF7);
@@ -429,18 +464,19 @@ impl Ui {
                 }
             }
 
-            pill.Children()?.InsertAtTop(&cell)?;
-            cells.push(Cell { target, left: pill_left + left, width: m.cell, visual: cell, plate, mark: Mark::None, dot: None, attention: None });
+            let origin = if index < 2 { left_origin } else { right_origin };
+            if index < 2 { pill.Children()? } else { right.Children()? }.InsertAtTop(&cell)?;
+            cells.push(Cell { target, left: origin + left, width: m.cell, visual: cell, plate, mark: Mark::None, dot: None, attention: None });
         }
 
         // After the apps: the notification area's arrow, then the date and time.
         let tray_left = self.slot(cells.len()) - m.gap + (design::TILE_LEAD * m.scale).round();
         let (tray, tray_plate) = self.tray_tile(tray_width)?;
         tray.SetOffset(v3(tray_left, self.tile_box().0))?;
-        pill.Children()?.InsertAtTop(&tray)?;
+        right.Children()?.InsertAtTop(&tray)?;
         cells.push(Cell {
             target: Target::Tray,
-            left: pill_left + tray_left,
+            left: right_origin + tray_left,
             width: tray_width,
             visual: tray,
             plate: tray_plate,
@@ -451,10 +487,10 @@ impl Ui {
         let status_left = tray_left + tray_width + tile_gap;
         let (status, status_plate) = self.status_tile(status_width)?;
         status.SetOffset(v3(status_left, self.tile_box().0))?;
-        pill.Children()?.InsertAtTop(&status)?;
+        right.Children()?.InsertAtTop(&status)?;
         cells.push(Cell {
             target: Target::Status,
-            left: pill_left + status_left,
+            left: right_origin + status_left,
             width: status_width,
             visual: status,
             plate: status_plate,
@@ -468,8 +504,8 @@ impl Ui {
         pill.Children()?.InsertAtTop(&media)?;
         cells.push(Cell {
             target: Target::Media,
-            left: pill_left + media_left,
-            width: media_width,
+            left: left_origin + media_left,
+            width: media_width + extra,
             visual: media,
             plate: media_plate,
             mark: Mark::None,
@@ -479,10 +515,10 @@ impl Ui {
         let tile_left = status_left + status_width + tile_gap;
         let (tile, tile_plate) = self.clock_tile(&face, tile_width)?;
         tile.SetOffset(v3(tile_left, self.tile_box().0))?;
-        pill.Children()?.InsertAtTop(&tile)?;
+        right.Children()?.InsertAtTop(&tile)?;
         cells.push(Cell {
             target: Target::Clock,
-            left: pill_left + tile_left,
+            left: right_origin + tile_left,
             width: tile_width,
             visual: tile,
             plate: tile_plate,
@@ -496,7 +532,8 @@ impl Ui {
         root.RemoveAll()?;
         root.InsertAtTop(&pill)?;
         self.pill = Some(pill);
-        self.pill_left = pill_left;
+        self.right = Some(right);
+        self.pill_left = left_origin;
         self.drag = None;
         self.cells = cells;
         // A rebuilt bar shows its marks as they are, without motion.
@@ -835,7 +872,12 @@ impl Ui {
 
     /// The media tile; what is in it is drawn by `draw_media`.
     fn media_tile(&mut self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
-        let (tile, plate) = self.tile(width)?;
+        // Its background widens with the pointer on it; what is in it is placed by
+        // `draw_media`.
+        self.gfx.growing(self.growth.as_ref());
+        let base = self.tile(width);
+        self.gfx.growing(None);
+        let (tile, plate) = base?;
         let parts = self.gfx.compositor.CreateContainerVisual()?;
         parts.SetSize(v2(width, self.tile_box().1))?;
         tile.Children()?.InsertAtTop(&parts)?;
@@ -876,32 +918,40 @@ impl Ui {
 
         // The buttons, from the end: next, play or pause in its circle, previous. With
         // nothing playing only the circle, where the earlier tile had it.
+        // Narrow, only play or pause in its circle, where the earlier tile had it. Widened
+        // under the pointer, previous and next fade in on either side and the circle moves
+        // over between them.
         let (circle, skip, end) = (px(design::MEDIA_BUTTON), px(design::MEDIA_SKIP), px(design::MEDIA_END));
+        let full = self.media_expand_width();
         let white = color(0xFF, 0xF5, 0xF5, 0xF7);
-        let mut buttons = Vec::new();
-        let circle_left = if now.is_some() { width - end - skip - circle } else { width - end - circle };
-        let plate = self.gfx.rounded_rect(circle, circle, circle / 2.0, color(0x1C, 0xFF, 0xFF, 0xFF))?;
-        plate.SetOffset(v3(circle_left, ((height - circle) / 2.0).round()))?;
-        children.InsertAtTop(&plate)?;
-        let sign = |code: char, size: f32, centre: f32, opacity: f32| -> Result<()> {
+        let circle_left = width - end - circle;
+        let middle = ((height - circle) / 2.0).round();
+        let group = compositor.CreateContainerVisual()?;
+        group.SetSize(v2(circle, circle))?;
+        self.tie(&group, "Offset", format!("Vector3({circle_left:.3} + p.Extra / 2, {middle:.3}, 0)"))?;
+        children.InsertAtTop(&group)?;
+        group.Children()?.InsertAtTop(&self.gfx.rounded_rect(circle, circle, circle / 2.0, color(0x1C, 0xFF, 0xFF, 0xFF))?)?;
+        let sign = |code: char, size: f32, centre: f32| -> Result<windows::UI::Composition::SpriteVisual> {
             let text = self.gfx.text(&code.to_string(), "Segoe Fluent Icons", size, 400, white)?;
             let label = self.gfx.label(&text)?;
             label.SetOffset(v3((centre - text.width / 2.0).round(), ((height - text.height) / 2.0).round()))?;
-            label.SetOpacity(opacity)?;
-            children.InsertAtTop(&label)
+            Ok(label)
         };
         let playing = now.as_ref().is_some_and(|now| now.playing);
         // The solid signs, as on the earlier tile: play, pause, previous, next.
-        sign(if playing { '\u{F8AE}' } else { '\u{F5B0}' }, px(12.0), circle_left + circle / 2.0, if now.is_some() { 1.0 } else { 0.4 })?;
-        buttons.push((MediaPart::PlayPause, circle_left, circle_left + circle));
+        let play = sign(if playing { '\u{F8AE}' } else { '\u{F5B0}' }, px(12.0), circle / 2.0)?;
+        play.SetOffset(v3(play.Offset()?.X, play.Offset()?.Y - middle))?;
+        play.SetOpacity(if now.is_some() { 1.0 } else { 0.4 })?;
+        group.Children()?.InsertAtTop(&play)?;
         if let Some(now) = &now {
-            let previous_left = circle_left - skip;
-            let next_left = circle_left + circle;
-            sign('\u{F8AC}', px(10.0), previous_left + skip / 2.0, if now.can_previous { 0.9 } else { 0.35 })?;
-            sign('\u{F8AD}', px(10.0), next_left + skip / 2.0, if now.can_next { 0.9 } else { 0.35 })?;
-            buttons.push((MediaPart::Previous, previous_left, previous_left + skip));
-            buttons.push((MediaPart::Next, next_left, next_left + skip));
-            let words_end = previous_left;
+            for (code, centre, can) in [('\u{F8AC}', circle_left + skip / 2.0, now.can_previous), ('\u{F8AD}', circle_left + skip + circle + skip / 2.0, now.can_next)] {
+                let label = sign(code, px(10.0), centre)?;
+                let strength = if can { 0.9 } else { 0.35 };
+                label.SetOpacity(0.0)?;
+                self.tie(&label, "Opacity", format!("{strength:.3} * p.Extra / {full:.3}"))?;
+                children.InsertAtTop(&label)?;
+            }
+            let words_end = circle_left;
 
             // The title over the artist, side by side with the cover.
             let left = inset + side + px(design::MEDIA_TEXT_GAP);
@@ -927,6 +977,8 @@ impl Ui {
                 let bar = px(design::MEDIA_BAR).max(2.0);
                 let line = compositor.CreateShapeVisual()?;
                 line.SetSize(v2(width, height))?;
+                // Stretched along with the tile when it widens.
+                self.tie(&line, "Scale", format!("Vector3(({width:.3} + p.Extra) / {width:.3}, 1, 1)"))?;
                 line.SetClip(&compositor.CreateGeometricClipWithGeometry(&self.gfx.rounded_geometry(width, height, radius)?)?)?;
                 let fraction = (crate::media::expected(now) / now.length).clamp(0.0, 1.0) as f32;
                 let geometry = self.gfx.rounded_geometry((width * fraction).max(bar), bar, bar / 2.0)?;
@@ -945,12 +997,71 @@ impl Ui {
                 children.InsertAtTop(&line)?;
             }
         }
-        self.media_buttons = buttons;
+        self.media_buttons = vec![(MediaPart::PlayPause, circle_left, circle_left + circle)];
         Ok(())
+    }
+
+    /// How much wider the media tile gets under the pointer: room for previous and next.
+    fn media_expand_width(&self) -> f32 {
+        2.0 * (design::MEDIA_SKIP * self.metrics.scale).round()
+    }
+
+    /// Ties a property of `object` to the bar's growth with a compositor expression in which
+    /// `p.Extra` is how much wider the media tile is just now.
+    fn tie(&self, object: &impl Interface, property: &str, expression: String) -> Result<()> {
+        let Some(growth) = &self.growth else { return Ok(()) };
+        let object: windows::UI::Composition::CompositionObject = object.cast()?;
+        let tie = self.gfx.compositor.CreateExpressionAnimationWithExpression(&HSTRING::from(expression))?;
+        tie.SetReferenceParameter(&HSTRING::from("p"), growth)?;
+        object.StartAnimation(&HSTRING::from(property), &tie)
+    }
+
+    pub fn media_expanded(&self) -> bool {
+        self.media_expanded
+    }
+
+    /// Widens the media tile (or narrows it back), the bar with it. Only while something
+    /// plays. Returns whether anything changed.
+    pub fn expand_media(&mut self, expand: bool) -> bool {
+        let expand = expand && self.media.is_some();
+        if expand == self.media_expanded {
+            return false;
+        }
+        let Some(growth) = self.growth.clone() else { return false };
+        let to = if expand { self.media_expand_width() } else { 0.0 };
+        let delta = to - self.extra;
+        // Where things are from now on, for the pointer; the eye follows in a moment.
+        for cell in &mut self.cells {
+            match &cell.target {
+                Target::Start | Target::Search => cell.left -= delta / 2.0,
+                Target::Media => {
+                    cell.left -= delta / 2.0;
+                    cell.width += delta;
+                }
+                _ => cell.left += delta / 2.0,
+            }
+        }
+        self.pill_left -= delta / 2.0;
+        self.extra = to;
+        self.media_expanded = expand;
+        let compositor = &self.gfx.compositor;
+        let motion = compositor.CreateScalarKeyFrameAnimation().and_then(|motion| {
+            let ease = compositor.CreateCubicBezierEasingFunction(v2(0.2, 0.8), v2(0.2, 1.0))?;
+            motion.InsertKeyFrameWithEasingFunction(1.0, to, &ease)?;
+            motion.SetDuration(MEDIA_MOTION.into())?;
+            Ok(motion)
+        });
+        if let Ok(motion) = motion {
+            let _ = growth.StartAnimation(&HSTRING::from("Extra"), &motion);
+        }
+        true
     }
 
     /// Tells the media tile what is playing now.
     pub fn set_media(&mut self, now: Option<crate::media::Now>) -> Result<()> {
+        if now.is_none() {
+            self.expand_media(false);
+        }
         self.media = now;
         self.draw_media()
     }
@@ -963,7 +1074,19 @@ impl Ui {
     pub fn media_part(&self, x: i32) -> MediaPart {
         let Some(cell) = self.cells.iter().find(|cell| cell.target == Target::Media) else { return MediaPart::Source };
         let x = x as f32 - cell.left;
-        self.media_buttons
+        let mut buttons = self.media_buttons.clone();
+        if self.media_expanded {
+            // Widened: previous where the circle was, the circle one step over, next after it.
+            let skip = (design::MEDIA_SKIP * self.metrics.scale).round();
+            if let Some((_, from, to)) = buttons.first().copied() {
+                buttons = vec![
+                    (MediaPart::Previous, from, from + skip),
+                    (MediaPart::PlayPause, from + skip, to + skip),
+                    (MediaPart::Next, to + skip, to + 2.0 * skip),
+                ];
+            }
+        }
+        buttons
             .iter()
             .find(|(_, from, to)| x >= *from && x < *to)
             .map(|(part, _, _)| *part)
@@ -1054,8 +1177,8 @@ impl Ui {
             return false;
         };
         // Above its neighbours while it moves.
-        if let Some(pill) = &self.pill {
-            if let Ok(children) = pill.Children() {
+        if let Some(right) = &self.right {
+            if let Ok(children) = right.Children() {
                 let _ = children.Remove(&cell.visual);
                 let _ = children.InsertAtTop(&cell.visual);
             }
@@ -1071,7 +1194,9 @@ impl Ui {
         let Some(drag) = &self.drag else { return };
         let (from, grab, first, last) = (drag.index, drag.grab, drag.first, drag.last);
         let step = self.metrics.cell + self.metrics.gap;
-        let left = (pointer as f32 - grab - self.pill_left).clamp(self.slot(first), self.slot(last));
+        // The apps hang from the layer that moves with the media tile.
+        let origin = self.pill_left + self.extra;
+        let left = (pointer as f32 - grab - origin).clamp(self.slot(first), self.slot(last));
         let visual = self.cells[from].visual.clone();
         let _ = visual.StopAnimation(&HSTRING::from("Offset"));
         let _ = visual.SetOffset(v3(left, self.metrics.inset));
@@ -1084,7 +1209,7 @@ impl Ui {
         self.cells.insert(to, moved);
         for index in from.min(to)..=from.max(to) {
             let home = self.slot(index);
-            self.cells[index].left = self.pill_left + home;
+            self.cells[index].left = origin + home;
             if index != to {
                 let _ = self.slide(&self.cells[index].visual, home, 160);
             }
@@ -1100,7 +1225,7 @@ impl Ui {
     pub fn drag_end(&mut self) -> Option<Vec<usize>> {
         let drag = self.drag.take()?;
         let home = self.slot(drag.index);
-        self.cells[drag.index].left = self.pill_left + home;
+        self.cells[drag.index].left = self.pill_left + self.extra + home;
         let _ = self.slide(&self.cells[drag.index].visual, home, 140);
         let mut order = Vec::new();
         for cell in &mut self.cells {

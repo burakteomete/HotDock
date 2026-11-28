@@ -102,6 +102,9 @@ pub struct Gfx {
     pub compositor: Compositor,
     /// Everything on screen hangs below this.
     pub root: ContainerVisual,
+    /// While set, what is drawn grows in width with this property set's "Extra" (a tile
+    /// that widens under the pointer, and the bar around it).
+    growth: std::cell::RefCell<Option<windows::UI::Composition::CompositionPropertySet>>,
 }
 
 impl Gfx {
@@ -149,12 +152,34 @@ impl Gfx {
             }
         };
 
-        Ok(Gfx { _queue: queue, _target: target, _d2d: d2d, graphics, text, font, compositor, root })
+        Ok(Gfx { _queue: queue, _target: target, _d2d: d2d, graphics, text, font, compositor, root, growth: Default::default() })
+    }
+
+    /// From now on (until `None`), what is drawn grows in width with `with`'s "Extra".
+    pub fn growing(&self, with: Option<&windows::UI::Composition::CompositionPropertySet>) {
+        *self.growth.borrow_mut() = with.cloned();
+    }
+
+    /// Gives `object` its size, and if things grow just now, ties its width to the growth.
+    fn sized(&self, object: &impl Interface, width: f32, height: f32) -> Result<()> {
+        let object: windows::UI::Composition::CompositionObject = object.cast()?;
+        let size = v2(width, height);
+        if let Ok(visual) = object.cast::<windows::UI::Composition::Visual>() {
+            visual.SetSize(size)?;
+        } else if let Ok(geometry) = object.cast::<CompositionRoundedRectangleGeometry>() {
+            geometry.SetSize(size)?;
+        }
+        let Some(growth) = self.growth.borrow().clone() else { return Ok(()) };
+        let tie = self
+            .compositor
+            .CreateExpressionAnimationWithExpression(&windows::core::HSTRING::from(format!("Vector2({width:.3} + p.Extra, {height:.3})")))?;
+        tie.SetReferenceParameter(&windows::core::HSTRING::from("p"), &growth)?;
+        object.StartAnimation(&windows::core::HSTRING::from("Size"), &tie)
     }
 
     pub fn rounded_geometry(&self, width: f32, height: f32, radius: f32) -> Result<CompositionRoundedRectangleGeometry> {
         let geometry = self.compositor.CreateRoundedRectangleGeometry()?;
-        geometry.SetSize(v2(width, height))?;
+        self.sized(&geometry, width, height)?;
         geometry.SetCornerRadius(v2(radius, radius))?;
         Ok(geometry)
     }
@@ -166,7 +191,7 @@ impl Gfx {
             .CreateSpriteShapeWithGeometry(&self.rounded_geometry(width, height, radius)?)?;
         shape.SetFillBrush(&self.compositor.CreateColorBrushWithColor(fill)?)?;
         let visual = self.compositor.CreateShapeVisual()?;
-        visual.SetSize(v2(width, height))?;
+        self.sized(&visual, width, height)?;
         visual.Shapes()?.Append(&shape)?;
         Ok(visual)
     }
@@ -179,7 +204,7 @@ impl Gfx {
         shape.SetStrokeBrush(&self.compositor.CreateColorBrushWithColor(stroke)?)?;
         shape.SetStrokeThickness(1.0)?;
         let visual = self.compositor.CreateShapeVisual()?;
-        visual.SetSize(v2(width, height))?;
+        self.sized(&visual, width, height)?;
         visual.Shapes()?.Append(&shape)?;
         Ok(visual)
     }
@@ -218,7 +243,7 @@ impl Gfx {
         shape.SetStrokeBrush(&self.fading(height, stops)?)?;
         shape.SetStrokeThickness(1.0)?;
         let visual = self.compositor.CreateShapeVisual()?;
-        visual.SetSize(v2(width, height))?;
+        self.sized(&visual, width, height)?;
         visual.Shapes()?.Append(&shape)?;
         Ok(visual)
     }
@@ -229,7 +254,7 @@ impl Gfx {
     /// shape itself (taller when it runs past the bottom of the window).
     pub fn liquid_edge(&self, width: f32, height: f32, shape_height: f32, radius: f32) -> Result<ShapeVisual> {
         let visual = self.compositor.CreateShapeVisual()?;
-        visual.SetSize(v2(width, shape_height))?;
+        self.sized(&visual, width, shape_height)?;
         let shapes = visual.Shapes()?;
         // Whether the lower edge can be seen; if so it catches a little light too.
         let closed = shape_height <= height + 0.5;
@@ -421,7 +446,7 @@ impl Gfx {
     /// The blurred picture of whatever is behind the window, clipped to a rounded rectangle.
     pub fn glass(&self, width: f32, height: f32, clip_height: f32, radius: f32) -> Result<SpriteVisual> {
         let sprite = self.compositor.CreateSpriteVisual()?;
-        sprite.SetSize(v2(width, height))?;
+        self.sized(&sprite, width, height)?;
         sprite.SetBrush(&self.compositor.CreateHostBackdropBrush()?)?;
         let clip = self
             .compositor

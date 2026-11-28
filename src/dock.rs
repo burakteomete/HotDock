@@ -78,6 +78,9 @@ const PANEL_TIMER: usize = 6;
 const CLOCK_TIMER: usize = 7;
 /// Keeps the notification area's window ahead of Explorer's.
 const TRAY_TIMER: usize = 8;
+/// One-shot: the pointer left the media tile a moment ago; it narrows again.
+const MEDIA_TIMER: usize = 9;
+const MEDIA_LINGER_MS: u32 = 400;
 /// The notification area's icons changed.
 const MESSAGE_TRAY_CHANGED: u32 = WM_APP + 6;
 /// The network or the sound changed.
@@ -629,7 +632,8 @@ fn dump() {
                     "kind": "media", "name": "Media", "pinned": false, "windows": 0, "x": x,
                     "playing": now.as_ref().map(|now| now.playing), "title": now.as_ref().map(|now| now.title.clone()),
                     "artist": now.as_ref().map(|now| now.artist.clone()), "app": now.as_ref().map(|now| now.app.clone()),
-                    "cover": now.as_ref().map(|now| now.cover.is_some()), "length": now.as_ref().map(|now| now.length)
+                    "cover": now.as_ref().map(|now| now.cover.is_some()), "length": now.as_ref().map(|now| now.length),
+                    "expanded": with_ui(|ui| ui.media_expanded()).unwrap_or(false)
                 })
             }
             Target::Status => {
@@ -1084,6 +1088,18 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 Some((over, ui.tip_shown()))
             })
             .flatten();
+            // The media tile widens under the pointer, and narrows a moment after it left.
+            if moved.is_some() {
+                let on_media = with_ui(|ui| ui.hovered().and_then(|index| ui.target(index).cloned()) == Some(Target::Media)) == Some(true);
+                if on_media {
+                    let _ = KillTimer(Some(window), MEDIA_TIMER);
+                    if with_ui(|ui| ui.expand_media(true)) == Some(true) {
+                        dump();
+                    }
+                } else if with_ui(|ui| ui.media_expanded()) == Some(true) {
+                    SetTimer(Some(window), MEDIA_TIMER, MEDIA_LINGER_MS, None);
+                }
+            }
             let _ = KillTimer(Some(window), PREVIEW_CLOSE_TIMER);
             // Onto another cell: a label or preview that is up follows at once, otherwise it waits.
             match moved {
@@ -1111,6 +1127,9 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_MOUSELEAVE => {
             TRACKING_POINTER.store(false, Ordering::SeqCst);
+            if with_ui(|ui| ui.media_expanded()) == Some(true) {
+                SetTimer(Some(window), MEDIA_TIMER, MEDIA_LINGER_MS, None);
+            }
             let _ = KillTimer(Some(window), TIP_TIMER);
             with_ui(|ui| {
                 ui.hover(None);
@@ -1227,6 +1246,17 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         WM_TIMER if wparam.0 == KEEP_HIDDEN_TIMER => {
             taskbar::keep_hidden();
             tray::prune();
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == MEDIA_TIMER => {
+            let _ = KillTimer(Some(window), MEDIA_TIMER);
+            let narrowed = with_ui(|ui| {
+                let on_media = ui.hovered().and_then(|index| ui.target(index).cloned()) == Some(Target::Media);
+                !on_media && ui.expand_media(false)
+            });
+            if narrowed == Some(true) {
+                dump();
+            }
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TRAY_TIMER => {

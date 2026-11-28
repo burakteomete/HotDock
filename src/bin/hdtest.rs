@@ -650,10 +650,35 @@ fn media(run: &mut Run, dock: [i32; 4]) {
     run.check("media", "the tile does not say what Windows' media controls say", shown == expected);
     let x = dock[0] + tile["x"].as_i64().unwrap_or(0) as i32;
     probe::capture([x - 140, dock[1] - 6, x + 140, dock[3]], &run.folder.join("media.bmp"));
+    // While something plays, the tile widens under the pointer and narrows after it left.
+    let mut hover = json!(null);
+    if windows_says.is_some() {
+        let mut before = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut before);
+        }
+        let y = (dock[1] + dock[3]) / 2;
+        let expanded = |run: &Run| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("media")).is_some_and(|cell| cell["expanded"] == json!(true));
+        glide((x, y - 200), (x - 60, y));
+        let widened = wait_until(1500, || expanded(run));
+        run.check("media", "the tile did not widen under the pointer", widened.is_some());
+        wait_until(400, || false);
+        let wide_x = shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("media")).and_then(|cell| cell["x"].as_i64()).unwrap_or(0) as i32 + dock[0];
+        probe::capture([wide_x - 160, dock[1] - 6, wide_x + 160, dock[3]], &run.folder.join("media-wide.bmp"));
+        unsafe {
+            let _ = SetCursorPos(x, y - 300);
+        }
+        let narrowed = wait_until(2000, || !expanded(run));
+        run.check("media", "the tile did not narrow after the pointer left", narrowed.is_some());
+        hover = json!({ "widenedAfterMs": widened, "narrowedAfterMs": narrowed });
+        unsafe {
+            let _ = SetCursorPos(before.x, before.y);
+        }
+    }
     // Only whether something plays, not what (the report should not hold what Burak listens to).
     run.scenes.push(json!({
         "name": "media", "session": windows_says.is_some(), "playing": windows_says.as_ref().map(|now| now.2),
-        "cover": windows_says.as_ref().map(|now| now.3), "tileAgrees": shown == expected
+        "cover": windows_says.as_ref().map(|now| now.3), "tileAgrees": shown == expected, "hover": hover
     }));
 }
 
