@@ -272,7 +272,11 @@ pub fn hide() {
     });
 }
 
+/// Posted to the dock (as the chosen entry) when the menu closes, however it closes.
+pub const CLOSED: usize = usize::MAX;
+
 fn release(state: &mut State) {
+    let was_shown = !state.rows.is_empty();
     state.rows.clear();
     state.plate = None;
     state.hot = None;
@@ -284,6 +288,11 @@ fn release(state: &mut State) {
         crate::shadow::hide(HWND(state.popup as _));
         unsafe {
             let _ = ShowWindow(HWND(state.popup as _), SW_HIDE);
+        }
+    }
+    if was_shown && state.dock != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(state.dock as _)), state.chosen_message, WPARAM(CLOSED), LPARAM(0));
         }
     }
 }

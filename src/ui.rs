@@ -341,8 +341,13 @@ pub struct Ui {
     media: Option<crate::media::Now>,
     media_parts: Option<ContainerVisual>,
     media_buttons: Vec<(MediaPart, f32, f32)>,
-    /// Where the arrow for choosing the app is (from the tile's left edge), when shown.
+    /// Where the arrow for choosing the app is (from the tile's left edge), when shown;
+    /// the arrow and the plate under it; whether the list is up (the arrow then points
+    /// down) and whether the pointer is on the arrow.
     media_sources: Option<(f32, f32)>,
+    media_arrow: Option<(ShapeVisual, ShapeVisual)>,
+    sources_open: bool,
+    sources_hot: bool,
     /// The room the media tile takes between Search and the apps.
     lead: f32,
     /// The media tile widens under the pointer to show previous and next: whether it is
@@ -410,6 +415,9 @@ impl Ui {
             media_parts: None,
             media_buttons: Vec::new(),
             media_sources: None,
+            media_arrow: None,
+            sources_open: false,
+            sources_hot: false,
             lead: 0.0,
             media_expanded: false,
             media_extra: 0.0,
@@ -966,6 +974,36 @@ impl Ui {
         Ok((tile, plate))
     }
 
+    /// The media tile's list of apps opened or closed: its arrow turns down, or back up.
+    pub fn sources_open(&mut self, open: bool) {
+        if self.sources_open == open {
+            return;
+        }
+        self.sources_open = open;
+        let Some((arrow, _)) = &self.media_arrow else { return };
+        let compositor = &self.gfx.compositor;
+        let turn = compositor.CreateScalarKeyFrameAnimation().and_then(|turn| {
+            let ease = compositor.CreateCubicBezierEasingFunction(v2(0.2, 0.8), v2(0.2, 1.0))?;
+            turn.InsertKeyFrameWithEasingFunction(1.0, if open { 180.0 } else { 0.0 }, &ease)?;
+            turn.SetDuration(TRAY_TURN.into())?;
+            Ok(turn)
+        });
+        if let Ok(turn) = turn {
+            let _ = arrow.StartAnimation(&HSTRING::from("RotationAngleInDegrees"), &turn);
+        }
+    }
+
+    /// The pointer came onto the media tile's arrow, or left it.
+    pub fn sources_hot(&mut self, hot: bool) {
+        if self.sources_hot == hot {
+            return;
+        }
+        self.sources_hot = hot;
+        if let Some((_, plate)) = &self.media_arrow {
+            let _ = self.fade(plate, if hot { 1.0 } else { 0.0 }, 90);
+        }
+    }
+
     /// The notification area's panel opened or closed: its arrow turns to point down while
     /// it is open, and back up.
     pub fn tray_opened(&mut self, open: bool) {
@@ -1493,6 +1531,7 @@ impl Ui {
         let compositor = self.gfx.compositor.clone();
         let now = self.media.clone();
         self.media_sources = None;
+        self.media_arrow = None;
 
         // The cover, round-cornered.
         let inset = px(design::MEDIA_INSET);
@@ -1569,8 +1608,19 @@ impl Ui {
                 let arrow = self.gfx.chevron_glyph(px(design::MEDIA_SOURCES_WIDTH), px(design::MEDIA_SOURCES_HEIGHT), stroke, color(0xCC, 0xFF, 0xFF, 0xFF))?;
                 let size = arrow.Size()?;
                 let x = inset + side + px(design::MEDIA_SOURCES_GAP);
-                arrow.SetOffset(v3(x, (inset + side / 2.0 - size.Y / 2.0).round()))?;
+                let y = (inset + side / 2.0 - size.Y / 2.0).round();
+                // A faint plate under it while the pointer is on it, so it reads as a button.
+                let (plate_width, plate_height) = (size.X + px(6.4), px(19.2));
+                let plate = self.gfx.rounded_rect(plate_width, plate_height, px(4.8), color(0x24, 0xFF, 0xFF, 0xFF))?;
+                plate.SetOffset(v3((x + size.X / 2.0 - plate_width / 2.0).round(), (y + size.Y / 2.0 - plate_height / 2.0).round()))?;
+                plate.SetOpacity(if self.sources_hot { 1.0 } else { 0.0 })?;
+                children.InsertAtTop(&plate)?;
+                arrow.SetOffset(v3(x, y))?;
+                // It turns about its own middle to point down while the list is up.
+                arrow.SetCenterPoint(windows_numerics::Vector3 { X: size.X / 2.0, Y: size.Y / 2.0, Z: 0.0 })?;
+                arrow.SetRotationAngleInDegrees(if self.sources_open { 180.0 } else { 0.0 })?;
                 children.InsertAtTop(&arrow)?;
+                self.media_arrow = Some((arrow, plate));
                 left = x + size.X + px(design::MEDIA_SOURCES_TEXT_GAP);
                 self.media_sources = Some((inset + side, left));
             }

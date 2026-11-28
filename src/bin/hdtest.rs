@@ -680,8 +680,19 @@ fn media(run: &mut Run, dock: [i32; 4]) {
             let _ = SetCursorPos(before.x, before.y);
         }
     }
-    // With more than one app playing, the arrow beside the cover lists them. Only opened
-    // and closed here: choosing would change what Burak sees.
+    // With more than one app playing, the arrow beside the cover lists them. A media
+    // session of the test's own (a window titled "HotDock test") makes sure there is more
+    // than one. The list is only opened and closed: choosing would change what Burak sees.
+    let fixture = media_session_of_our_own();
+    let before_ours = shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("media")).and_then(|cell| cell["sources"].as_u64());
+    if fixture.is_some() {
+        wait_until(4000, || {
+            let listed = shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("media")).and_then(|cell| cell["sources"].as_u64());
+            listed.unwrap_or(0) >= 2 && listed != before_ours
+        });
+        // Windows may put the new session in front a moment later: let it settle.
+        wait_until(800, || false);
+    }
     let sessions = hotdock::media::session_count();
     let tile_now = shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("media")).unwrap_or(Value::Null);
     let listed = tile_now["sources"].as_u64().unwrap_or(0) as usize;
@@ -695,10 +706,21 @@ fn media(run: &mut Run, dock: [i32; 4]) {
         if let Some(rect) = menu_rect() {
             probe::capture(rect, &run.folder.join("media-sources.bmp"));
         }
+        // The tile meanwhile: its arrow turned down, its plate lit under the pointer.
+        wait_until(400, || false);
+        let tile_x = shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("media")).and_then(|cell| cell["x"].as_i64()).unwrap_or(0) as i32 + dock[0];
+        probe::capture([tile_x - 160, dock[1] - 6, tile_x + 160, dock[3]], &run.folder.join("media-open.bmp"));
         press_key(VK_ESCAPE);
         let closed = wait_until(1500, || menu_rect().is_none());
         run.check("media", "the list of apps did not close", closed.is_some());
         picker = json!({ "openedAfterMs": opened, "closedAfterMs": closed });
+    }
+    if let Some((window, controls)) = fixture {
+        let _ = controls.SetIsEnabled(false);
+        unsafe {
+            let _ = DestroyWindow(window);
+        }
+        wait_until(600, || false);
     }
     // Only whether something plays, not what (the report should not hold what Burak listens to).
     run.scenes.push(json!({
@@ -792,6 +814,36 @@ fn system(run: &mut Run, dock: [i32; 4]) {
         "windowsRam": windows_says.ram, "driverGpu": windows_says.gpu, "card": windows_says.gpu_name,
         "hover": { "widenedAfterMs": widened, "narrowedAfterMs": narrowed }
     }));
+}
+
+/// A media session of the test's own: a small window of ours that tells Windows it plays
+/// "HotDock test". It goes when the window is closed.
+fn media_session_of_our_own() -> Option<(HWND, windows::Media::SystemMediaTransportControls)> {
+    use windows::Media::{MediaPlaybackStatus, MediaPlaybackType, SystemMediaTransportControls};
+    use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
+    let window = open_test_window_at(160, 160, 320, 200)?;
+    let made = (|| -> windows::core::Result<SystemMediaTransportControls> {
+        let interop = windows::core::factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>()?;
+        let controls: SystemMediaTransportControls = unsafe { interop.GetForWindow(window)? };
+        controls.SetIsEnabled(true)?;
+        controls.SetIsPlayEnabled(true)?;
+        controls.SetIsPauseEnabled(true)?;
+        controls.SetPlaybackStatus(MediaPlaybackStatus::Playing)?;
+        let display = controls.DisplayUpdater()?;
+        display.SetType(MediaPlaybackType::Music)?;
+        display.MusicProperties()?.SetTitle(&windows::core::HSTRING::from("HotDock test"))?;
+        display.Update()?;
+        Ok(controls)
+    })();
+    match made {
+        Ok(controls) => Some((window, controls)),
+        Err(_) => {
+            unsafe {
+                let _ = DestroyWindow(window);
+            }
+            None
+        }
+    }
 }
 
 /// The program of the window on top at a point of the screen.

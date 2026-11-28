@@ -620,6 +620,9 @@ fn click_app(entry: &Entry) {
 fn media_click(x: i32) {
     use crate::media::Command;
     let Some((part, now, entries)) = with_ui(|ui| (ui.media_part(x), ui.media().cloned(), ui.entries())) else { return };
+    if std::env::var_os("HOTDOCK_DUMP").is_some() {
+        log::info(&format!("Media tile clicked: {part:?}, {} apps listed.", now.as_ref().map_or(0, |now| now.sources.len())));
+    }
     match (part, now) {
         // Nothing playing: Windows gives the play key to the app that played last.
         (_, None) => press(&[VK_MEDIA_PLAY_PAUSE]),
@@ -635,7 +638,10 @@ fn media_click(x: i32) {
         },
         // Which app the tile shows; a click while the list was up only closed it.
         (MediaPart::Sources, Some(now)) => {
-            if !MENU_AT_PRESS.load(Ordering::SeqCst) {
+            if MENU_AT_PRESS.load(Ordering::SeqCst) {
+                log::info("Media: the list of apps was up; the click only closed it.");
+            } else {
+                log::info(&format!("Media: the list of apps opened ({} apps).", now.sources.len()));
                 open_sources(&now, &entries);
             }
         }
@@ -659,7 +665,10 @@ fn media_entry(app: &str, entries: &[Entry]) -> Option<Entry> {
 fn open_sources(now: &crate::media::Now, entries: &[Entry]) {
     use crate::menu::{Icon, Row};
     let mut rows = vec![Row::Heading(words::media_sources().into())];
-    for (index, source) in now.sources.iter().enumerate() {
+    // The one the tile shows comes last, nearest to the tile; the others in Windows' order.
+    let mut sources = now.sources.clone();
+    sources.sort_by_key(|source| source.app == now.app);
+    for (index, source) in sources.iter().enumerate() {
         let entry = media_entry(&source.app, entries);
         let name = entry.as_ref().map(|entry| entry.name.clone()).unwrap_or_else(|| app_name(&source.app));
         let text = if source.title.trim().is_empty() { name } else { format!("{}  ·  {}", source.title, name) };
@@ -670,7 +679,7 @@ fn open_sources(now: &crate::media::Now, entries: &[Entry]) {
         rows.push(Row::Choice { id: MENU_SOURCE + index, text, icon, chosen: source.app == now.app });
     }
     MENU_APP.with(|app| *app.borrow_mut() = None);
-    MENU_SOURCES.with(|kept| *kept.borrow_mut() = now.sources.iter().map(|source| source.app.clone()).collect());
+    MENU_SOURCES.with(|kept| *kept.borrow_mut() = sources.iter().map(|source| source.app.clone()).collect());
     let window = HWND(DOCK_WINDOW.load(Ordering::SeqCst) as _);
     let mut dock = RECT::default();
     unsafe {
@@ -678,6 +687,8 @@ fn open_sources(now: &crate::media::Now, entries: &[Entry]) {
     }
     let anchor = with_ui(|ui| ui.media_sources_at()).flatten().map_or(dock.left, |x| dock.left + x);
     crate::menu::show(rows, anchor, dock.top, WINDOW_DPI.load(Ordering::SeqCst));
+    // While the list is up the arrow points down, as the notification area's does.
+    with_ui(|ui| ui.sources_open(true));
 }
 
 /// A readable name from a media session's app id, for an app the dock does not have:
@@ -1266,6 +1277,12 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 Some((over, ui.tip_shown()))
             })
             .flatten();
+            // The media tile's arrow lights up under the pointer.
+            with_ui(|ui| {
+                let on_arrow = ui.hovered().and_then(|index| ui.target(index).cloned()) == Some(Target::Media)
+                    && ui.media_part(x) == MediaPart::Sources;
+                ui.sources_hot(on_arrow);
+            });
             // The media and Claude tiles widen under the pointer, and narrow a moment after
             // it left.
             if moved.is_some() {
@@ -1317,13 +1334,19 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             with_ui(|ui| {
                 ui.hover(None);
                 ui.hide_tip();
+                ui.sources_hot(false);
             });
             // The pointer may be on its way up into the preview: give it a moment.
             SetTimer(Some(window), PREVIEW_CLOSE_TIMER, 250, None);
             LRESULT(0)
         }
         MESSAGE_MENU_CHOSEN => {
-            menu_chosen(window, wparam.0);
+            if wparam.0 == crate::menu::CLOSED {
+                // The media tile's arrow turns back up.
+                with_ui(|ui| ui.sources_open(false));
+            } else {
+                menu_chosen(window, wparam.0);
+            }
             LRESULT(0)
         }
         MESSAGE_PREVIEW_LEFT => {
