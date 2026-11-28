@@ -1424,12 +1424,36 @@ fn scenes(run: &mut Run, baseline: &Probe) {
         return;
     }
     run.settle("cleanExit", 3000);
+    let mut claude_hover = json!(null);
     if let (Some(dock), Some(tile)) =
         (probe::take().dock_rect, shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("claude")))
     {
         let x = dock[0] + tile["x"].as_i64().unwrap_or(0) as i32;
         probe::capture([x - 140, dock[1] - 6, x + 140, dock[3]], &run.folder.join("claude-sample.bmp"));
         run.check("cleanExit", "the sample Claude tile shows no numbers", tile["state"] == json!("usage"));
+        // It widens under the pointer to show the week, and narrows after the pointer left.
+        let mut before = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut before);
+        }
+        let y = (dock[1] + dock[3]) / 2;
+        let claude_now = |run: &Run| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("claude"));
+        let expanded = |run: &Run| claude_now(run).is_some_and(|cell| cell["expanded"] == json!(true));
+        glide((x, y - 200), (x, y));
+        let widened = wait_until(1500, || expanded(run));
+        run.check("cleanExit", "the Claude tile did not widen under the pointer", widened.is_some());
+        wait_until(400, || false);
+        let wide_x = claude_now(run).and_then(|cell| cell["x"].as_i64()).unwrap_or(0) as i32 + dock[0];
+        probe::capture([wide_x - 160, dock[1] - 6, wide_x + 160, dock[3]], &run.folder.join("claude-wide.bmp"));
+        unsafe {
+            let _ = SetCursorPos(x, y - 300);
+        }
+        let narrowed = wait_until(2000, || !expanded(run));
+        run.check("cleanExit", "the Claude tile did not narrow after the pointer left", narrowed.is_some());
+        unsafe {
+            let _ = SetCursorPos(before.x, before.y);
+        }
+        claude_hover = json!({ "widenedAfterMs": widened, "narrowedAfterMs": narrowed });
     }
     let running = probe::take();
     run.check_running("cleanExit", &running);
@@ -1456,5 +1480,7 @@ fn scenes(run: &mut Run, baseline: &Probe) {
     let state = run.check_restored("cleanExit", baseline);
     let restarted = wait_until(3000, || probe::dock_window().is_some());
     run.check("cleanExit", "the watchdog restarted HotDock after a normal exit", restarted.is_none());
-    run.scenes.push(json!({ "name": "cleanExit", "closedAfterMs": gone, "state": state, "timeline": timeline }));
+    run.scenes.push(json!({
+        "name": "cleanExit", "closedAfterMs": gone, "state": state, "timeline": timeline, "claudeHover": claude_hover
+    }));
 }

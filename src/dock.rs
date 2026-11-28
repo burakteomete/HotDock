@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::apps::{self, Entry, Pin};
-use crate::ui::{MediaPart, Target, Ui};
+use crate::ui::{Grow, MediaPart, Target, Ui};
 use crate::panels::{self, Panel};
 use crate::{instance, journal, log, taskbar, tracker, tray, watchdog, wide, words};
 
@@ -80,6 +80,11 @@ const CLOCK_TIMER: usize = 7;
 const TRAY_TIMER: usize = 8;
 /// One-shot: the pointer left the media tile a moment ago; it narrows again.
 const MEDIA_TIMER: usize = 9;
+/// The same for the Claude tile.
+const CLAUDE_TIMER: usize = 10;
+
+/// The tiles that widen under the pointer, the cell each is, and the timer that narrows it.
+const GROWING: [(Grow, Target, usize); 2] = [(Grow::Media, Target::Media, MEDIA_TIMER), (Grow::Claude, Target::Claude, CLAUDE_TIMER)];
 const MEDIA_LINGER_MS: u32 = 120;
 /// The notification area's icons changed.
 const MESSAGE_TRAY_CHANGED: u32 = WM_APP + 6;
@@ -714,7 +719,8 @@ fn dump() {
                 serde_json::json!({
                     "kind": "claude", "name": "Claude", "pinned": false, "windows": 0, "x": x, "state": kind,
                     "session": usage.map(|usage| usage.session.used), "weekly": usage.map(|usage| usage.weekly.used),
-                    "resetsKnown": usage.map(|usage| usage.session.resets.is_some() && usage.weekly.resets.is_some())
+                    "resetsKnown": usage.map(|usage| usage.session.resets.is_some() && usage.weekly.resets.is_some()),
+                    "expanded": with_ui(|ui| ui.claude_expanded()).unwrap_or(false)
                 })
             }
             Target::Status => {
@@ -1185,16 +1191,19 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 Some((over, ui.tip_shown()))
             })
             .flatten();
-            // The media tile widens under the pointer, and narrows a moment after it left.
+            // The media and Claude tiles widen under the pointer, and narrow a moment after
+            // it left.
             if moved.is_some() {
-                let on_media = with_ui(|ui| ui.hovered().and_then(|index| ui.target(index).cloned()) == Some(Target::Media)) == Some(true);
-                if on_media {
-                    let _ = KillTimer(Some(window), MEDIA_TIMER);
-                    if with_ui(|ui| ui.expand_media(true)) == Some(true) {
-                        dump();
+                let over = with_ui(|ui| ui.hovered().and_then(|index| ui.target(index).cloned())).flatten();
+                for (which, target, timer) in GROWING {
+                    if over.as_ref() == Some(&target) {
+                        let _ = KillTimer(Some(window), timer);
+                        if with_ui(|ui| ui.expand(which, true)) == Some(true) {
+                            dump();
+                        }
+                    } else if with_ui(|ui| ui.expanded(which)) == Some(true) {
+                        SetTimer(Some(window), timer, MEDIA_LINGER_MS, None);
                     }
-                } else if with_ui(|ui| ui.media_expanded()) == Some(true) {
-                    SetTimer(Some(window), MEDIA_TIMER, MEDIA_LINGER_MS, None);
                 }
             }
             let _ = KillTimer(Some(window), PREVIEW_CLOSE_TIMER);
@@ -1224,8 +1233,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_MOUSELEAVE => {
             TRACKING_POINTER.store(false, Ordering::SeqCst);
-            if with_ui(|ui| ui.media_expanded()) == Some(true) {
-                SetTimer(Some(window), MEDIA_TIMER, MEDIA_LINGER_MS, None);
+            for (which, _, timer) in GROWING {
+                if with_ui(|ui| ui.expanded(which)) == Some(true) {
+                    SetTimer(Some(window), timer, MEDIA_LINGER_MS, None);
+                }
             }
             let _ = KillTimer(Some(window), TIP_TIMER);
             with_ui(|ui| {
@@ -1346,11 +1357,12 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             tray::prune();
             LRESULT(0)
         }
-        WM_TIMER if wparam.0 == MEDIA_TIMER => {
-            let _ = KillTimer(Some(window), MEDIA_TIMER);
+        WM_TIMER if wparam.0 == MEDIA_TIMER || wparam.0 == CLAUDE_TIMER => {
+            let _ = KillTimer(Some(window), wparam.0);
+            let Some((which, target, _)) = GROWING.into_iter().find(|(_, _, timer)| *timer == wparam.0) else { return LRESULT(0) };
             let narrowed = with_ui(|ui| {
-                let on_media = ui.hovered().and_then(|index| ui.target(index).cloned()) == Some(Target::Media);
-                !on_media && ui.expand_media(false)
+                let on_it = ui.hovered().and_then(|index| ui.target(index).cloned()) == Some(target);
+                !on_it && ui.expand(which, false)
             });
             if narrowed == Some(true) {
                 dump();
@@ -1411,6 +1423,9 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         WM_TIMER if wparam.0 == CLOCK_TIMER => {
             if let Some(Ok(true)) = with_ui(|ui| ui.tick()) {
                 dump();
+            }
+            if let Some(Err(e)) = with_ui(|ui| ui.claude_tick()) {
+                log::error(&format!("the Claude tile could not be drawn: {e}"));
             }
             SetTimer(Some(window), CLOCK_TIMER, crate::clock::until_next_minute(), None);
             LRESULT(0)

@@ -80,8 +80,15 @@ mod design {
     /// The Claude usage tile, measured on the earlier one at 125%: 239 pixels wide, the
     /// icon 40 pixels square 11 from the left, the row names from 62, the bars 55 by 6
     /// from 127, the percentages ending 15 from the right, the rows 22 apart, the text
-    /// 15 pixels (cap height 11).
-    pub const CLAUDE_TILE: f32 = 191.2;
+    /// 15 pixels (cap height 11). That is its width under the pointer; otherwise it is
+    /// narrower and shows the session only (199 pixels at 125%).
+    pub const CLAUDE_WIDE: f32 = 191.2;
+    pub const CLAUDE_TILE: f32 = 159.2;
+    /// The narrow tile's time left and notes: a little smaller than the row names.
+    pub const CLAUDE_SMALL: f32 = 11.2;
+    /// The narrow tile's bar, under the session's name (73 pixels at 125%: room is kept
+    /// for "%100" after it).
+    pub const CLAUDE_NARROW_BAR: f32 = 58.4;
     pub const CLAUDE_ICON: f32 = 32.0;
     pub const CLAUDE_PAD: f32 = 8.8;
     pub const CLAUDE_TEXT: f32 = 49.6;
@@ -116,6 +123,13 @@ const BAR_TINT: u8 = 0x80;
 const DOT_COLOUR: windows::UI::Color = windows::UI::Color { A: 0x50, R: 0xFF, G: 0x9F, B: 0x0A };
 /// The same, stronger, under the app in front.
 const ACTIVE_DOT_COLOUR: windows::UI::Color = windows::UI::Color { A: 0xD0, R: 0xFF, G: 0x9F, B: 0x0A };
+
+/// Where a line of the dock's typeface goes so that its capitals' middle is at `middle`:
+/// Inter's capitals stand 0.73 of the size above the line, which is 0.97 below the top of
+/// its box, so their middle is 0.605 of the size down.
+fn cap_top(middle: f32, size: f32) -> f32 {
+    (middle - 0.605 * size).round()
+}
 
 /// Icons are drawn at a size they are made in, so that they stay sharp: the one nearest to
 /// what the design asks for.
@@ -153,6 +167,13 @@ impl Metrics {
             dot: px(design::DOT),
         }
     }
+}
+
+/// The tiles that widen under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grow {
+    Media,
+    Claude,
 }
 
 /// What a cell of the dock is, and so what a click on it does.
@@ -278,6 +299,11 @@ pub struct Ui {
     /// The media tile widens under the pointer to show previous and next: whether it is
     /// wide now, by how much (window pixels), and what the bar's growing visuals follow.
     media_expanded: bool,
+    /// How much wider the media tile and the Claude tile are just now, and the bar with
+    /// them (their sum).
+    media_extra: f32,
+    claude_expanded: bool,
+    claude_extra: f32,
     extra: f32,
     growth: Option<windows::UI::Composition::CompositionPropertySet>,
     /// Where the apps and the tiles after them hang; it moves when the media tile widens.
@@ -331,6 +357,9 @@ impl Ui {
             media_buttons: Vec::new(),
             lead: 0.0,
             media_expanded: false,
+            media_extra: 0.0,
+            claude_expanded: false,
+            claude_extra: 0.0,
             extra: 0.0,
             growth: None,
             right: None,
@@ -425,22 +454,27 @@ impl Ui {
         let pill_width = 2.0 * m.inset + count * m.cell + (count - 1.0) * m.gap + tile_room + self.lead;
         let pill_left = ((self.window_width - pill_width) / 2.0).round();
 
-        // The bar grows with the media tile: "Extra" is how much wider it is just now. The
-        // bar stays centred, so half of it goes to each side.
+        // The bar grows with the media tile and the Claude tile: "Media" and "Claude" are how
+        // much wider each is just now. The bar stays centred, so half goes to each side.
         let growth = compositor.CreatePropertySet()?;
-        let extra = if self.media_expanded && self.media.is_some() { self.media_expand_width() } else { 0.0 };
-        self.media_expanded = extra > 0.0;
+        let media_extra = if self.media_expanded && self.media.is_some() { self.media_expand_width() } else { 0.0 };
+        let claude_extra = if self.claude_expanded && self.claude_expandable() { self.claude_expand_width() } else { 0.0 };
+        self.media_expanded = media_extra > 0.0;
+        self.claude_expanded = claude_extra > 0.0;
+        (self.media_extra, self.claude_extra) = (media_extra, claude_extra);
+        let extra = media_extra + claude_extra;
         self.extra = extra;
-        growth.InsertScalar(&HSTRING::from("Extra"), extra)?;
+        growth.InsertScalar(&HSTRING::from("Media"), media_extra)?;
+        growth.InsertScalar(&HSTRING::from("Claude"), claude_extra)?;
         self.growth = Some(growth.clone());
 
         let pill: ContainerVisual = compositor.CreateContainerVisual()?;
-        pill.SetSize(v2(pill_width + self.media_expand_width(), m.bar))?;
-        self.tie(&pill, "Offset", format!("Vector3({pill_left:.3} - p.Extra / 2, 0, 0)"))?;
+        pill.SetSize(v2(pill_width + self.media_expand_width() + self.claude_expand_width(), m.bar))?;
+        self.tie(&pill, "Offset", format!("Vector3({pill_left:.3} - (p.Media + p.Claude) / 2, 0, 0)"))?;
         // Attached to the screen edge: the shape runs past the bottom of the window, so only
         // the top corners are round.
         let tall = m.bar + m.corner;
-        self.gfx.growing(Some(&growth));
+        self.gfx.growing(Some((&growth, "(p.Media + p.Claude)")));
         let background = (
             self.gfx.glass(pill_width, m.bar, tall, m.corner),
             self.gfx.rounded_rect(pill_width, tall, m.corner, color(BAR_TINT, 0x1C, 0x1C, 0x20)),
@@ -450,10 +484,14 @@ impl Ui {
         pill.Children()?.InsertAtTop(&background.0?)?;
         pill.Children()?.InsertAtTop(&background.1?)?;
         pill.Children()?.InsertAtTop(&background.2?)?;
-        // The apps and everything after them move over as the media tile widens.
+        // The apps and everything after them move over as the media tile or the Claude tile
+        // widens; the Claude tile itself as the media tile does.
         let right = compositor.CreateContainerVisual()?;
-        self.tie(&right, "Offset", "Vector3(p.Extra, 0, 0)".to_owned())?;
+        self.tie(&right, "Offset", "Vector3(p.Media + p.Claude, 0, 0)".to_owned())?;
         pill.Children()?.InsertAtTop(&right)?;
+        let middle = compositor.CreateContainerVisual()?;
+        self.tie(&middle, "Offset", "Vector3(p.Media, 0, 0)".to_owned())?;
+        pill.Children()?.InsertAtTop(&middle)?;
         let (left_origin, right_origin) = (pill_left - extra / 2.0, pill_left + extra / 2.0);
 
         let mut cells = Vec::with_capacity(targets.len());
@@ -555,7 +593,7 @@ impl Ui {
         cells.push(Cell {
             target: Target::Media,
             left: left_origin + media_left,
-            width: media_width + extra,
+            width: media_width + media_extra,
             visual: media,
             plate: media_plate,
             mark: Mark::None,
@@ -567,11 +605,11 @@ impl Ui {
             let claude_left = media_left + media_width + tile_gap;
             let (claude, claude_plate) = self.claude_tile(claude_width)?;
             claude.SetOffset(v3(claude_left, self.tile_box().0))?;
-            right.Children()?.InsertAtTop(&claude)?;
+            middle.Children()?.InsertAtTop(&claude)?;
             cells.push(Cell {
                 target: Target::Claude,
-                left: right_origin + claude_left,
-                width: claude_width,
+                left: left_origin + media_extra + claude_left,
+                width: claude_width + claude_extra,
                 visual: claude,
                 plate: claude_plate,
                 mark: Mark::None,
@@ -968,6 +1006,17 @@ impl Ui {
         (design::CLAUDE_TILE * self.metrics.scale).round()
     }
 
+    /// How much wider the Claude tile gets under the pointer: back to the earlier tile's
+    /// width, with the week's row.
+    fn claude_expand_width(&self) -> f32 {
+        (design::CLAUDE_WIDE * self.metrics.scale).round() - self.claude_width()
+    }
+
+    /// Whether the Claude tile has more to show under the pointer: only with the usage.
+    fn claude_expandable(&self) -> bool {
+        matches!(self.claude, Some(crate::claude::State::Shown(_)))
+    }
+
     /// Turns the Claude usage tile on (with what it shows) or off (`None`).
     pub fn set_claude(&mut self, state: Option<crate::claude::State>) -> Result<()> {
         let was_on = self.claude.is_some();
@@ -980,6 +1029,9 @@ impl Ui {
             let entries = self.entries();
             return self.build(entries);
         }
+        if !self.claude_expandable() {
+            self.expand(Grow::Claude, false);
+        }
         self.draw_claude()
     }
 
@@ -987,21 +1039,42 @@ impl Ui {
         self.claude
     }
 
+    /// A minute went by: the time left on the Claude tile moves on.
+    pub fn claude_tick(&mut self) -> Result<()> {
+        if self.claude_expandable() {
+            self.draw_claude()?;
+        }
+        Ok(())
+    }
+
     /// The Claude usage tile; what is in it is drawn by `draw_claude`.
     fn claude_tile(&mut self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
-        let (tile, plate) = self.tile(width)?;
+        // Its background widens with the pointer on it.
+        self.gfx.growing(self.growth.as_ref().map(|growth| (growth, "p.Claude")));
+        let base = self.tile(width);
+        self.gfx.growing(None);
+        let (tile, plate) = base?;
+        let (top, height) = self.tile_box();
         let parts = self.gfx.compositor.CreateContainerVisual()?;
-        parts.SetSize(v2(width, self.tile_box().1))?;
+        parts.SetSize(v2(width, height))?;
+        // Nothing in it is ever seen outside the tile, also while it widens or narrows.
+        let radius = (self.metrics.corner - top).max(4.0);
+        self.gfx.growing(self.growth.as_ref().map(|growth| (growth, "p.Claude")));
+        let shape = self.gfx.rounded_geometry(width, height, radius);
+        self.gfx.growing(None);
+        parts.SetClip(&self.gfx.compositor.CreateGeometricClipWithGeometry(&shape?)?)?;
         tile.Children()?.InsertAtTop(&parts)?;
         self.claude_parts = Some(parts);
         self.draw_claude()?;
         Ok((tile, plate))
     }
 
-    /// Draws the Claude usage into its tile: Claude's icon, then a row each for the session
-    /// and the week (name, bar, percentage). When the usage cannot be shown, the rows keep
-    /// a dash; when Claude Code has to be opened (or while asking again after a click), a
-    /// short note takes their place.
+    /// Draws the Claude usage into its tile. Narrow: Claude's icon, the session's name and
+    /// time left over its bar and percentage. Widened under the pointer: the earlier tile's
+    /// two rows, the session and the week (name, bar, percentage), which fade in at the end
+    /// of the widening as the narrow ones fade out. When the usage cannot be shown the
+    /// narrow rows keep a dash; when Claude Code has to be opened (or while asking again
+    /// after a click), a short note takes their place.
     fn draw_claude(&mut self) -> Result<()> {
         use crate::claude::State;
         let (Some(container), Some(state)) = (self.claude_parts.clone(), self.claude) else { return Ok(()) };
@@ -1009,6 +1082,7 @@ impl Ui {
         let px = |units: f32| (units * m.scale).round();
         let height = self.tile_box().1;
         let width = self.claude_width();
+        let full = self.claude_expand_width().max(1.0);
         let children = container.Children()?;
         children.RemoveAll()?;
         let compositor = self.gfx.compositor.clone();
@@ -1030,10 +1104,7 @@ impl Ui {
         icon.SetOffset(v3(px(design::CLAUDE_PAD), ((height - size) / 2.0).round()))?;
         children.InsertAtTop(&icon)?;
 
-        // Inter's capitals stand 0.73 of the size above the line, which is 0.97 below the
-        // top of its box: their middle is 0.605 of the size down.
-        let font = design::CLAUDE_FONT * m.scale;
-        let top_for = |middle: f32| (middle - 0.605 * font).round();
+        let (font, small) = (design::CLAUDE_FONT * m.scale, design::CLAUDE_SMALL * m.scale);
         let white = color(0xFF, 0xF5, 0xF5, 0xF7);
         let note = match state {
             State::Expired | State::SignedOut => Some(words::open_claude_code()),
@@ -1041,10 +1112,10 @@ impl Ui {
             _ => None,
         };
         if let Some(note) = note {
-            let room = width - px(design::CLAUDE_TEXT) - px(design::CLAUDE_END);
-            let text = self.gfx.text_within(note, crate::gfx::UI_FONT, font, 400, SECONDARY_TEXT, Some(room))?;
+            let room = width - px(design::CLAUDE_TEXT) - px(design::CLAUDE_PAD);
+            let text = self.gfx.text_within(note, crate::gfx::UI_FONT, small, 400, SECONDARY_TEXT, Some(room))?;
             let label = self.gfx.label(&text)?;
-            label.SetOffset(v3(px(design::CLAUDE_TEXT), top_for(height / 2.0)))?;
+            label.SetOffset(v3(px(design::CLAUDE_TEXT), cap_top(height / 2.0, small)))?;
             children.InsertAtTop(&label)?;
             return Ok(());
         }
@@ -1053,41 +1124,83 @@ impl Ui {
             _ => None,
         };
         let step = px(design::CLAUDE_ROWS);
-        let (bar, thickness) = (px(design::CLAUDE_BAR), px(design::CLAUDE_BAR_HEIGHT));
-        let rows = [(words::session(), usage.map(|usage| usage.session)), (words::weekly(), usage.map(|usage| usage.weekly))];
-        for (row, (name, limit)) in rows.into_iter().enumerate() {
-            let middle = height / 2.0 + (row as f32 - 0.5) * step;
-            let text = self.gfx.text(name, crate::gfx::UI_FONT, font, 500, white)?;
-            let label = self.gfx.label(&text)?;
-            label.SetOffset(v3(px(design::CLAUDE_TEXT), top_for(middle)))?;
-            children.InsertAtTop(&label)?;
+        let (upper, lower) = (height / 2.0 - step / 2.0, height / 2.0 + step / 2.0);
+        let percent = |limit: Option<crate::claude::Limit>| match limit {
+            Some(limit) => words::percent(limit.used.round() as u32),
+            None => "—".to_owned(),
+        };
 
-            let bar_top = (middle - thickness / 2.0).round();
-            let track = self.gfx.rounded_rect(bar, thickness, thickness / 2.0, color(0x26, 0xFF, 0xFF, 0xFF))?;
-            track.SetOffset(v3(px(design::CLAUDE_BAR_LEFT), bar_top))?;
-            children.InsertAtTop(&track)?;
-            if let Some(limit) = limit.filter(|limit| limit.used > 0.0) {
-                let colour = match limit.used {
-                    used if used >= 90.0 => USAGE_RED,
-                    used if used >= 75.0 => USAGE_ORANGE,
-                    _ => USAGE_GREEN,
-                };
-                // Rounded at its end, and kept inside the track's rounded shape.
-                let filled = (bar * limit.used / 100.0).max(1.0);
-                let fill = self.gfx.rounded_rect(filled, thickness, (thickness / 2.0).min(filled / 2.0), colour)?;
-                fill.SetOffset(v3(px(design::CLAUDE_BAR_LEFT), bar_top))?;
-                fill.SetClip(&compositor.CreateGeometricClipWithGeometry(&self.gfx.rounded_geometry(bar, thickness, thickness / 2.0)?)?)?;
-                children.InsertAtTop(&fill)?;
+        // Narrow: the session only.
+        let narrow = compositor.CreateContainerVisual()?;
+        narrow.SetSize(v2(width + full, height))?;
+        children.InsertAtTop(&narrow)?;
+        self.tie(&narrow, "Opacity", format!("1 - Clamp(p.Claude / {full:.3} / 0.45, 0, 1)"))?;
+        let session = usage.map(|usage| usage.session);
+        self.claude_text(&narrow, words::session(), font, 500, white, upper, None)?;
+        if let Some(resets) = session.and_then(|limit| limit.resets) {
+            let left = words::time_left(resets - crate::claude::now_seconds());
+            self.claude_text(&narrow, &left, small, 400, SECONDARY_TEXT, upper, Some(width))?;
+        }
+        self.usage_bar(&narrow, px(design::CLAUDE_TEXT), lower, px(design::CLAUDE_NARROW_BAR), session)?;
+        self.claude_text(&narrow, &percent(session), font, 600, white, lower, Some(width))?;
+
+        // Widened: both rows, as on the earlier tile.
+        if let Some(usage) = usage {
+            let wide = compositor.CreateContainerVisual()?;
+            wide.SetSize(v2(width + full, height))?;
+            children.InsertAtTop(&wide)?;
+            self.tie(&wide, "Opacity", format!("Clamp((p.Claude / {full:.3} - 0.45) / 0.55, 0, 1)"))?;
+            for (name, limit, middle) in [(words::session(), usage.session, upper), (words::weekly(), usage.weekly, lower)] {
+                self.claude_text(&wide, name, font, 500, white, middle, None)?;
+                self.usage_bar(&wide, px(design::CLAUDE_BAR_LEFT), middle, px(design::CLAUDE_BAR), Some(limit))?;
+                self.claude_text(&wide, &percent(Some(limit)), font, 600, white, middle, Some(width))?;
             }
+        }
+        Ok(())
+    }
 
-            let value = match limit {
-                Some(limit) => words::percent(limit.used.round() as u32),
-                None => "—".to_owned(),
+    /// A line of the Claude tile with its capitals' middle at `middle`: from the text
+    /// column, or (with the tile's narrow width) ending at the tile's end, which moves as
+    /// the tile widens.
+    fn claude_text(&self, into: &ContainerVisual, text: &str, size: f32, weight: i32, colour: windows::UI::Color, middle: f32, ending: Option<f32>) -> Result<()> {
+        let px = |units: f32| (units * self.metrics.scale).round();
+        let text = self.gfx.text(text, crate::gfx::UI_FONT, size, weight, colour)?;
+        let label = self.gfx.label(&text)?;
+        let top = cap_top(middle, size);
+        match ending {
+            None => label.SetOffset(v3(px(design::CLAUDE_TEXT), top))?,
+            Some(width) => {
+                let left = (width - px(design::CLAUDE_END) - text.width).round();
+                label.SetOffset(v3(left, top))?;
+                self.tie(&label, "Offset", format!("Vector3({left:.3} + p.Claude, {top:.3}, 0)"))?;
+            }
+        }
+        into.Children()?.InsertAtTop(&label)?;
+        Ok(())
+    }
+
+    /// A usage bar: a faint track, filled as far as the limit is used (green, orange from
+    /// 75%, red from 90%), rounded at the ends.
+    fn usage_bar(&self, into: &ContainerVisual, left: f32, middle: f32, length: f32, limit: Option<crate::claude::Limit>) -> Result<()> {
+        let thickness = (design::CLAUDE_BAR_HEIGHT * self.metrics.scale).round();
+        let top = (middle - thickness / 2.0).round();
+        let children = into.Children()?;
+        let track = self.gfx.rounded_rect(length, thickness, thickness / 2.0, color(0x26, 0xFF, 0xFF, 0xFF))?;
+        track.SetOffset(v3(left, top))?;
+        children.InsertAtTop(&track)?;
+        if let Some(limit) = limit.filter(|limit| limit.used > 0.0) {
+            let colour = match limit.used {
+                used if used >= 90.0 => USAGE_RED,
+                used if used >= 75.0 => USAGE_ORANGE,
+                _ => USAGE_GREEN,
             };
-            let text = self.gfx.text(&value, crate::gfx::UI_FONT, font, 600, white)?;
-            let label = self.gfx.label(&text)?;
-            label.SetOffset(v3((width - px(design::CLAUDE_END) - text.width).round(), top_for(middle)))?;
-            children.InsertAtTop(&label)?;
+            // Rounded at its end, and kept inside the track's rounded shape.
+            let filled = (length * limit.used / 100.0).max(1.0);
+            let fill = self.gfx.rounded_rect(filled, thickness, (thickness / 2.0).min(filled / 2.0), colour)?;
+            fill.SetOffset(v3(left, top))?;
+            let shape = self.gfx.rounded_geometry(length, thickness, thickness / 2.0)?;
+            fill.SetClip(&self.gfx.compositor.CreateGeometricClipWithGeometry(&shape)?)?;
+            children.InsertAtTop(&fill)?;
         }
         Ok(())
     }
@@ -1117,7 +1230,7 @@ impl Ui {
     fn media_tile(&mut self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
         // Its background widens with the pointer on it; what is in it is placed by
         // `draw_media`.
-        self.gfx.growing(self.growth.as_ref());
+        self.gfx.growing(self.growth.as_ref().map(|growth| (growth, "p.Media")));
         let base = self.tile(width);
         self.gfx.growing(None);
         let (tile, plate) = base?;
@@ -1126,7 +1239,7 @@ impl Ui {
         parts.SetSize(v2(width, height))?;
         // Nothing in it is ever seen outside the tile, also while it widens or narrows.
         let radius = (self.metrics.corner - top).max(4.0);
-        self.gfx.growing(self.growth.as_ref());
+        self.gfx.growing(self.growth.as_ref().map(|growth| (growth, "p.Media")));
         let shape = self.gfx.rounded_geometry(width, height, radius);
         self.gfx.growing(None);
         parts.SetClip(&self.gfx.compositor.CreateGeometricClipWithGeometry(&shape?)?)?;
@@ -1180,7 +1293,7 @@ impl Ui {
         let middle = ((height - circle) / 2.0).round();
         let group = compositor.CreateContainerVisual()?;
         group.SetSize(v2(circle, circle))?;
-        self.tie(&group, "Offset", format!("Vector3({circle_left:.3} + p.Extra / 2, {middle:.3}, 0)"))?;
+        self.tie(&group, "Offset", format!("Vector3({circle_left:.3} + p.Media / 2, {middle:.3}, 0)"))?;
         children.InsertAtTop(&group)?;
         // As on the earlier tile: a faint circle with nothing to play, a clear one (22%
         // white, measured) while there is.
@@ -1208,10 +1321,10 @@ impl Ui {
                 let label = sign(code, px(10.0), centre)?;
                 let strength = if can { 0.9 } else { 0.35 };
                 label.SetOpacity(0.0)?;
-                self.tie(&label, "Opacity", format!("{strength:.3} * Clamp((p.Extra / {full:.3} - 0.45) / 0.55, 0, 1)"))?;
+                self.tie(&label, "Opacity", format!("{strength:.3} * Clamp((p.Media / {full:.3} - 0.45) / 0.55, 0, 1)"))?;
                 if follows_end {
                     let place = label.Offset()?;
-                    self.tie(&label, "Offset", format!("Vector3({:.3} + p.Extra - {full:.3}, {:.3}, 0)", place.X, place.Y))?;
+                    self.tie(&label, "Offset", format!("Vector3({:.3} + p.Media - {full:.3}, {:.3}, 0)", place.X, place.Y))?;
                 }
                 children.InsertAtTop(&label)?;
             }
@@ -1248,7 +1361,7 @@ impl Ui {
                 self.tie(
                     &line,
                     "Scale",
-                    format!("Vector3(({width:.3} + p.Extra) / {width:.3}, {thin:.4} + (1 - {thin:.4}) * p.Extra / {full:.3}, 1)"),
+                    format!("Vector3(({width:.3} + p.Media) / {width:.3}, {thin:.4} + (1 - {thin:.4}) * p.Media / {full:.3}, 1)"),
                 )?;
                 line.SetClip(&compositor.CreateGeometricClipWithGeometry(&self.gfx.rounded_geometry(width, height, radius)?)?)?;
                 let fraction = (crate::media::expected(now) / now.length).clamp(0.0, 1.0) as f32;
@@ -1279,7 +1392,8 @@ impl Ui {
     }
 
     /// Ties a property of `object` to the bar's growth with a compositor expression in which
-    /// `p.Extra` is how much wider the media tile is just now.
+    /// `p.Media` and `p.Claude` are how much wider the media tile and the Claude tile are
+    /// just now.
     fn tie(&self, object: &impl Interface, property: &str, expression: String) -> Result<()> {
         let Some(growth) = &self.growth else { return Ok(()) };
         let object: windows::UI::Composition::CompositionObject = object.cast()?;
@@ -1292,30 +1406,67 @@ impl Ui {
         self.media_expanded
     }
 
+    pub fn claude_expanded(&self) -> bool {
+        self.claude_expanded
+    }
+
+    /// Whether a tile widens under the pointer.
+    pub fn expanded(&self, which: Grow) -> bool {
+        match which {
+            Grow::Media => self.media_expanded,
+            Grow::Claude => self.claude_expanded,
+        }
+    }
+
     /// Widens the media tile (or narrows it back), the bar with it. Only while something
     /// plays. Returns whether anything changed.
     pub fn expand_media(&mut self, expand: bool) -> bool {
-        let expand = expand && self.media.is_some();
-        if expand == self.media_expanded {
+        self.expand(Grow::Media, expand)
+    }
+
+    /// Widens a tile under the pointer (or narrows it back), the bar with it: the media tile
+    /// only while something plays, the Claude tile only while it has the usage to show.
+    /// Returns whether anything changed.
+    pub fn expand(&mut self, which: Grow, expand: bool) -> bool {
+        let (target, allowed, expanded, current, full) = match which {
+            Grow::Media => (Target::Media, self.media.is_some(), self.media_expanded, self.media_extra, self.media_expand_width()),
+            Grow::Claude => (Target::Claude, self.claude_expandable(), self.claude_expanded, self.claude_extra, self.claude_expand_width()),
+        };
+        let expand = expand && allowed;
+        if expand == expanded {
             return false;
         }
         let Some(growth) = self.growth.clone() else { return false };
-        let to = if expand { self.media_expand_width() } else { 0.0 };
-        let delta = to - self.extra;
-        // Where things are from now on, for the pointer; the eye follows in a moment.
+        let Some(tile_left) = self.cells.iter().find(|cell| cell.target == target).map(|cell| cell.left) else { return false };
+        let to = if expand { full } else { 0.0 };
+        let delta = to - current;
+        // Where things are from now on, for the pointer; the eye follows in a moment. The
+        // bar stays centred: what is left of the tile moves left by half, what is right of
+        // it moves right by half.
         for cell in &mut self.cells {
-            match &cell.target {
-                Target::Start | Target::Search => cell.left -= delta / 2.0,
-                Target::Media => {
-                    cell.left -= delta / 2.0;
-                    cell.width += delta;
-                }
-                _ => cell.left += delta / 2.0,
+            if cell.target == target {
+                cell.left -= delta / 2.0;
+                cell.width += delta;
+            } else if cell.left < tile_left {
+                cell.left -= delta / 2.0;
+            } else {
+                cell.left += delta / 2.0;
             }
         }
         self.pill_left -= delta / 2.0;
-        self.extra = to;
-        self.media_expanded = expand;
+        self.extra += delta;
+        let property = match which {
+            Grow::Media => {
+                self.media_extra = to;
+                self.media_expanded = expand;
+                "Media"
+            }
+            Grow::Claude => {
+                self.claude_extra = to;
+                self.claude_expanded = expand;
+                "Claude"
+            }
+        };
         let compositor = &self.gfx.compositor;
         let motion = compositor.CreateScalarKeyFrameAnimation().and_then(|motion| {
             let ease = compositor.CreateCubicBezierEasingFunction(v2(0.2, 0.8), v2(0.2, 1.0))?;
@@ -1324,7 +1475,7 @@ impl Ui {
             Ok(motion)
         });
         if let Ok(motion) = motion {
-            let _ = growth.StartAnimation(&HSTRING::from("Extra"), &motion);
+            let _ = growth.StartAnimation(&HSTRING::from(property), &motion);
         }
         true
     }

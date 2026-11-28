@@ -104,7 +104,9 @@ pub struct Gfx {
     pub root: ContainerVisual,
     /// While set, what is drawn grows in width with this property set's "Extra" (a tile
     /// that widens under the pointer, and the bar around it).
-    growth: std::cell::RefCell<Option<windows::UI::Composition::CompositionPropertySet>>,
+    /// While set: the property set things grow with, and the expression (over it, as `p`)
+    /// of how much wider they are just now.
+    growth: std::cell::RefCell<Option<(windows::UI::Composition::CompositionPropertySet, String)>>,
 }
 
 impl Gfx {
@@ -155,9 +157,10 @@ impl Gfx {
         Ok(Gfx { _queue: queue, _target: target, _d2d: d2d, graphics, text, font, compositor, root, growth: Default::default() })
     }
 
-    /// From now on (until `None`), what is drawn grows in width with `with`'s "Extra".
-    pub fn growing(&self, with: Option<&windows::UI::Composition::CompositionPropertySet>) {
-        *self.growth.borrow_mut() = with.cloned();
+    /// From now on (until `None`), what is drawn grows in width by an expression over a
+    /// property set (named `p` in it), such as "p.Media".
+    pub fn growing(&self, with: Option<(&windows::UI::Composition::CompositionPropertySet, &str)>) {
+        *self.growth.borrow_mut() = with.map(|(set, extra)| (set.clone(), extra.to_owned()));
     }
 
     /// Gives `object` its size, and if things grow just now, ties its width to the growth.
@@ -169,10 +172,10 @@ impl Gfx {
         } else if let Ok(geometry) = object.cast::<CompositionRoundedRectangleGeometry>() {
             geometry.SetSize(size)?;
         }
-        let Some(growth) = self.growth.borrow().clone() else { return Ok(()) };
+        let Some((growth, extra)) = self.growth.borrow().clone() else { return Ok(()) };
         let tie = self
             .compositor
-            .CreateExpressionAnimationWithExpression(&windows::core::HSTRING::from(format!("Vector2({width:.3} + p.Extra, {height:.3})")))?;
+            .CreateExpressionAnimationWithExpression(&windows::core::HSTRING::from(format!("Vector2({width:.3} + {extra}, {height:.3})")))?;
         tie.SetReferenceParameter(&windows::core::HSTRING::from("p"), &growth)?;
         object.StartAnimation(&windows::core::HSTRING::from("Size"), &tie)
     }
