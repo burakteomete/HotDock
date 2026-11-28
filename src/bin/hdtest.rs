@@ -917,6 +917,26 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         sleep(300);
         probe::capture([rect.left, rect.top, rect.right, rect.bottom], &run.folder.join("settings-dock.bmp"));
         run.check("settings", "a click in the side menu did not reach the page", dock_page.is_some());
+        // A setting goes to the dock and into settings.json (half a second later): on the
+        // Davranış page, "Dock'u kilitle" is turned on, checked, and turned off again.
+        let saved_lock = || -> Option<bool> {
+            let text = std::fs::read_to_string(paths::data_dir().join("settings.json")).ok()?;
+            let value: Value = serde_json::from_str(&text).ok()?;
+            value["prefs"]["behaviour.lock"].as_bool()
+        };
+        click(rect.left + (73.0 * scale) as i32, rect.top + (247.0 * scale) as i32);
+        let behaviour = wait_until(3000, || logged("Settings page shown: behaviour").is_some());
+        sleep(300);
+        let was = saved_lock().unwrap_or(false);
+        let lock = (rect.left + (1050.0 * scale) as i32, rect.top + (278.0 * scale) as i32);
+        click(lock.0, lock.1);
+        let saved = wait_until(3000, || saved_lock() == Some(!was));
+        probe::capture([rect.left, rect.top, rect.right, rect.bottom], &run.folder.join("settings-behaviour.bmp"));
+        click(lock.0, lock.1);
+        let restored = wait_until(3000, || saved_lock() == Some(was));
+        run.check("settings", "a setting changed on a page was not saved", behaviour.is_some() && saved.is_some());
+        run.check("settings", "the setting could not be put back", restored.is_some());
+        scene["savedAfterMs"] = json!(saved);
         // So do the keys: Esc closes the window.
         press_escape();
         let mut closed = wait_until(3000, || find().is_none());

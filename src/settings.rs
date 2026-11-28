@@ -16,6 +16,10 @@ pub struct Settings {
     /// Whether the Claude usage tile is on (off unless the user turns it on).
     #[serde(default)]
     pub claude_usage: bool,
+    /// What the settings window's pages set, by name (`behaviour.hide`, `themes.accent`, …).
+    /// The dock reads the ones it uses; the rest wait here for the features they belong to.
+    #[serde(default)]
+    pub prefs: serde_json::Map<String, serde_json::Value>,
 }
 
 fn file() -> std::path::PathBuf {

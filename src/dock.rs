@@ -254,6 +254,8 @@ thread_local! {
     /// The dock's contents. Only the window's thread touches it.
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     static PINS: RefCell<Vec<Pin>> = const { RefCell::new(Vec::new()) };
+    /// What the settings window's pages set (see `settings::Settings::prefs`).
+    static PREFS: RefCell<serde_json::Map<String, serde_json::Value>> = RefCell::new(serde_json::Map::new());
 }
 static WINDOW_WIDTH: AtomicI32 = AtomicI32::new(0);
 static WINDOW_DPI: AtomicU32 = AtomicU32::new(96);
@@ -349,6 +351,9 @@ fn watch_windows() {
 fn load_pins() -> Vec<Pin> {
     let saved = crate::settings::load();
     CLAUDE_SAVED.store(saved.as_ref().is_some_and(|saved| saved.claude_usage), Ordering::SeqCst);
+    if let Some(saved) = &saved {
+        PREFS.with(|prefs| *prefs.borrow_mut() = saved.prefs.clone());
+    }
     match saved {
         Some(saved) if saved.import_version >= crate::import::VERSION => saved.pins,
         _ => {
@@ -358,6 +363,7 @@ fn load_pins() -> Vec<Pin> {
                 import_version: crate::import::VERSION,
                 pins: pins.clone(),
                 claude_usage: CLAUDE_SAVED.load(Ordering::SeqCst),
+                prefs: PREFS.with(|prefs| prefs.borrow().clone()),
             });
             pins
         }
@@ -374,7 +380,50 @@ fn save_settings() {
         import_version: crate::import::VERSION,
         pins,
         claude_usage: CLAUDE_SAVED.load(Ordering::SeqCst),
+        prefs: PREFS.with(|prefs| prefs.borrow().clone()),
     });
+}
+
+/// Writes the settings that changed in the settings window, half a second after the last
+/// change (moving a slider changes it many times).
+const SAVE_TIMER: usize = 12;
+static SAVE_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Everything the settings window shows: what its pages set, and what the dock keeps itself.
+pub fn prefs() -> serde_json::Map<String, serde_json::Value> {
+    let mut all = PREFS.with(|prefs| prefs.borrow().clone());
+    all.insert("claude".into(), serde_json::Value::Bool(CLAUDE_SAVED.load(Ordering::SeqCst)));
+    all
+}
+
+/// The pinned apps, as the settings window lists them: name and program.
+pub fn pinned_apps() -> Vec<(String, String)> {
+    PINS.with(|pins| pins.borrow().iter().map(|pin| (pin.name.clone(), pin.exe.clone())).collect())
+}
+
+/// A setting changed in the settings window. Where the dock knows it, it takes effect now.
+pub fn set_pref(key: &str, value: serde_json::Value) {
+    let window = HWND(DOCK_WINDOW.load(Ordering::SeqCst) as _);
+    if key == "claude" {
+        if value.as_bool().unwrap_or(false) != CLAUDE_SAVED.load(Ordering::SeqCst) {
+            toggle_claude(window);
+        }
+        return;
+    }
+    PREFS.with(|prefs| prefs.borrow_mut().insert(key.to_string(), value));
+    SAVE_PENDING.store(true, Ordering::SeqCst);
+    unsafe {
+        SetTimer(Some(window), SAVE_TIMER, 500, None);
+    }
+}
+
+fn save_if_pending(window: HWND) {
+    unsafe {
+        let _ = KillTimer(Some(window), SAVE_TIMER);
+    }
+    if SAVE_PENDING.swap(false, Ordering::SeqCst) {
+        save_settings();
+    }
 }
 
 /// A drag ended (or was cut short): keep the order the pins were left in.
@@ -1241,6 +1290,7 @@ fn clean_up(window: HWND) {
             SHAppBarMessage(ABM_REMOVE, &mut data);
         }
     }
+    save_if_pending(window);
     panels::restore_moved();
     crate::status::stop();
     crate::claude::stop();
@@ -1324,6 +1374,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 }
                 None => {}
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == SAVE_TIMER => {
+            save_if_pending(window);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIP_TIMER => {

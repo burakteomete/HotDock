@@ -243,9 +243,18 @@ fn arrived(window: HWND, text: &str) {
     let Ok(message) = serde_json::from_str::<serde_json::Value>(text) else { return };
     match message["kind"].as_str().unwrap_or("") {
         "ready" => {
-            let opened = HOST.with(|host| host.borrow().as_ref().map(|host| host.opened.elapsed().as_millis()));
-            if let Some(ms) = opened {
+            let found = HOST.with(|host| host.borrow().as_ref().map(|host| (host.opened.elapsed().as_millis(), host.webview.clone())));
+            if let Some((ms, webview)) = found {
                 log::info(&format!("Settings page ready after {ms} ms."));
+                if let Some(webview) = webview {
+                    let state = serde_json::json!({ "kind": "state", "prefs": crate::dock::prefs(), "facts": facts() });
+                    webview::post(&webview, &state.to_string());
+                }
+            }
+        }
+        "set" => {
+            if let Some(key) = message["key"].as_str() {
+                crate::dock::set_pref(key, message["value"].clone());
             }
         }
         "shown" => log::info(&format!("Settings page shown: {}.", message["page"].as_str().unwrap_or("?"))),
@@ -269,6 +278,46 @@ fn arrived(window: HWND, text: &str) {
         }
         _ => {}
     }
+}
+
+/// What the pages show but do not set: HotDock's version, the screens, the pinned apps.
+fn facts() -> serde_json::Value {
+    let apps: Vec<serde_json::Value> = crate::dock::pinned_apps()
+        .into_iter()
+        .map(|(name, exe)| {
+            let program = std::path::Path::new(&exe).file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+            serde_json::json!({ "name": name, "exe": program })
+        })
+        .collect();
+    serde_json::json!({ "version": env!("CARGO_PKG_VERSION"), "screens": screens(), "apps": apps })
+}
+
+/// Every screen: place and size in pixels, scale in percent, refresh rate, whether main.
+fn screens() -> Vec<serde_json::Value> {
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS, HDC, HMONITOR, MONITORINFOEXW};
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, found: LPARAM) -> windows::core::BOOL {
+        let found = unsafe { &mut *(found.0 as *mut Vec<serde_json::Value>) };
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if !unsafe { GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO) }.as_bool() {
+            return true.into();
+        }
+        let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
+        let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
+        let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+        let hz = if unsafe { EnumDisplaySettingsW(PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode) }.as_bool() { mode.dmDisplayFrequency } else { 0 };
+        let r = info.monitorInfo.rcMonitor;
+        found.push(serde_json::json!({
+            "x": r.left, "y": r.top, "width": r.right - r.left, "height": r.bottom - r.top,
+            "scale": (dpi_x * 100 + 48) / 96, "hz": hz, "primary": info.monitorInfo.dwFlags & 1 == 1,
+        }));
+        true.into()
+    }
+    let mut found: Vec<serde_json::Value> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut found as *mut Vec<serde_json::Value> as isize));
+    }
+    found
 }
 
 /// The scale of the main screen and its work area.

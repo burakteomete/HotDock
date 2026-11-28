@@ -88,3 +88,77 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 .soon b { color: #F5F5F7; font-size: 16px; }
 
 @media (prefers-reduced-motion: reduce) { .logo:hover img { animation: none; } .sw, .sw span { transition: none; } }
+
+/* ---------------------------------------------------------------- page parts */
+.seg { display: flex; background: #1C1C20; border-radius: 9px; padding: 3px; gap: 2px; }
+.seg button { min-height: 30px; padding: 0 11px; border-radius: 7px; border: 0; font-size: 12px; font-weight: 600; background: transparent; }
+.seg button[aria-pressed="true"] { background: #0A6CD9; }
+.seg button:not([aria-pressed="true"]):hover { background: #2E2E34; }
+.chip { font-size: 11px; font-weight: 600; color: #C7C7CC; background: #34343B; border-radius: 6px; padding: 3px 7px; }
+.chip.warn { color: #FFB340; }
+.dim { opacity: 0.45; }
+.note { margin-top: 8px; font-size: 12px; line-height: 1.45; color: #FFB340; }
+.note a { color: #FFB340; }
+.notice { margin-bottom: 12px; background: rgba(255,159,10,0.12); box-shadow: inset 0 0 0 1px rgba(255,159,10,0.35); border-radius: 12px; padding: 11px 14px; font-size: 13px; line-height: 1.45; color: #FFD08A; }
+.notice a { color: #FFD08A; font-weight: 600; }
+.swatch-dot { width: 28px; height: 28px; border-radius: 14px; border: 2px solid #3A3A41; padding: 0; }
+.swatch-dot[aria-pressed="true"] { border-color: #F5F5F7; }
+.plus { position: relative; width: 28px; height: 28px; border-radius: 14px; border: 2px dashed #5A5A63; display: flex; align-items: center; justify-content: center; font-size: 17px; font-weight: 500; color: #C7C7CC; cursor: pointer; }
+.plus:hover { border-color: #8E8E96; color: #FFFFFF; }
+.plus input, .swatch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
+.plus:focus-within, .swatch:focus-within { outline: 2px solid #0A84FF; outline-offset: 2px; }
+
+/* Davranış: the little scene that shows what auto-hide does. */
+.scene { position: relative; height: 118px; border-radius: 12px; overflow: hidden; background: linear-gradient(160deg, #F0A060 0%, #D9774A 55%, #8A5A78 100%); margin: 12px 0 2px; }
+.scene .win { position: absolute; left: 16%; right: 16%; top: 12px; border-radius: 7px; background: #2A2A30; box-shadow: 0 6px 16px rgba(0,0,0,0.25); transition: bottom 320ms cubic-bezier(.2,.8,.2,1); }
+.scene .win::before { content: ""; display: block; height: 12px; border-radius: 7px 7px 0 0; background: #34343B; }
+.scene .bar { position: absolute; left: 50%; bottom: 0; width: 62%; height: 18px; border-radius: 9px 9px 0 0; background: rgba(28,28,32,0.72); box-shadow: inset 0 1px 0 rgba(255,255,255,0.32); transition: transform 320ms cubic-bezier(.2,.8,.2,1); }
+
+/* Ekranlar: the screens as they stand. */
+.mapbox { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 30px 20px; }
+.map { position: relative; }
+.mon { position: absolute; border: 0; padding: 0; border-radius: 8px; background: linear-gradient(160deg, #3A3A41, #2C2C32); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.10); display: flex; align-items: center; justify-content: center; font-size: 30px; font-weight: 700; color: rgba(245,245,247,0.85); }
+.mon[aria-pressed="true"] { box-shadow: 0 0 0 2px #0A84FF; }
+.mon .dk { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); height: 12px; border-radius: 6px 6px 0 0; background: rgba(10,10,12,0.7); box-shadow: inset 0 1px 0 rgba(255,255,255,0.25); display: flex; align-items: center; gap: 3px; padding: 0 5px; }
+.mon .dk i { width: 6px; height: 6px; border-radius: 2px; background: #C7C7CC; }
+.mon .dk b { width: 14px; height: 7px; border-radius: 2px; background: rgba(255,255,255,0.22); }
+.screeninfo { width: 270px; flex: none; border-left: 1px solid #323238; padding: 20px 18px; display: flex; flex-direction: column; gap: 6px; }
+
+/* Temalar: the ready-made looks. */
+.presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.preset { border: 0; padding: 0; text-align: left; background: #26262B; border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.06); }
+.preset[aria-pressed="true"] { box-shadow: 0 0 0 2px #0A84FF; }
+.preset .wall { height: 92px; position: relative; background: linear-gradient(160deg, #F0A060 0%, #D9774A 55%, #8A5A78 100%); }
+.mini { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); height: 24px; border-radius: 12px 12px 0 0; display: flex; align-items: center; gap: 5px; padding: 0 8px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.3); }
+.mini i { position: relative; width: 12px; height: 12px; border-radius: 3px; }
+.mini i::after { content: ""; position: absolute; left: 4px; bottom: -5px; width: 4px; height: 2px; border-radius: 1px; background: var(--dot); }
+.mini b { width: 26px; height: 16px; border-radius: 5px; background: rgba(0,0,0,0.14); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.16); }
+.preset .txt { padding: 10px 12px 12px; }
+.preset .txt b { display: block; font-size: 14px; font-weight: 600; }
+.preset .txt span { display: block; font-size: 12px; line-height: 1.4; color: #A1A1A6; margin-top: 3px; }
+
+/* Uygulama renkleri */
+.pv { position: relative; height: 150px; border-radius: 12px; overflow: hidden; background: linear-gradient(160deg, #F0A060 0%, #D9774A 55%, #8A5A78 100%); margin: 4px 0 12px; }
+.pv .win { position: absolute; left: 0; right: 0; top: 0; bottom: 28px; transition: background 160ms ease; }
+.pv .win::before { content: ""; display: block; height: 14px; background: rgba(255,255,255,0.06); }
+.pv .back { position: absolute; left: 0; right: 0; bottom: 0; height: 28px; transition: background 160ms ease; }
+.pv .pill { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); height: 24px; border-radius: 12px 12px 0 0; display: flex; align-items: center; gap: 5px; padding: 0 9px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.28); transition: background 160ms ease; }
+.pv .pill i { width: 12px; height: 12px; border-radius: 3px; background: rgba(245,245,247,0.75); }
+.pv .pill b { width: 26px; height: 16px; border-radius: 5px; background: rgba(0,0,0,0.16); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.16); }
+.app { cursor: pointer; margin: 0 -10px; padding: 9px 10px; border-radius: 10px; border-bottom: 0; }
+.app:hover { background: #2E2E34; }
+.app[aria-selected="true"] { background: #34343B; }
+.ico { flex: none; width: 28px; height: 28px; border-radius: 7px; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; color: #FFFFFF; }
+.colh { width: 36px; text-align: center; font-size: 11px; font-weight: 600; color: #A1A1A6; }
+.swatch { position: relative; flex: none; width: 36px; height: 26px; border-radius: 7px; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22); cursor: pointer; }
+.x { flex: none; width: 28px; height: 28px; border-radius: 8px; border: 0; background: transparent; color: #8E8E96; font-size: 16px; line-height: 1; }
+.x:hover { background: #3A3A41; color: #FFFFFF; }
+.pick { position: absolute; left: 0; right: 0; bottom: 46px; background: #2E2E34; border-radius: 12px; padding: 6px; box-shadow: 0 10px 30px rgba(0,0,0,0.45), inset 0 0 0 1px rgba(255,255,255,0.08); z-index: 2; }
+.pick button { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: transparent; border-radius: 8px; padding: 7px 8px; font-size: 13px; text-align: left; }
+.pick button:hover { background: #3A3A41; }
+
+/* Hakkında */
+.abouthero { position: relative; overflow: hidden; background: linear-gradient(135deg, #2B2420 0%, #26262B 60%); border-radius: 18px; padding: 24px 26px 24px 0; display: flex; align-items: center; gap: 22px; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.06); }
+.abouthero .art { flex: none; width: 236px; height: 74px; position: relative; overflow: hidden; }
+.abouthero .art img { position: absolute; left: -22px; top: 0; width: 258px; height: 74px; max-width: none; }
+@media (prefers-reduced-motion: reduce) { .scene .win, .scene .bar, .pv .win, .pv .back, .pv .pill { transition: none; } }
