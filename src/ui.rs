@@ -34,7 +34,7 @@ mod design {
     /// HotDock: 6 pixels of air between an icon and its dot at 125%.
     pub const DOT_LIFT: f32 = 1.6;
     /// The search glyph is drawn smaller than an icon, as in the earlier HotDock.
-    pub const SEARCH: f32 = 13.0;
+    pub const SEARCH: f32 = 16.0;
     /// Widget tiles: close to the bar's top edge, as in the earlier HotDock (4 pixels at
     /// 125%); they end where the plate under an app does (see `Ui::tile_box`).
     pub const TILE_TOP: f32 = 3.0;
