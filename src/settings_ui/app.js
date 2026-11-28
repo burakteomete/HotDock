@@ -28,7 +28,7 @@ const DEFAULTS = {
   "behaviour.minimize": true, "behaviour.middle": 0, "behaviour.lock": false,
   "behaviour.previews": true, "behaviour.delay": 2, "behaviour.labels": true,
   "screens.apps": 0, "screens.widgets": true, "screens.newScreens": true,
-  "themes.preset": 0, "themes.glass": 0, "themes.accent": 0, "themes.custom": "",
+  "themes.preset": 0, "themes.glass": 0, "themes.accent": 0, "themes.custom": "", "dock.dotCustom": "", "widgets.media.colourCustom": "",
   "apps.on": true, "apps.rest": 0, "apps.restBar": "#1C1C20", "apps.restBack": "#1C1C20", "apps.list": DEFAULT_APPS,
   "prefs.lang": 0, "prefs.clock": 0,
   "dock.size": 1, "dock.attached": true, "dock.glass": 50, "dock.tiles": 12, "dock.corner": 20, "dock.dot": "orange",
@@ -118,6 +118,7 @@ function drawSide() {
 }
 
 function draw() {
+  applyAccent();
   const page = current();
   const info = PAGES[page];
   document.title = `HotDock ayarları: ${info.title}`;
@@ -231,22 +232,38 @@ const PRESETS = [
   ["Berrak", "İnce cam; duvar kâğıdın öne çıkar.", "rgba(28,28,32,0.18)", "#0A84FF"],
   ["Kor", "Sıcak, kahve tonlu cam.", "rgba(64,34,22,0.66)", "#FF9F0A"],
 ];
-const ACCENTS = [["Mavi", "#0A84FF"], ["Turuncu", "#FF9F0A"], ["Yeşil", "#30D158"], ["Pembe", "#FF6482"]];
+const ACCENTS = [["Turuncu", "#F2811D"], ["Mavi", "#0A84FF"], ["Yeşil", "#30D158"], ["Pembe", "#FF6482"]];
+// The accent colour: switches, selected buttons and the focus ring of these pages follow it.
+function applyAccent() {
+  const i = S["themes.accent"];
+  const hex = (i >= 0 && i < ACCENTS.length) ? ACCENTS[i][1] : (S["themes.custom"] || ACCENTS[0][1]);
+  const n = parseInt(hex.slice(1), 16);
+  const lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+  const light = 0.2126 * lin(n >> 16 & 255) + 0.7152 * lin(n >> 8 & 255) + 0.0722 * lin(n & 255);
+  document.documentElement.style.setProperty("--accent", hex);
+  document.documentElement.style.setProperty("--on-accent", light > 0.5 ? "#1C1C20" : "#FFFFFF");
+}
+const PLUS = '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 1.5v9M1.5 6h9"/></svg>';
+// The "+" after a row of colours: any colour, which then joins the row as its last dot.
+function customColour(pickKey, pickValue, customKey) {
+  const custom = S[customKey];
+  const value = JSON.stringify(pickValue);
+  const dot = custom ? `<button class="swatch-dot" data-set="${pickKey}" data-value="${esc(value)}" aria-label="Kendi rengin" aria-pressed="${JSON.stringify(S[pickKey]) === value}" style="background: ${esc(custom)}"></button>` : "";
+  return dot + `<label class="plus" title="Başka bir renk seç">${PLUS}<input type="color" value="${esc(custom || "#BF5AF2")}" data-custom="${esc(pickKey + "|" + value + "|" + customKey)}" aria-label="Başka bir renk seç"></label>`;
+}
 function drawThemes() {
   const presets = PRESETS.map(([name, text, glass, dot], i) =>
     `<button class="preset" data-set="themes.preset" data-value="${i}" aria-pressed="${S["themes.preset"] === i}">` +
     `<span class="wall"><span class="mini" style="background: ${glass}; --dot: ${dot}"><i style="background: #4A90D9"></i><i style="background: #E8B04A"></i><i style="background: #D97757"></i><b></b><i style="background: #3C9A5F"></i></span></span>` +
     `<span class="txt"><b>${name}</b><span>${text}</span></span></button>`).join("");
   const accents = ACCENTS.map(([name, hex], i) => `<button class="swatch-dot" data-set="themes.accent" data-value="${i}" aria-label="${name}" aria-pressed="${S["themes.accent"] === i}" style="background: ${hex}"></button>`).join("");
-  const custom = S["themes.custom"];
-  const customDot = custom ? `<button class="swatch-dot" data-set="themes.accent" data-value="4" aria-label="Kendi rengin" aria-pressed="${S["themes.accent"] === 4}" style="background: ${esc(custom)}"></button>` : "";
   const list = S["apps.list"] || [];
   const chip = smartHide() ? `<span class="chip warn">Kapalı · akıllı gizleme açık</span>` : `<span class="chip">${S["apps.on"] ? `Açık · ${list.length} uygulama` : "Kapalı"}</span>`;
   return `<section>${heading("Hazır temalar")}<div class="presets" role="group" aria-label="Hazır temalar">${presets}</div>
 <p class="muted" style="margin: 10px 4px 0">Tema, Dock sayfasındaki cam, karo ve nokta ayarlarını birlikte değiştirir; sonra tek tek oynayabilirsin.</p></section>
 <section>${heading("Renk ve cam")}${card(
     seg("themes.glass", "Cam", ["Buzlu", "Berrak"], S["themes.glass"] === 0 ? "Arkadaki duvar kâğıdı yumuşakça bulanıklaşır." : "Duvar kâğıdı daha net görünür. Wallpaper Engine açıkken buzlu cama dönülür.") +
-    `<div class="r"><div class="t">Vurgu rengi<div class="d">Seçili öğeler ve odak halkası.</div></div><div role="group" aria-label="Vurgu rengi" style="display: flex; align-items: center; gap: 8px">${accents}${customDot}<label class="plus" title="Başka bir renk seç"><span aria-hidden="true">+</span><input type="color" value="${esc(custom || "#BF5AF2")}" data-custom-accent aria-label="Başka bir renk seç"></label></div></div>` +
+    `<div class="r"><div class="t">Vurgu rengi<div class="d">Anahtarlar, seçili öğeler ve odak halkası.</div></div><div role="group" aria-label="Vurgu rengi" style="display: flex; align-items: center; gap: 8px">${accents}${customColour("themes.accent", 4, "themes.custom")}</div></div>` +
     `<div class="r"><div class="t">Uygulama renkleri<div class="d">Bir pencere ekranı doldurunca dock o uygulamanın rengine bürünür.</div></div>${chip}<a class="btn" href="#themes-apps">Düzenle</a></div>` +
     `<div class="r"><div class="t">Renk modu</div><span style="font-size: 13px; color: #C7C7CC">Koyu</span><span class="chip">Açık tema yakında</span></div>`)}</section>`;
 }
@@ -350,7 +367,7 @@ function drawDock() {
   const k = 0.62;
   const px = (v) => Math.round(v * k) + "px";
   const corner = S["dock.corner"];
-  const dotHex = { orange: "rgba(255,159,10,0.8)", blue: "#0A84FF", white: "#F5F5F7" }[S["dock.dot"]] || "#FF9F0A";
+  const dotHex = { orange: "rgba(255,159,10,0.8)", blue: "#0A84FF", white: "#F5F5F7", custom: S["dock.dotCustom"] }[S["dock.dot"]] || "#FF9F0A";
   const item = (w, h, r, bg, edge, dot) => `<span style="flex: none; width: ${w}; height: ${h}; border-radius: ${r}; background: ${bg}; box-shadow: ${edge}; position: relative"><span style="position: absolute; left: 50%; bottom: -${px(5)}; transform: translateX(-50%); width: 4px; height: 4px; border-radius: 2px; background: ${dot}"></span></span>`;
   const tile = (w) => item(px(w), px(fam.bar - 10), px(Math.max(corner - 4, 4)), `rgba(0,0,0,${S["dock.tiles"] / 100})`, "inset 0 0 0 1px rgba(255,255,255,0.18)", "transparent");
   const app = (bg, running) => item(px(fam.icon), px(fam.icon), px(fam.icon * 0.24), bg, "none", running ? dotHex : "transparent");
@@ -362,13 +379,13 @@ function drawDock() {
   const attached = S["dock.attached"];
   const radius = attached ? `${px(corner)} ${px(corner)} 0 0` : px(corner);
   const main = screensInOrder()[0];
-  const slider = (key, label, min, max, shown) => `<label class="r"><span class="t">${label}</span><input type="range" min="${min}" max="${max}" value="${S[key]}" data-range="${key}" style="width: 220px; accent-color: #0A84FF"><span data-shown="${key}" style="width: 44px; text-align: right; font-size: 13px; color: #A1A1A6">${shown(S[key])}</span></label>`;
+  const slider = (key, label, min, max, shown) => `<label class="r"><span class="t">${label}</span><input type="range" min="${min}" max="${max}" value="${S[key]}" data-range="${key}" style="width: 220px; accent-color: var(--accent)"><span data-shown="${key}" style="width: 44px; text-align: right; font-size: 13px; color: #A1A1A6">${shown(S[key])}</span></label>`;
   return `<div aria-label="Önizleme" class="dockpv"><div id="dockbar" style="position: absolute; left: 50%; bottom: ${attached ? "0px" : "10px"}; transform: translateX(-50%); height: ${px(fam.bar)}; display: flex; align-items: center; gap: ${px(8)}; padding: 0 ${px(7)}; border-radius: ${radius}; background: rgba(28,28,32,${(S["dock.glass"] / 100).toFixed(2)}); box-shadow: inset 0 1px 0 rgba(255,255,255,0.32), 0 6px 18px rgba(0,0,0,0.18)">${items}</div></div>
 ${card(seg("dock.size", "Boyut", ["Kompakt", "Orta", "Büyük"]) +
     sw("dock.attached", "Ekrana yapışık", "Altta boşluk kalmaz, ekran tarafındaki köşeler düz olur.") +
     `<div class="r"><div class="t">Ekran</div><span style="font-size: 13px; color: #A1A1A6">Birincil ekran · ${main.width} × ${main.height}</span></div>`)}
 ${card(slider("dock.glass", "Cam koyuluğu", 0, 100, (v) => "%" + v) + slider("dock.tiles", "Karo koyuluğu", 0, 40, (v) => "%" + v) + slider("dock.corner", "Köşe yuvarlaklığı", 8, 28, (v) => String(v)) +
-    `<div class="r"><div class="t">Açık uygulama noktası</div><div role="group" aria-label="Açık uygulama noktası rengi" style="display: flex; gap: 8px">${DOTS.map(([id, name, hex]) => `<button class="swatch-dot" data-set="dock.dot" data-value='"${id}"' aria-label="${name}" aria-pressed="${S["dock.dot"] === id}" style="background: ${hex}"></button>`).join("")}</div></div>`)}
+    `<div class="r"><div class="t">Açık uygulama noktası</div><div role="group" aria-label="Açık uygulama noktası rengi" style="display: flex; align-items: center; gap: 8px">${DOTS.map(([id, name, hex]) => `<button class="swatch-dot" data-set="dock.dot" data-value='"${id}"' aria-label="${name}" aria-pressed="${S["dock.dot"] === id}" style="background: ${hex}"></button>`).join("")}${customColour("dock.dot", "custom", "dock.dotCustom")}</div></div>`)}
 ${card(sw("dock.sepLeft", "Ara'dan sonra ayraç") + sw("dock.sepRight", "Tepsiden önce ayraç"))}`;
 }
 
@@ -427,7 +444,7 @@ function drawWidgets() {
     delays.map(([part, label, hint, options]) => `<div class="r${h.on ? "" : " dim"}"><div class="t">${label}<div class="d">${hint}</div></div><div class="seg" role="group" aria-label="${label}">${options.map((o, i) => `<button data-hover="${ui.widget}:${part}:${i}" aria-pressed="${h[part] === i}">${o}</button>`).join("")}</div></div>`).join("") +
     `<div class="r"><div class="d" style="margin: 0">Varsayılanlar şimdiki hâl: anında genişler, 120 ms sonra daralır.</div></div>`) : "";
   const colours = [["white", "Beyaz", "#F5F5F7"], ["pink", "Pembe", "#EB6A7C"], ["blue", "Mavi", "#0A84FF"], ["green", "Yeşil", "#30D158"], ["orange", "Turuncu", "#FF9F0A"]];
-  const media = ui.widget === "media" ? card(`<div class="r"><div class="t">İlerleme çizgisi rengi</div><div role="group" aria-label="İlerleme çizgisi rengi" style="display: flex; gap: 8px">${colours.map(([id, name, hex]) => `<button class="swatch-dot" data-set="widgets.media.colour" data-value='"${id}"' aria-label="${name}" aria-pressed="${S["widgets.media.colour"] === id}" style="background: ${hex}"></button>`).join("")}</div></div>` +
+  const media = ui.widget === "media" ? card(`<div class="r"><div class="t">İlerleme çizgisi rengi</div><div role="group" aria-label="İlerleme çizgisi rengi" style="display: flex; align-items: center; gap: 8px">${colours.map(([id, name, hex]) => `<button class="swatch-dot" data-set="widgets.media.colour" data-value='"${id}"' aria-label="${name}" aria-pressed="${S["widgets.media.colour"] === id}" style="background: ${hex}"></button>`).join("")}${customColour("widgets.media.colour", "custom", "widgets.media.colourCustom")}</div></div>` +
     `<div class="r"><div class="t">Hiçbir şey çalmıyorken<div class="d">Karo yerinde kalırsa uygulamalar kaymaz.</div></div><div class="seg" role="group">${[["keep", "Yerinde kalsın"], ["hide", "Gizlensin"]].map(([id, label]) => `<button data-set="widgets.media.idle" data-value='"${id}"' aria-pressed="${S["widgets.media.idle"] === id}">${label}</button>`).join("")}</div></div>`) : "";
   const github = ui.widget === "github" ? `<div class="card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px">
 <div style="display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 4px; background: #8E8E93"></span>Bağlı değil</div>
@@ -559,10 +576,11 @@ document.addEventListener("input", (event) => {
 });
 document.addEventListener("change", (event) => {
   const t = event.target;
-  if (t.matches("[data-custom-accent]")) {
-    S["themes.custom"] = t.value;
-    send("set", { key: "themes.custom", value: t.value });
-    return set("themes.accent", 4);
+  if (t.matches("[data-custom]")) {
+    const [pickKey, value, customKey] = t.dataset.custom.split("|");
+    S[customKey] = t.value;
+    send("set", { key: customKey, value: t.value });
+    return set(pickKey, JSON.parse(value));
   }
   if (t.matches("[data-range]")) return set(t.dataset.range, Number(t.value));
   if (t.matches("[data-colour]")) { ui.app = -1; return set(t.dataset.colour, t.value); }

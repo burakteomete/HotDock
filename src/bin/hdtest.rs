@@ -907,6 +907,19 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             let _ = EnumChildWindows(Some(window), Some(count), LPARAM(&mut children as *mut u32 as isize));
             let _ = GetWindowRect(window, &mut rect);
         }
+        // The dock shows the open settings window as an app (so it can be found again).
+        let on_dock = wait_until(3000, || {
+            std::fs::read_to_string(run.folder.join("dock.json")).ok().is_some_and(|text| {
+                serde_json::from_str::<Value>(&text).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().any(|cell| {
+                    cell["exe"].as_str().is_some_and(|exe| exe.to_lowercase().ends_with("hotdock.exe")) && cell["windows"].as_u64().unwrap_or(0) > 0
+                })
+            })
+        });
+        run.check("settings", "the open settings window is not on the dock", on_dock.is_some());
+        scene["onDockAfterMs"] = json!(on_dock);
+        if let Some(state) = probe::take().dock_rect {
+            probe::capture(state, &run.folder.join("settings-on-dock.bmp"));
+        }
         // The window with a bit of the desktop around it: the corners and the shadow.
         probe::capture([rect.left - 40, rect.top - 40, rect.right + 40, rect.bottom + 40], &run.folder.join("settings.bmp"));
         let processes = dock_pid.map(probe::webview_processes).unwrap_or_default();

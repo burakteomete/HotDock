@@ -349,6 +349,8 @@ fn create_windows(gfx: &Gfx, page: &str) -> windows::core::Result<Host> {
             lpfnWndProc: Some(window_proc),
             hInstance: instance.into(),
             hCursor: arrow,
+            // The exe's own icon (resource 1, see build.rs): in Alt+Tab and on the dock.
+            hIcon: windows::Win32::UI::WindowsAndMessaging::LoadIconW(Some(instance.into()), PCWSTR(1 as *const u16)).unwrap_or_default(),
             lpszClassName: w!("HotDockSettings"),
             ..Default::default()
         });
@@ -441,13 +443,50 @@ fn draw(gfx: &Gfx, host: &Host, width: f32, height: f32, scale: f32) -> windows:
     children.InsertAtTop(&gfx.rounded_rect(width, height, radius, color(0xFF, r, g, b))?)?;
     host.web.SetSize(crate::gfx::v2(width, height))?;
     children.InsertAtTop(&host.web)?;
-    children.InsertAtTop(&gfx.rounded_outline(width, height, radius, color(0x24, 0xFF, 0xFF, 0xFF))?)?;
+    children.InsertAtTop(&warm_edge(gfx, width, height, radius, scale)?)?;
 
     let margin = (SHADOW_REACH * scale).round();
     let shadow_children = host.shadow_root.Children()?;
     shadow_children.RemoveAll()?;
     shadow_children.InsertAtTop(&gfx.shadow(width, height, radius, margin, (SHADOW_DROP * scale).round(), SHADOW_DARKNESS)?)?;
     Ok(())
+}
+
+/// The window's rim, like the dock's liquid glass edge but warm: a light orange line where
+/// light falls on it from above, deepening to HotDock's orange down the sides and along the
+/// bottom, and a faint white line just inside it on the upper part.
+fn warm_edge(gfx: &Gfx, width: f32, height: f32, radius: f32, scale: f32) -> windows::core::Result<windows::UI::Composition::ShapeVisual> {
+    use windows::UI::Composition::CompositionMappingMode;
+    let compositor = &gfx.compositor;
+    let visual = compositor.CreateShapeVisual()?;
+    visual.SetSize(crate::gfx::v2(width, height))?;
+    let shapes = visual.Shapes()?;
+    let line = |inset: f32, thickness: f32, stops: &[(f32, windows::UI::Color)]| -> windows::core::Result<()> {
+        let geometry = gfx.rounded_geometry(width - 2.0 * inset, height - 2.0 * inset, (radius - inset).max(0.0))?;
+        geometry.SetOffset(crate::gfx::v2(inset, inset))?;
+        let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
+        let brush = compositor.CreateLinearGradientBrush()?;
+        brush.SetMappingMode(CompositionMappingMode::Absolute)?;
+        brush.SetStartPoint(crate::gfx::v2(0.0, 0.0))?;
+        brush.SetEndPoint(crate::gfx::v2(0.0, height))?;
+        let list = brush.ColorStops()?;
+        for (place, colour) in stops {
+            list.Append(&compositor.CreateColorGradientStopWithOffsetAndColor(*place, *colour)?)?;
+        }
+        shape.SetStrokeBrush(&brush)?;
+        shape.SetStrokeThickness(thickness)?;
+        shapes.Append(&shape)?;
+        Ok(())
+    };
+    let thickness = (1.25 * scale).round().max(1.0);
+    line(thickness / 2.0, thickness, &[
+        (0.0, color(0xA6, 0xFF, 0xC9, 0x96)),
+        (0.12, color(0x66, 0xF5, 0xA0, 0x5A)),
+        (0.55, color(0x40, 0xF0, 0x8C, 0x40)),
+        (1.0, color(0xB3, 0xF2, 0x81, 0x1D)),
+    ])?;
+    line(thickness + 0.5, 1.0, &[(0.0, color(0x24, 0xFF, 0xFF, 0xFF)), (0.3, color(0x08, 0xFF, 0xFF, 0xFF)), (1.0, color(0x00, 0xFF, 0xFF, 0xFF))])?;
+    Ok(visual)
 }
 
 /// Puts the shadow's window around the settings window (right behind it).

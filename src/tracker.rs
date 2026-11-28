@@ -109,7 +109,9 @@ unsafe extern "system" fn consider(window: HWND, param: LPARAM) -> BOOL {
     }
     let mut pid = 0u32;
     GetWindowThreadProcessId(window, Some(&mut pid));
-    if pid == 0 || pid == std::process::id() {
+    // HotDock's own windows are not apps, except the settings window, so it can be found
+    // again on the dock when other windows cover it.
+    if pid == 0 || (pid == std::process::id() && class != "HotDockSettings") {
         return BOOL(1);
     }
     if let Some((exe, app_id)) = identify(window, pid) {
