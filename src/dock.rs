@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SendInput, SetCapture, TrackMouseEvent, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_ESCAPE, VK_LWIN, VK_S, GetKeyState, VK_CONTROL, VK_SHIFT,
+    TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_ESCAPE, VK_LWIN, VK_N, VK_S, GetKeyState, VK_CONTROL, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -74,6 +74,8 @@ const MESSAGE_MENU_CHOSEN: u32 = WM_APP + 5;
 /// While Search is open: keeps its panel on top of the bar. Fast at first, because Windows
 /// places the panel while it slides in, then now and then.
 const PANEL_TIMER: usize = 6;
+/// Turns the date and time over, just after each minute begins.
+const CLOCK_TIMER: usize = 7;
 const PANEL_FAST_MS: u64 = 700;
 static PANEL_FAST_UNTIL: AtomicU64 = AtomicU64::new(0);
 const TIP_CLASS: PCWSTR = w!("HotDockTip");
@@ -98,6 +100,10 @@ fn toggle(panel: Panel) {
             Panel::Start => press(&[VK_LWIN]),
             Panel::Search => {
                 press(&[VK_LWIN, VK_S]);
+                watch_panels();
+            }
+            Panel::Calendar => {
+                press(&[VK_LWIN, VK_N]);
                 watch_panels();
             }
         }
@@ -215,7 +221,7 @@ fn place_panels(window: HWND) -> bool {
     unsafe {
         let _ = GetWindowRect(window, &mut bar);
     }
-    panels::keep_search_above([bar.left, bar.top, bar.right, bar.bottom])
+    panels::keep_panels_above([bar.left, bar.top, bar.right, bar.bottom])
 }
 
 fn refresh_soon() {
@@ -534,6 +540,10 @@ fn dump() {
             Target::Start => serde_json::json!({ "kind": "start", "name": "Start", "pinned": false, "windows": 0, "x": x }),
             Target::Search => serde_json::json!({ "kind": "search", "name": "Search", "pinned": false, "windows": 0, "x": x }),
             Target::App(e) => serde_json::json!({ "kind": "app", "name": e.name, "pinned": e.pinned, "windows": e.windows.len(), "x": x, "exe": e.exe, "appId": e.app_id, "mark": format!("{mark:?}") }),
+            Target::Clock => {
+                let face = with_ui(|ui| ui.clock_face()).flatten().unwrap_or_default();
+                serde_json::json!({ "kind": "clock", "name": "Clock", "pinned": false, "windows": 0, "x": x, "day": face.day, "date": face.date, "time": face.time })
+            }
         })
         .collect();
     let _ = std::fs::write(path, serde_json::to_string_pretty(&list).unwrap_or_default());
@@ -736,6 +746,7 @@ pub fn run() -> i32 {
     position(window);
     unsafe {
         SetTimer(Some(window), KEEP_HIDDEN_TIMER, 2000, None);
+        SetTimer(Some(window), CLOCK_TIMER, crate::clock::until_next_minute(), None);
     }
     instance::listen(instance::EXIT_EVENT, window, MESSAGE_EXIT);
     instance::listen(instance::SHOW_HOME_EVENT, window, MESSAGE_SHOW_HOME);
@@ -900,6 +911,7 @@ fn clean_up(window: HWND) {
         let _ = KillTimer(Some(window), KEEP_HIDDEN_TIMER);
         let _ = KillTimer(Some(window), UNSETTLED_TIMER);
         let _ = KillTimer(Some(window), PANEL_TIMER);
+        let _ = KillTimer(Some(window), CLOCK_TIMER);
         if APPBAR_REGISTERED.swap(false, Ordering::SeqCst) {
             let mut data = appbar_data(window);
             SHAppBarMessage(ABM_REMOVE, &mut data);
@@ -1060,6 +1072,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             match clicked {
                 Some(Target::Start) => toggle(Panel::Start),
                 Some(Target::Search) => toggle(Panel::Search),
+                Some(Target::Clock) => toggle(Panel::Calendar),
                 Some(Target::App(entry)) => {
                     click_app(&entry);
                     refresh_soon();
@@ -1075,6 +1088,13 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_TIMER if wparam.0 == KEEP_HIDDEN_TIMER => {
             taskbar::keep_hidden();
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == CLOCK_TIMER => {
+            if let Some(Ok(true)) = with_ui(|ui| ui.tick()) {
+                dump();
+            }
+            SetTimer(Some(window), CLOCK_TIMER, crate::clock::until_next_minute(), None);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == PANEL_TIMER => {

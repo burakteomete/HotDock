@@ -509,8 +509,10 @@ fn clicks(run: &mut Run) {
     shapes(run, dock);
     marks(run, dock);
     one_more_window(run, dock);
+    clock(run, dock);
     panel_toggle(run, dock, "start", hotdock::panels::Panel::Start);
     panel_toggle(run, dock, "search", hotdock::panels::Panel::Search);
+    panel_toggle(run, dock, "clock", hotdock::panels::Panel::Calendar);
     drag_reorder(run, dock);
 }
 
@@ -606,6 +608,19 @@ fn marks(run: &mut Run, dock: [i32; 4]) {
     let gone = wait_until(4000, || ours(run).is_none());
     run.check("marks", "the app stayed on the dock after its window closed", gone.is_some());
     run.scenes.push(scene);
+}
+
+/// The date and time tile: it says what Windows says, and a picture of it.
+fn clock(run: &mut Run, dock: [i32; 4]) {
+    let Some(tile) = shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("clock")) else {
+        run.errors.push("clock: the dock has no date and time tile".into());
+        return;
+    };
+    let face = hotdock::clock::now();
+    run.check("clock", &format!("the tile says {} {}, Windows says {} {}", tile["day"], tile["date"], face.day, face.date), tile["day"] == json!(face.day) && tile["date"] == json!(face.date));
+    let x = dock[0] + tile["x"].as_i64().unwrap_or(0) as i32;
+    probe::capture([x - 110, dock[1] - 6, x + 110, dock[3]], &run.folder.join("clock.bmp"));
+    run.scenes.push(json!({ "name": "clock", "day": tile["day"], "date": tile["date"], "time": tile["time"], "windows": face.time }));
 }
 
 /// Where the right-click menu is, while it is shown.

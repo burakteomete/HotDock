@@ -209,6 +209,20 @@ impl Gfx {
         brush.cast()
     }
 
+    /// A one-pixel line just inside the edge of a rounded rectangle, white fading from top
+    /// to bottom as `stops` say (place from 0 to 1, opacity).
+    pub fn edge_line(&self, width: f32, height: f32, radius: f32, stops: &[(f32, u8)]) -> Result<ShapeVisual> {
+        let geometry = self.rounded_geometry(width - 1.0, height - 1.0, (radius - 0.5).max(0.0))?;
+        geometry.SetOffset(v2(0.5, 0.5))?;
+        let shape = self.compositor.CreateSpriteShapeWithGeometry(&geometry)?;
+        shape.SetStrokeBrush(&self.fading(height, stops)?)?;
+        shape.SetStrokeThickness(1.0)?;
+        let visual = self.compositor.CreateShapeVisual()?;
+        visual.SetSize(v2(width, height))?;
+        visual.Shapes()?.Append(&shape)?;
+        Ok(visual)
+    }
+
     /// The edge that makes glass look like a piece of it: a bright rim where light falls on
     /// it from above, fading down the sides, a fainter line just inside it, and a soft sheen
     /// on the upper part. `height` is what can be seen of the shape, `shape_height` the

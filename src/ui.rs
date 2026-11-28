@@ -35,7 +35,20 @@ mod design {
     pub const DOT_LIFT: f32 = 1.6;
     /// The search glyph is drawn smaller than an icon, as in the earlier HotDock.
     pub const SEARCH: f32 = 13.0;
+    /// The date and time tile, as measured on the earlier HotDock (at 125%: 50 pixels
+    /// high, 9 from the bar's top and bottom, 5 from its end).
+    pub const TILE: f32 = 40.0;
+    pub const TILE_LEAD: f32 = 6.0;
+    pub const TILE_END: f32 = 4.0;
+    pub const TILE_PAD_LEFT: f32 = 12.0;
+    pub const TILE_PAD_RIGHT: f32 = 13.0;
+    pub const TILE_COLUMN_GAP: f32 = 17.0;
 }
+
+/// Widget tiles are a little darker than the bar.
+const TILE_SHADE: windows::UI::Color = windows::UI::Color { A: 0x1F, R: 0x00, G: 0x00, B: 0x00 };
+/// The day's name on the date tile.
+const DAY_RED: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xFF, G: 0x69, B: 0x61 };
 
 /// How dark the bar's glass is tinted: about half, which is what the earlier HotDock
 /// measured at (its own setting said 35%, on a scale of its own).
@@ -91,6 +104,8 @@ pub enum Target {
     /// Opens Windows Search.
     Search,
     App(Entry),
+    /// The date and time; opens Windows' calendar.
+    Clock,
 }
 
 /// What a cell says about its app at a glance.
@@ -109,8 +124,9 @@ pub enum Mark {
 
 struct Cell {
     target: Target,
-    /// Left edge, in window pixels.
+    /// Left edge, in window pixels, and width.
     left: f32,
+    width: f32,
     visual: ContainerVisual,
     plate: ShapeVisual,
     mark: Mark,
@@ -165,6 +181,16 @@ pub struct Ui {
     /// The window in front and the windows asking for attention, as last told.
     front: Option<isize>,
     wanting: Vec<isize>,
+    /// The date and time tile's words, what writes them and how wide it is.
+    clock: Option<ClockParts>,
+}
+
+struct ClockParts {
+    face: crate::clock::Face,
+    width: f32,
+    day: windows::UI::Composition::SpriteVisual,
+    date: windows::UI::Composition::SpriteVisual,
+    time: windows::UI::Composition::SpriteVisual,
 }
 
 impl Ui {
@@ -189,6 +215,7 @@ impl Ui {
             icons: HashMap::new(),
             front: None,
             wanting: Vec::new(),
+            clock: None,
         })
     }
 
@@ -244,13 +271,16 @@ impl Ui {
     fn build(&mut self, entries: Vec<Entry>) -> Result<()> {
         let m = self.metrics;
         let compositor = self.gfx.compositor.clone();
-        // Start and Search come first, then the apps.
+        // Start and Search come first, then the apps, then the date and time.
         let targets: Vec<Target> = [Target::Start, Target::Search]
             .into_iter()
             .chain(entries.into_iter().map(Target::App))
             .collect();
         let count = targets.len() as f32;
-        let pill_width = 2.0 * m.inset + count * m.cell + (count - 1.0) * m.gap;
+        let face = crate::clock::now();
+        let tile_width = self.clock_width(&face)?;
+        let tile_room = ((design::TILE_LEAD - design::INSET + design::TILE_END) * m.scale).round() + tile_width;
+        let pill_width = 2.0 * m.inset + count * m.cell + (count - 1.0) * m.gap + tile_room;
         let pill_left = ((self.window_width - pill_width) / 2.0).round();
 
         let pill: ContainerVisual = compositor.CreateContainerVisual()?;
@@ -305,6 +335,8 @@ impl Ui {
                         cell.Children()?.InsertAtTop(&glyph)?;
                     }
                 }
+                // Drawn on its own, after the apps.
+                Target::Clock => {}
                 Target::App(entry) => {
                     if let Some(brush) = self.icon_brush(&entry.icon) {
                         let icon = compositor.CreateSpriteVisual()?;
@@ -320,8 +352,24 @@ impl Ui {
             }
 
             pill.Children()?.InsertAtTop(&cell)?;
-            cells.push(Cell { target, left: pill_left + left, visual: cell, plate, mark: Mark::None, dot: None, attention: None });
+            cells.push(Cell { target, left: pill_left + left, width: m.cell, visual: cell, plate, mark: Mark::None, dot: None, attention: None });
         }
+
+        // The date and time tile, after the apps.
+        let tile_left = self.slot(cells.len()) - m.gap + (design::TILE_LEAD * m.scale).round();
+        let (tile, tile_plate) = self.clock_tile(&face, tile_width)?;
+        tile.SetOffset(v3(tile_left, ((m.bar - (design::TILE * m.scale).round()) / 2.0).round()))?;
+        pill.Children()?.InsertAtTop(&tile)?;
+        cells.push(Cell {
+            target: Target::Clock,
+            left: pill_left + tile_left,
+            width: tile_width,
+            visual: tile,
+            plate: tile_plate,
+            mark: Mark::None,
+            dot: None,
+            attention: None,
+        });
 
         self.hide_tip();
         let root = self.gfx.root.Children()?;
@@ -348,14 +396,14 @@ impl Ui {
         // The gap between two cells belongs to the nearer one, so the pointer never falls through.
         self.cells
             .iter()
-            .position(|cell| x >= cell.left - m.gap / 2.0 && x < cell.left + m.cell + m.gap / 2.0)
+            .position(|cell| x >= cell.left - m.gap / 2.0 && x < cell.left + cell.width + m.gap / 2.0)
     }
 
     /// Each cell with its middle (window pixels, from the left), for the test program.
     pub fn layout(&self) -> Vec<(Target, i32, Mark)> {
         self.cells
             .iter()
-            .map(|cell| (cell.target.clone(), (cell.left + self.metrics.cell / 2.0) as i32, cell.mark))
+            .map(|cell| (cell.target.clone(), (cell.left + cell.width / 2.0) as i32, cell.mark))
             .collect()
     }
 
@@ -470,6 +518,107 @@ impl Ui {
         Ok(())
     }
 
+    /// The date and time tile's texts, laid out: the day and date on the left, one under the
+    /// other, the time on the right.
+    fn clock_texts(&self, face: &crate::clock::Face) -> Result<[crate::gfx::Text; 3]> {
+        let px = |units: f32| (units * self.metrics.scale).round();
+        let font = crate::gfx::UI_FONT;
+        let white = color(0xFF, 0xF5, 0xF5, 0xF7);
+        Ok([
+            self.gfx.text(&face.day, font, px(9.0), 600, DAY_RED)?,
+            self.gfx.text(&face.date, font, px(15.0), 700, white)?,
+            self.gfx.text(&face.time, font, px(15.0), 700, white)?,
+        ])
+    }
+
+    /// How wide the tile is for these words: as wide as they are, as in the earlier HotDock
+    /// (so it can change by a few pixels when the time does).
+    fn clock_width(&self, face: &crate::clock::Face) -> Result<f32> {
+        let px = |units: f32| (units * self.metrics.scale).round();
+        let [day, date, time] = self.clock_texts(face)?;
+        Ok((px(design::TILE_PAD_LEFT) + day.width.max(date.width) + px(design::TILE_COLUMN_GAP) + time.width + px(design::TILE_PAD_RIGHT)).ceil())
+    }
+
+    /// Where each of the tile's texts goes, inside a tile `width` wide.
+    fn clock_places(&self, texts: &[crate::gfx::Text; 3], width: f32) -> [(f32, f32); 3] {
+        let px = |units: f32| (units * self.metrics.scale).round();
+        let height = px(design::TILE);
+        let [day, date, time] = texts;
+        // The day sits close on top of the date; the pair is centred, and so is the time.
+        let step = day.height * 0.82 + px(3.2);
+        let day_top = ((height - step - date.height) / 2.0).round();
+        [
+            (px(design::TILE_PAD_LEFT), day_top),
+            (px(design::TILE_PAD_LEFT), (day_top + step).round()),
+            ((width - px(design::TILE_PAD_RIGHT) - time.width).round(), ((height - time.height) / 2.0).round()),
+        ]
+    }
+
+    /// The date and time tile: its visual and the plate shown while the pointer is on it.
+    fn clock_tile(&mut self, face: &crate::clock::Face, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
+        let m = self.metrics;
+        let height = (design::TILE * m.scale).round();
+        // Concentric with the bar's corner.
+        let radius = (m.corner - (m.bar - height) / 2.0).max(4.0);
+        let tile = self.gfx.compositor.CreateContainerVisual()?;
+        tile.SetSize(v2(width, height))?;
+        let children = tile.Children()?;
+        children.InsertAtTop(&self.gfx.rounded_rect(width, height, radius, TILE_SHADE)?)?;
+        let plate = self.gfx.rounded_rect(width, height, radius, color(0x14, 0xFF, 0xFF, 0xFF))?;
+        plate.SetOpacity(0.0)?;
+        children.InsertAtTop(&plate)?;
+        children.InsertAtTop(&self.gfx.edge_line(width, height, radius, &[(0.0, 0x40), (0.3, 0x14), (0.7, 0x12), (1.0, 0x29)])?)?;
+        let texts = self.clock_texts(face)?;
+        let places = self.clock_places(&texts, width);
+        let mut sprites = Vec::new();
+        for (text, (left, top)) in texts.iter().zip(places) {
+            let sprite = self.gfx.label(text)?;
+            sprite.SetOffset(v3(left, top))?;
+            children.InsertAtTop(&sprite)?;
+            sprites.push(sprite);
+        }
+        let mut sprites = sprites.into_iter();
+        if let (Some(day), Some(date), Some(time)) = (sprites.next(), sprites.next(), sprites.next()) {
+            self.clock = Some(ClockParts { face: face.clone(), width, day, date, time });
+        }
+        Ok((tile, plate))
+    }
+
+    /// Brings the date and time up to date. Returns whether anything changed.
+    pub fn tick(&mut self) -> Result<bool> {
+        let face = crate::clock::now();
+        let Some(parts) = &self.clock else { return Ok(false) };
+        if parts.face == face {
+            return Ok(false);
+        }
+        // A tile that has to change width means a new layout of the bar; not in the middle
+        // of a drag, though: the next minute will do.
+        if self.clock_width(&face)? != parts.width {
+            if self.drag.is_some() {
+                return Ok(false);
+            }
+            let entries = self.entries();
+            self.build(entries)?;
+            return Ok(true);
+        }
+        let texts = self.clock_texts(&face)?;
+        let places = self.clock_places(&texts, parts.width);
+        for ((text, (left, top)), sprite) in texts.iter().zip(places).zip([&parts.day, &parts.date, &parts.time]) {
+            sprite.SetBrush(&text.brush)?;
+            sprite.SetSize(v2(text.width, text.height))?;
+            sprite.SetOffset(v3(left, top))?;
+        }
+        if let Some(parts) = &mut self.clock {
+            parts.face = face;
+        }
+        Ok(true)
+    }
+
+    /// What the date and time tile says, for the test program.
+    pub fn clock_face(&self) -> Option<crate::clock::Face> {
+        self.clock.as_ref().map(|parts| parts.face.clone())
+    }
+
     /// A cell's left edge inside the pill.
     fn slot(&self, index: usize) -> f32 {
         self.metrics.inset + index as f32 * (self.metrics.cell + self.metrics.gap)
@@ -559,7 +708,7 @@ impl Ui {
 
     /// The middle of a cell, in window pixels from the left.
     pub fn cell_centre(&self, index: usize) -> Option<i32> {
-        self.cells.get(index).map(|cell| (cell.left + self.metrics.cell / 2.0) as i32)
+        self.cells.get(index).map(|cell| (cell.left + cell.width / 2.0) as i32)
     }
 
     /// What draws the dock; panels that open above the bar draw with a copy of it.
@@ -584,6 +733,7 @@ impl Ui {
             Target::Start => words::start().to_owned(),
             Target::Search => words::search().to_owned(),
             Target::App(entry) => entry.name.clone(),
+            Target::Clock => String::new(),
         };
         if name.is_empty() {
             return Ok(());

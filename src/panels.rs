@@ -1,4 +1,5 @@
-//! The Windows Start menu and Search: telling whether one of them is open.
+//! The Windows Start menu, Search and the calendar: telling whether one of them is open,
+//! and keeping them above the bar.
 //!
 //! On Windows 11 the window in front is Search's program in both cases (Start has a search
 //! box), so the program in front cannot tell them apart. The Start menu's own window can:
@@ -22,6 +23,8 @@ use crate::tracker;
 pub enum Panel {
     Start = 1,
     Search = 2,
+    /// The calendar with the notifications (Win+N).
+    Calendar = 3,
 }
 
 static START_WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -68,10 +71,15 @@ pub fn open() -> Option<Panel> {
         return Some(Panel::Start);
     }
     let front = unsafe { GetForegroundWindow() };
-    program_is(front, SEARCH_PROGRAMS).then_some(Panel::Search)
+    if program_is(front, SEARCH_PROGRAMS) {
+        return Some(Panel::Search);
+    }
+    program_is(front, SHELL_PANELS).then_some(Panel::Calendar)
 }
 
 const SEARCH_PROGRAMS: &[&str] = &["\\searchhost.exe", "\\searchapp.exe"];
+/// The programs that show the calendar, the notifications and the quick settings.
+const SHELL_PANELS: &[&str] = &["\\shellexperiencehost.exe", "\\shellhost.exe"];
 
 /// Panels that were moved, with where Windows had put them (left, top).
 static MOVED: Mutex<Vec<(isize, i32, i32)>> = Mutex::new(Vec::new());
@@ -81,11 +89,11 @@ static MOVED: Mutex<Vec<(isize, i32, i32)>> = Mutex::new(Vec::new());
 /// button that opened it, which then cannot close it). This lifts an open Search panel so
 /// that it sits on top of the bar. `bar` is the bar's place: left, top, right, bottom.
 ///
-/// Returns whether Search is open.
-pub fn keep_search_above(bar: [i32; 4]) -> bool {
+/// The calendar is placed the same way. Returns whether one of them is open.
+pub fn keep_panels_above(bar: [i32; 4]) -> bool {
     unsafe {
         let front = GetForegroundWindow();
-        if front.is_invalid() || !program_is(front, SEARCH_PROGRAMS) {
+        if front.is_invalid() || !(program_is(front, SEARCH_PROGRAMS) || program_is(front, SHELL_PANELS)) {
             return false;
         }
         let mut place = RECT::default();
