@@ -179,6 +179,8 @@ pub fn restore() -> bool {
     set_state(journal.original_state);
     show_all();
     journal::clear();
+    let (visible, all) = visible_count();
+    crate::log::info(&format!("Taskbar restored: {visible} of {all} taskbar windows on screen."));
     true
 }
 

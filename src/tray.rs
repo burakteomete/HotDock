@@ -15,10 +15,10 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CopyIcon, EVENT_OBJECT_REORDER, EVENT_SYSTEM_FOREGROUND, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
+    AllowSetForegroundWindow, CopyIcon, EnumWindows, EVENT_OBJECT_REORDER, EVENT_SYSTEM_FOREGROUND, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
     FindWindowW, InSendMessage, IsWindow, PostMessageW, RegisterClassExW,
     RegisterWindowMessageW, SendMessageTimeoutW, SendNotifyMessageW, SetPropW, SetWindowPos, HICON,
-    HWND_BROADCAST, HWND_TOPMOST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    HWND_TOPMOST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WNDCLASSEXW,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -211,18 +211,27 @@ pub fn place(rect: RECT) {
 }
 
 /// Tells every app that the taskbar (re)started, which is when apps hand their icons over.
+/// Not Explorer's own taskbar windows, though: told so, they set about something of their
+/// own a few seconds later, and the taskbar on another monitor could stay hidden after the
+/// dock closed. (Explorer's other windows hear it, so its own icons come too.)
 pub fn announce() {
     unsafe {
         ANNOUNCED_AT.store(GetTickCount64(), Ordering::SeqCst);
         let message = RegisterWindowMessageW(w!("TaskbarCreated"));
-        let _ = SendNotifyMessageW(HWND_BROADCAST, message, WPARAM(0), LPARAM(0));
+        let mut windows: Vec<HWND> = Vec::new();
+        let _ = EnumWindows(Some(collect), LPARAM(&mut windows as *mut _ as isize));
+        for window in windows {
+            if crate::taskbar::owner_of(window) == std::process::id() || crate::taskbar::as_tray(window).is_some() {
+                continue;
+            }
+            let _ = SendNotifyMessageW(window, message, WPARAM(0), LPARAM(0));
+        }
     }
 }
 
-/// Whether HotDock itself said "TaskbarCreated" a moment ago (and so Explorer did not).
-pub fn announced_recently() -> bool {
-    let at = ANNOUNCED_AT.load(Ordering::SeqCst);
-    at != 0 && unsafe { GetTickCount64() }.saturating_sub(at) < 3000
+unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> windows::core::BOOL {
+    (*(list.0 as *mut Vec<HWND>)).push(window);
+    windows::core::BOOL(1)
 }
 
 /// Puts the hidden window ahead of Explorer's again if it has fallen behind. Returns
@@ -492,6 +501,11 @@ fn notice(bytes: &[u8]) -> bool {
                         if window == 0 || !unsafe { IsWindow(Some(HWND(window as _))).as_bool() } {
                             return false;
                         }
+                        // Which program, so that a missing icon can be told apart later
+                        // (only the program's file name goes to the log).
+                        let program = crate::tracker::program_of(HWND(window as _)).unwrap_or_default();
+                        let name = program.rsplit('\\').next().unwrap_or_default().to_owned();
+                        log::info(&format!("Notification icon taken in: {name} (version {}).", notice.number(VERSION_AT)));
                         icons.push(Icon {
                             serial: SERIAL.fetch_add(1, Ordering::SeqCst),
                             window,

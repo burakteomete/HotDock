@@ -1234,10 +1234,26 @@ fn scenes(run: &mut Run, baseline: &Probe) {
     run.check_running("cleanExit", &running);
     let signalled = instance::signal(instance::EXIT_EVENT);
     run.check("cleanExit", "the exit signal had no listener", signalled);
-    let gone = wait_until(8000, || probe::dock_window().is_none() && probe::processes().is_empty());
+    // How many taskbars are on screen from the signal on, every change.
+    let begun = Instant::now();
+    let mut timeline = vec![(0u64, taskbar::visible_count().0)];
+    let gone = wait_until(8000, || {
+        let now = taskbar::visible_count().0;
+        if timeline.last().is_some_and(|last| last.1 != now) {
+            timeline.push((begun.elapsed().as_millis() as u64, now));
+        }
+        probe::dock_window().is_none() && probe::processes().is_empty()
+    });
     run.check("cleanExit", "HotDock did not close", gone.is_some());
+    wait_until(4000, || {
+        let now = taskbar::visible_count().0;
+        if timeline.last().is_some_and(|last| last.1 != now) {
+            timeline.push((begun.elapsed().as_millis() as u64, now));
+        }
+        false
+    });
     let state = run.check_restored("cleanExit", baseline);
     let restarted = wait_until(3000, || probe::dock_window().is_some());
     run.check("cleanExit", "the watchdog restarted HotDock after a normal exit", restarted.is_none());
-    run.scenes.push(json!({ "name": "cleanExit", "closedAfterMs": gone, "state": state }));
+    run.scenes.push(json!({ "name": "cleanExit", "closedAfterMs": gone, "state": state, "timeline": timeline }));
 }

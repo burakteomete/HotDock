@@ -1239,10 +1239,6 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         _ => {
             let created = TASKBAR_CREATED.load(Ordering::SeqCst);
             if created != 0 && message == created {
-                // HotDock's own call for the apps' icons (it reaches this window too).
-                if tray::announced_recently() {
-                    return LRESULT(0);
-                }
                 // Explorer restarted: its new taskbar is visible and our registration is gone.
                 log::info("Explorer restarted; taking the taskbar over again.");
                 taskbar::apply();
