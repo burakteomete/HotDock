@@ -942,7 +942,10 @@ impl Ui {
         group.SetSize(v2(circle, circle))?;
         self.tie(&group, "Offset", format!("Vector3({circle_left:.3} + p.Extra / 2, {middle:.3}, 0)"))?;
         children.InsertAtTop(&group)?;
-        group.Children()?.InsertAtTop(&self.gfx.rounded_rect(circle, circle, circle / 2.0, color(0x1C, 0xFF, 0xFF, 0xFF))?)?;
+        // As on the earlier tile: a faint circle with nothing to play, a clear one (22%
+        // white, measured) while there is.
+        let ring = if now.is_some() { 0x38 } else { 0x18 };
+        group.Children()?.InsertAtTop(&self.gfx.rounded_rect(circle, circle, circle / 2.0, color(ring, 0xFF, 0xFF, 0xFF))?)?;
         let sign = |code: char, size: f32, centre: f32| -> Result<windows::UI::Composition::SpriteVisual> {
             let text = self.gfx.text(&code.to_string(), "Segoe Fluent Icons", size, 400, white)?;
             let label = self.gfx.label(&text)?;
@@ -998,8 +1001,15 @@ impl Ui {
                 let radius = (m.corner - top).max(4.0);
                 let line = compositor.CreateShapeVisual()?;
                 line.SetSize(v2(width, height))?;
-                // Stretched along with the tile when it widens.
-                self.tie(&line, "Scale", format!("Vector3(({width:.3} + p.Extra) / {width:.3}, 1, 1)"))?;
+                // Stretched along with the tile when it widens; a pixel thinner while the tile
+                // is narrow, its full thickness under the pointer (kept on its lower edge).
+                let thin = ((bar - 1.0) / bar).clamp(0.5, 1.0);
+                line.SetCenterPoint(windows_numerics::Vector3 { X: 0.0, Y: height - 1.0, Z: 0.0 })?;
+                self.tie(
+                    &line,
+                    "Scale",
+                    format!("Vector3(({width:.3} + p.Extra) / {width:.3}, {thin:.4} + (1 - {thin:.4}) * p.Extra / {full:.3}, 1)"),
+                )?;
                 line.SetClip(&compositor.CreateGeometricClipWithGeometry(&self.gfx.rounded_geometry(width, height, radius)?)?)?;
                 let fraction = (crate::media::expected(now) / now.length).clamp(0.0, 1.0) as f32;
                 let geometry = self.gfx.rounded_geometry((width * fraction).max(bar), bar, bar / 2.0)?;
