@@ -24,14 +24,31 @@ mod design {
     pub const CELL: f32 = 42.0;
     /// From the bar's edge to a cell, vertically and at both ends.
     pub const INSET: f32 = 6.0;
-    pub const CELL_GAP: f32 = 3.0;
+    /// Cells sit side by side, as in the earlier HotDock (measured: 52 pixels apart at 125%).
+    pub const CELL_GAP: f32 = 0.0;
     pub const ICON: f32 = 27.0;
     pub const CORNER: f32 = 20.0;
     pub const DOT: f32 = 4.0;
+    /// The search glyph is drawn smaller than an icon, as in the earlier HotDock.
+    pub const SEARCH: f32 = 13.0;
 }
 
-/// How dark the bar's glass is tinted: 35%, as in the earlier HotDock.
-const BAR_TINT: u8 = 0x59;
+/// How dark the bar's glass is tinted: about half, which is what the earlier HotDock
+/// measured at (its own setting said 35%, on a scale of its own).
+const BAR_TINT: u8 = 0x80;
+/// The colour of the dot under a running app, as in the earlier HotDock: a faint orange.
+const DOT_COLOUR: windows::UI::Color = windows::UI::Color { A: 0x50, R: 0xFF, G: 0x9F, B: 0x0A };
+/// The same, stronger, under the app in front.
+const ACTIVE_DOT_COLOUR: windows::UI::Color = windows::UI::Color { A: 0xD0, R: 0xFF, G: 0x9F, B: 0x0A };
+
+/// Icons are drawn at a size they are made in, so that they stay sharp: the one nearest to
+/// what the design asks for.
+fn icon_pixels(wanted: f32) -> f32 {
+    [16.0, 20.0, 24.0, 32.0, 40.0, 48.0, 64.0, 96.0, 128.0, 256.0]
+        .into_iter()
+        .min_by(|a: &f32, b: &f32| (a - wanted).abs().total_cmp(&(b - wanted).abs()))
+        .unwrap_or(wanted)
+}
 
 #[derive(Clone, Copy)]
 struct Metrics {
@@ -55,7 +72,7 @@ impl Metrics {
             cell: px(design::CELL),
             inset: px(design::INSET),
             gap: px(design::CELL_GAP),
-            icon: px(design::ICON),
+            icon: icon_pixels(design::ICON * dpi as f32 / 96.0),
             corner: px(design::CORNER),
             dot: px(design::DOT),
         }
@@ -79,7 +96,7 @@ pub enum Mark {
     None,
     /// Running: a small dot under the icon.
     Running,
-    /// Its window is the one in front: a wider dot and a faint plate.
+    /// Its window is the one in front: a wider, stronger dot.
     Active,
     /// One of its windows asks for attention (it flashes on the Windows taskbar): the
     /// same in orange, slowly pulsing.
@@ -246,7 +263,11 @@ impl Ui {
             match &target {
                 Target::Start | Target::Search => {
                     // A little smaller than an app icon, as glyphs fill their box edge to edge.
-                    let size = (m.icon * 0.74).round();
+                    let size = if target == Target::Search {
+                        (design::SEARCH * m.scale).round()
+                    } else {
+                        (design::ICON * 0.74 * m.scale).round()
+                    };
                     // Start shows the user's own picture if there is one (`start.png` in
                     // HotDock's data folder), otherwise a plain launcher grid.
                     let own = if target == Target::Start { self.start_picture(size) } else { None };
@@ -362,7 +383,6 @@ impl Ui {
     /// The visuals of a mark, for a cell: a plate first if it has one, then the dot.
     fn mark_visuals(&self, mark: Mark) -> Result<Vec<ShapeVisual>> {
         let m = self.metrics;
-        let blue = color(0xFF, 0x0A, 0x84, 0xFF);
         let orange = color(0xFF, 0xFF, 0x9F, 0x0A);
         let dot = |width: f32, fill| -> Result<ShapeVisual> {
             let dot = self.gfx.rounded_rect(width, m.dot, m.dot / 2.0, fill)?;
@@ -373,8 +393,8 @@ impl Ui {
         let wide = (m.dot * 3.5).round();
         Ok(match mark {
             Mark::None => Vec::new(),
-            Mark::Running => vec![dot(m.dot, blue)?],
-            Mark::Active => vec![plate(color(0x16, 0xFF, 0xFF, 0xFF))?, dot(wide, blue)?],
+            Mark::Running => vec![dot(m.dot, DOT_COLOUR)?],
+            Mark::Active => vec![dot(wide, ACTIVE_DOT_COLOUR)?],
             Mark::Attention => {
                 let plate = plate(color(0x52, 0xFF, 0x9F, 0x0A))?;
                 let pulse = self.gfx.compositor.CreateScalarKeyFrameAnimation()?;
