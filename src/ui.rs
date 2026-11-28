@@ -577,7 +577,9 @@ impl Ui {
         let plate = self.gfx.rounded_rect(width, height, radius, color(0x14, 0xFF, 0xFF, 0xFF))?;
         plate.SetOpacity(0.0)?;
         children.InsertAtTop(&plate)?;
-        children.InsertAtTop(&self.gfx.edge_line(width, height, radius, &[(0.0, 0x40), (0.3, 0x14), (0.7, 0x12), (1.0, 0x29)])?)?;
+        // The edge's strength measured on the earlier tile: 29% white at the top, 15% down
+        // the sides, 20% at the bottom.
+        children.InsertAtTop(&self.gfx.edge_line(width, height, radius, &[(0.0, 0x4A), (0.3, 0x26), (0.7, 0x26), (1.0, 0x32)])?)?;
         let texts = self.clock_texts(face)?;
         let places = self.clock_places(&texts, width);
         let mut sprites = Vec::new();
