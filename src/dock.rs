@@ -80,7 +80,7 @@ const CLOCK_TIMER: usize = 7;
 const TRAY_TIMER: usize = 8;
 /// One-shot: the pointer left the media tile a moment ago; it narrows again.
 const MEDIA_TIMER: usize = 9;
-const MEDIA_LINGER_MS: u32 = 400;
+const MEDIA_LINGER_MS: u32 = 120;
 /// The notification area's icons changed.
 const MESSAGE_TRAY_CHANGED: u32 = WM_APP + 6;
 /// The network or the sound changed.

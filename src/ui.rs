@@ -68,11 +68,14 @@ mod design {
     pub const MEDIA_TILE: f32 = 192.0;
     pub const MEDIA_INSET: f32 = 4.8;
     pub const MEDIA_COVER_CORNER: f32 = 10.4;
+    /// Air between the cover and the progress line under it (3 pixels at 125%, as on the
+    /// earlier tile).
+    pub const MEDIA_COVER_GAP: f32 = 2.4;
     pub const MEDIA_TEXT_GAP: f32 = 8.0;
     pub const MEDIA_BUTTON: f32 = 25.6;
     pub const MEDIA_SKIP: f32 = 20.0;
     pub const MEDIA_END: f32 = 9.6;
-    /// The progress line: 4 pixels at 125%, the earlier tile's pink.
+    /// The progress line: 4 pixels at 125%.
     pub const MEDIA_BAR: f32 = 3.2;
 }
 
@@ -194,7 +197,7 @@ struct Dot {
 }
 
 /// How long the media tile takes to widen or narrow.
-const MEDIA_MOTION: Duration = Duration::from_millis(220);
+const MEDIA_MOTION: Duration = Duration::from_millis(200);
 
 /// How long the dot takes to widen, narrow or change colour.
 const DOT_MOTION: Duration = Duration::from_millis(240);
@@ -879,7 +882,14 @@ impl Ui {
         self.gfx.growing(None);
         let (tile, plate) = base?;
         let parts = self.gfx.compositor.CreateContainerVisual()?;
-        parts.SetSize(v2(width, self.tile_box().1))?;
+        let (top, height) = self.tile_box();
+        parts.SetSize(v2(width, height))?;
+        // Nothing in it is ever seen outside the tile, also while it widens or narrows.
+        let radius = (self.metrics.corner - top).max(4.0);
+        self.gfx.growing(self.growth.as_ref());
+        let shape = self.gfx.rounded_geometry(width, height, radius);
+        self.gfx.growing(None);
+        parts.SetClip(&self.gfx.compositor.CreateGeometricClipWithGeometry(&shape?)?)?;
         tile.Children()?.InsertAtTop(&parts)?;
         self.media_parts = Some(parts);
         self.draw_media()?;
@@ -902,7 +912,9 @@ impl Ui {
 
         // The cover, round-cornered.
         let inset = px(design::MEDIA_INSET);
-        let side = height - 2.0 * inset;
+        // Clear of the progress line along the bottom.
+        let bar = px(design::MEDIA_BAR).max(2.0);
+        let side = height - bar - 1.0 - px(design::MEDIA_COVER_GAP) - inset;
         let cover: windows::UI::Composition::Visual = match now.as_ref().and_then(|now| now.cover.as_ref()) {
             Some(pixels) => {
                 let sprite = compositor.CreateSpriteVisual()?;
@@ -944,11 +956,20 @@ impl Ui {
         play.SetOpacity(if now.is_some() { 1.0 } else { 0.4 })?;
         group.Children()?.InsertAtTop(&play)?;
         if let Some(now) = &now {
-            for (code, centre, can) in [('\u{F8AC}', circle_left + skip / 2.0, now.can_previous), ('\u{F8AD}', circle_left + skip + circle + skip / 2.0, now.can_next)] {
+            // They show only in the last part of the widening and are gone early in the
+            // narrowing; next rides on the tile's moving end, so it never leaves the tile.
+            for (code, centre, can, follows_end) in [
+                ('\u{F8AC}', circle_left + skip / 2.0, now.can_previous, false),
+                ('\u{F8AD}', circle_left + skip + circle + skip / 2.0, now.can_next, true),
+            ] {
                 let label = sign(code, px(10.0), centre)?;
                 let strength = if can { 0.9 } else { 0.35 };
                 label.SetOpacity(0.0)?;
-                self.tie(&label, "Opacity", format!("{strength:.3} * p.Extra / {full:.3}"))?;
+                self.tie(&label, "Opacity", format!("{strength:.3} * Clamp((p.Extra / {full:.3} - 0.45) / 0.55, 0, 1)"))?;
+                if follows_end {
+                    let place = label.Offset()?;
+                    self.tie(&label, "Offset", format!("Vector3({:.3} + p.Extra - {full:.3}, {:.3}, 0)", place.X, place.Y))?;
+                }
                 children.InsertAtTop(&label)?;
             }
             let words_end = circle_left;
@@ -960,7 +981,8 @@ impl Ui {
             let artist = self.gfx.text_within(&now.artist, crate::gfx::UI_FONT, px(11.0), 400, crate::gfx::QUIET_TEXT, Some(room))?;
             let overlap = px(2.0);
             let block = if now.artist.is_empty() { title.height } else { title.height + artist.height - overlap };
-            let first = ((height - block) / 2.0).round();
+            // Level with the middle of the cover.
+            let first = (inset + side / 2.0 - block / 2.0).round();
             let label = self.gfx.label(&title)?;
             label.SetOffset(v3(left, first))?;
             children.InsertAtTop(&label)?;
@@ -974,7 +996,6 @@ impl Ui {
             // by the tile's own round corners at the start, as on the earlier tile.
             if now.length > 0.0 {
                 let radius = (m.corner - top).max(4.0);
-                let bar = px(design::MEDIA_BAR).max(2.0);
                 let line = compositor.CreateShapeVisual()?;
                 line.SetSize(v2(width, height))?;
                 // Stretched along with the tile when it widens.
@@ -984,7 +1005,8 @@ impl Ui {
                 let geometry = self.gfx.rounded_geometry((width * fraction).max(bar), bar, bar / 2.0)?;
                 geometry.SetOffset(v2(0.0, height - bar - 1.0))?;
                 let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
-                shape.SetFillBrush(&compositor.CreateColorBrushWithColor(color(0xFF, 0xEB, 0x6A, 0x7C))?)?;
+                // White for now (the colour becomes a setting).
+                shape.SetFillBrush(&compositor.CreateColorBrushWithColor(color(0xCC, 0xFF, 0xFF, 0xFF))?)?;
                 line.Shapes()?.Append(&shape)?;
                 let left_to_play = now.length - crate::media::expected(now);
                 if now.playing && left_to_play > 0.05 {
