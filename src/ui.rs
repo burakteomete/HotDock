@@ -7,7 +7,8 @@ use std::time::Duration;
 use windows::core::{Result, HSTRING};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    AnimationIterationBehavior, CompositionSurfaceBrush, ContainerVisual, ShapeVisual,
+    AnimationIterationBehavior, CompositionColorBrush, CompositionRoundedRectangleGeometry,
+    CompositionSurfaceBrush, ContainerVisual, ShapeVisual,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -29,6 +30,9 @@ mod design {
     pub const ICON: f32 = 27.0;
     pub const CORNER: f32 = 20.0;
     pub const DOT: f32 = 4.0;
+    /// From the bottom of a cell to the bottom of the dot under it. Measured on the earlier
+    /// HotDock: 6 pixels of air between an icon and its dot at 125%.
+    pub const DOT_LIFT: f32 = 1.6;
     /// The search glyph is drawn smaller than an icon, as in the earlier HotDock.
     pub const SEARCH: f32 = 13.0;
 }
@@ -110,9 +114,21 @@ struct Cell {
     visual: ContainerVisual,
     plate: ShapeVisual,
     mark: Mark,
-    /// What draws the mark.
-    marks: Vec<ShapeVisual>,
+    /// The dot under a running app, and the pulsing plate while it asks for attention.
+    dot: Option<Dot>,
+    attention: Option<ShapeVisual>,
 }
+
+/// The dot under an app. It stays the same visual while the app runs, so that it can
+/// widen and narrow smoothly when the app comes to the front or leaves it.
+struct Dot {
+    visual: ShapeVisual,
+    geometry: CompositionRoundedRectangleGeometry,
+    brush: CompositionColorBrush,
+}
+
+/// How long the dot takes to widen, narrow or change colour.
+const DOT_MOTION: Duration = Duration::from_millis(240);
 
 /// A pinned app being dragged to another place among the pins.
 struct Drag {
@@ -293,7 +309,9 @@ impl Ui {
                     if let Some(brush) = self.icon_brush(&entry.icon) {
                         let icon = compositor.CreateSpriteVisual()?;
                         icon.SetSize(v2(m.icon, m.icon))?;
-                        let margin = ((m.cell - m.icon) / 2.0).round();
+                        // Odd room is split with the extra pixel below the icon, which leaves
+                        // the air between an icon and its dot that the earlier HotDock had.
+                        let margin = ((m.cell - m.icon) / 2.0).floor();
                         icon.SetOffset(v3(margin, margin))?;
                         icon.SetBrush(&brush)?;
                         cell.Children()?.InsertAtTop(&icon)?;
@@ -302,7 +320,7 @@ impl Ui {
             }
 
             pill.Children()?.InsertAtTop(&cell)?;
-            cells.push(Cell { target, left: pill_left + left, visual: cell, plate, mark: Mark::None, marks: Vec::new() });
+            cells.push(Cell { target, left: pill_left + left, visual: cell, plate, mark: Mark::None, dot: None, attention: None });
         }
 
         self.hide_tip();
@@ -313,7 +331,8 @@ impl Ui {
         self.pill_left = pill_left;
         self.drag = None;
         self.cells = cells;
-        self.draw_marks();
+        // A rebuilt bar shows its marks as they are, without motion.
+        self.draw_marks(false);
         let hovered = self.hovered.take();
         self.hover(hovered.filter(|index| *index < self.cells.len()));
         Ok(())
@@ -345,11 +364,12 @@ impl Ui {
     pub fn mark(&mut self, front: Option<isize>, wanting: &[isize]) -> bool {
         self.front = front;
         self.wanting = wanting.to_vec();
-        self.draw_marks()
+        self.draw_marks(true)
     }
 
-    /// Brings each cell's mark in line with what is known about its app.
-    fn draw_marks(&mut self) -> bool {
+    /// Brings each cell's mark in line with what is known about its app. With `moving`, a
+    /// dot that is already there widens, narrows and changes colour smoothly.
+    fn draw_marks(&mut self, moving: bool) -> bool {
         let mut changed = false;
         for index in 0..self.cells.len() {
             let mark = match &self.cells[index].target {
@@ -363,50 +383,91 @@ impl Ui {
                 continue;
             }
             changed = true;
-            let drawn = self.mark_visuals(mark).unwrap_or_default();
-            let cell = &mut self.cells[index];
-            if let Ok(children) = cell.visual.Children() {
-                for old in cell.marks.drain(..) {
-                    let _ = children.Remove(&old);
-                }
-                // The plate goes under everything, the dot on top.
-                for (position, visual) in drawn.iter().enumerate() {
-                    let _ = if position == 0 && drawn.len() > 1 { children.InsertAtBottom(visual) } else { children.InsertAtTop(visual) };
-                }
-            }
-            cell.mark = mark;
-            cell.marks = drawn;
+            let _ = self.show_mark(index, mark, moving);
+            self.cells[index].mark = mark;
         }
         changed
     }
 
-    /// The visuals of a mark, for a cell: a plate first if it has one, then the dot.
-    fn mark_visuals(&self, mark: Mark) -> Result<Vec<ShapeVisual>> {
+    /// What the dot looks like for a mark: its width and colour.
+    fn dot_look(&self, mark: Mark) -> (f32, windows::UI::Color) {
         let m = self.metrics;
-        let orange = color(0xFF, 0xFF, 0x9F, 0x0A);
-        let dot = |width: f32, fill| -> Result<ShapeVisual> {
-            let dot = self.gfx.rounded_rect(width, m.dot, m.dot / 2.0, fill)?;
-            dot.SetOffset(v3(((m.cell - width) / 2.0).round(), m.cell - m.dot - (m.dot / 2.0).round()))?;
-            Ok(dot)
-        };
-        let plate = |fill| self.gfx.rounded_rect(m.cell, m.cell, (m.corner - m.inset).max(0.0), fill);
         let wide = (m.dot * 3.5).round();
-        Ok(match mark {
-            Mark::None => Vec::new(),
-            Mark::Running => vec![dot(m.dot, DOT_COLOUR)?],
-            Mark::Active => vec![dot(wide, ACTIVE_DOT_COLOUR)?],
-            Mark::Attention => {
-                let plate = plate(color(0x52, 0xFF, 0x9F, 0x0A))?;
-                let pulse = self.gfx.compositor.CreateScalarKeyFrameAnimation()?;
-                pulse.InsertKeyFrame(0.0, 0.4)?;
-                pulse.InsertKeyFrame(0.5, 1.0)?;
-                pulse.InsertKeyFrame(1.0, 0.4)?;
-                pulse.SetDuration(Duration::from_millis(1400).into())?;
-                pulse.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-                plate.StartAnimation(&HSTRING::from("Opacity"), &pulse)?;
-                vec![plate, dot(wide, orange)?]
+        match mark {
+            Mark::Active => (wide, ACTIVE_DOT_COLOUR),
+            Mark::Attention => (wide, color(0xFF, 0xFF, 0x9F, 0x0A)),
+            _ => (m.dot, DOT_COLOUR),
+        }
+    }
+
+    fn show_mark(&mut self, index: usize, mark: Mark, moving: bool) -> Result<()> {
+        let m = self.metrics;
+        let children = self.cells[index].visual.Children()?;
+
+        // The attention plate comes and goes with the attention.
+        if mark != Mark::Attention {
+            if let Some(plate) = self.cells[index].attention.take() {
+                children.Remove(&plate)?;
             }
-        })
+        } else if self.cells[index].attention.is_none() {
+            let plate = self.gfx.rounded_rect(m.cell, m.cell, (m.corner - m.inset).max(0.0), color(0x52, 0xFF, 0x9F, 0x0A))?;
+            let pulse = self.gfx.compositor.CreateScalarKeyFrameAnimation()?;
+            pulse.InsertKeyFrame(0.0, 0.4)?;
+            pulse.InsertKeyFrame(0.5, 1.0)?;
+            pulse.InsertKeyFrame(1.0, 0.4)?;
+            pulse.SetDuration(Duration::from_millis(1400).into())?;
+            pulse.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+            plate.StartAnimation(&HSTRING::from("Opacity"), &pulse)?;
+            children.InsertAtBottom(&plate)?;
+            self.cells[index].attention = Some(plate);
+        }
+
+        if mark == Mark::None {
+            if let Some(dot) = self.cells[index].dot.take() {
+                children.Remove(&dot.visual)?;
+            }
+            return Ok(());
+        }
+        let (width, fill) = self.dot_look(mark);
+        let size = v2(width, m.dot);
+        let offset = v2(((m.cell - width) / 2.0).round(), 0.0);
+        match &self.cells[index].dot {
+            Some(dot) if moving => {
+                let compositor = &self.gfx.compositor;
+                let ease = compositor.CreateCubicBezierEasingFunction(v2(0.2, 0.8), v2(0.2, 1.0))?;
+                for (property, value) in [("Size", size), ("Offset", offset)] {
+                    let animation = compositor.CreateVector2KeyFrameAnimation()?;
+                    animation.InsertKeyFrameWithEasingFunction(1.0, value, &ease)?;
+                    animation.SetDuration(DOT_MOTION.into())?;
+                    dot.geometry.StartAnimation(&HSTRING::from(property), &animation)?;
+                }
+                let tint = compositor.CreateColorKeyFrameAnimation()?;
+                tint.InsertKeyFrameWithEasingFunction(1.0, fill, &ease)?;
+                tint.SetDuration(DOT_MOTION.into())?;
+                dot.brush.StartAnimation(&HSTRING::from("Color"), &tint)?;
+            }
+            Some(dot) => {
+                dot.geometry.SetSize(size)?;
+                dot.geometry.SetOffset(offset)?;
+                dot.brush.SetColor(fill)?;
+            }
+            None => {
+                let geometry = self.gfx.rounded_geometry(width, m.dot, m.dot / 2.0)?;
+                geometry.SetOffset(offset)?;
+                let brush = self.gfx.compositor.CreateColorBrushWithColor(fill)?;
+                let shape = self.gfx.compositor.CreateSpriteShapeWithGeometry(&geometry)?;
+                shape.SetFillBrush(&brush)?;
+                // As wide as the cell, so the dot can widen inside it.
+                let visual = self.gfx.compositor.CreateShapeVisual()?;
+                visual.SetSize(v2(m.cell, m.dot))?;
+                visual.Shapes()?.Append(&shape)?;
+                let lift = (design::DOT_LIFT * m.scale).round();
+                visual.SetOffset(v3(0.0, m.cell - m.dot - lift))?;
+                children.InsertAtTop(&visual)?;
+                self.cells[index].dot = Some(Dot { visual, geometry, brush });
+            }
+        }
+        Ok(())
     }
 
     /// A cell's left edge inside the pill.
