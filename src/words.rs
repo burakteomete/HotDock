@@ -86,3 +86,79 @@ pub fn volume(percent: u32) -> String {
 pub fn nothing_playing() -> &'static str {
     if turkish() { "Hiçbir şey çalmıyor" } else { "Nothing playing" }
 }
+
+pub fn claude_usage() -> &'static str {
+    if turkish() { "Claude kullanımı" } else { "Claude usage" }
+}
+
+pub fn session() -> &'static str {
+    if turkish() { "Oturum" } else { "Session" }
+}
+
+pub fn weekly() -> &'static str {
+    if turkish() { "Haftalık" } else { "Weekly" }
+}
+
+pub fn percent(value: u32) -> String {
+    if turkish() { format!("%{value}") } else { format!("{value}%") }
+}
+
+pub fn open_claude_code() -> &'static str {
+    if turkish() { "Claude Code'u aç" } else { "Open Claude Code" }
+}
+
+pub fn connecting() -> &'static str {
+    if turkish() { "Bağlanıyor…" } else { "Connecting…" }
+}
+
+/// How long until something, shortly: "25dk", "2s 18dk", "3g 4s".
+pub fn time_left(seconds: i64) -> String {
+    let minutes = (seconds.max(0) + 59) / 60;
+    let (days, hours, minutes) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
+    let (d, h, m) = if turkish() { ("g", "s", "dk") } else { ("d", "h", "m") };
+    if days > 0 {
+        format!("{days}{d} {hours}{h}")
+    } else if hours > 0 {
+        format!("{hours}{h} {minutes}{m}")
+    } else {
+        format!("{minutes}{m}")
+    }
+}
+
+/// When the two limits start afresh (either may be unknown).
+pub fn claude_resets(session: Option<String>, weekly: Option<String>) -> String {
+    let unknown = || "—".to_owned();
+    if turkish() {
+        format!("Sıfırlanma: oturum {}  ·  haftalık {}", session.unwrap_or_else(unknown), weekly.unwrap_or_else(unknown))
+    } else {
+        format!("Resets: session in {}  ·  weekly in {}", session.unwrap_or_else(unknown), weekly.unwrap_or_else(unknown))
+    }
+}
+
+pub fn claude_expired() -> &'static str {
+    if turkish() {
+        "Claude Code oturumunun süresi doldu; Claude Code'u açınca yenilenir"
+    } else {
+        "Claude Code's sign-in has run out; opening Claude Code renews it"
+    }
+}
+
+pub fn claude_signed_out() -> &'static str {
+    if turkish() { "Bu bilgisayarda Claude Code'da oturum açık değil" } else { "Claude Code is not signed in on this computer" }
+}
+
+pub fn claude_offline() -> &'static str {
+    if turkish() { "Kullanım alınamadı: bağlantı yok" } else { "Usage unavailable: no connection" }
+}
+
+pub fn claude_busy() -> &'static str {
+    if turkish() { "Kullanım alınamadı: çok sık soruldu, biraz sonra yeniden denenecek" } else { "Usage unavailable: asked too often, trying again later" }
+}
+
+pub fn claude_refused(status: u32) -> String {
+    if turkish() { format!("Kullanım alınamadı: sunucu {status} dedi") } else { format!("Usage unavailable: the server said {status}") }
+}
+
+pub fn claude_unreadable() -> &'static str {
+    if turkish() { "Kullanım alınamadı: cevap okunamadı" } else { "Usage unavailable: the answer could not be read" }
+}

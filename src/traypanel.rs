@@ -41,6 +41,9 @@ const COLUMNS: usize = 5;
 /// on the screen) or, with `None`, takes it down. The dock's own tip label does this.
 pub type ShowTip = fn(Option<(&str, i32, i32)>);
 
+/// Told when the panel opens (`true`) or closes (`false`), however it closes.
+pub type Opened = fn(bool);
+
 /// An icon once it is on the panel.
 struct Placed {
     rect: RECT,
@@ -65,6 +68,7 @@ struct State {
     dock_top: i32,
     dpi: u32,
     show_tip: Option<ShowTip>,
+    opened: Option<Opened>,
 }
 
 thread_local! {
@@ -77,7 +81,7 @@ pub fn icon_size(dpi: u32) -> u32 {
 }
 
 /// Creates the (hidden) panel window. `gfx` is what the dock draws with.
-pub fn create(gfx: &Gfx, show_tip: ShowTip) -> bool {
+pub fn create(gfx: &Gfx, show_tip: ShowTip, opened: Opened) -> bool {
     unsafe {
         let Ok(instance) = GetModuleHandleW(None) else { return false };
         let class = WNDCLASSEXW {
@@ -115,6 +119,7 @@ pub fn create(gfx: &Gfx, show_tip: ShowTip) -> bool {
             state._target = Some(target);
             state.root = Some(root);
             state.show_tip = Some(show_tip);
+            state.opened = Some(opened);
         });
         true
     }
@@ -225,15 +230,19 @@ pub fn show(icons: Vec<Shown>, anchor_x: i32, dock_top: i32, dpi: u32) {
         if state.popup == 0 {
             return None;
         }
+        let was_shown = state.shown;
         state.hot = None;
         state.tracking = false;
         state.anchor_x = anchor_x;
         state.dock_top = dock_top;
         state.dpi = dpi;
-        lay_out(&mut state, icons).then_some(HWND(state.popup as _))
+        lay_out(&mut state, icons).then(|| (HWND(state.popup as _), (!was_shown).then_some(state.opened).flatten()))
     });
-    // In front, so that Esc reaches it and a click elsewhere closes it.
-    if let Some(popup) = popup {
+    if let Some((popup, opened)) = popup {
+        if let Some(opened) = opened {
+            opened(true);
+        }
+        // In front, so that Esc reaches it and a click elsewhere closes it.
         unsafe {
             let _ = SetForegroundWindow(popup);
         }
@@ -242,6 +251,7 @@ pub fn show(icons: Vec<Shown>, anchor_x: i32, dock_top: i32, dpi: u32) {
 
 /// The icons changed while the panel is up: draws them again in place.
 pub fn refresh(icons: Vec<Shown>) {
+    let mut closed = None;
     let tip_down = STATE.with(|state| {
         let Ok(mut state) = state.try_borrow_mut() else { return None };
         if !state.shown {
@@ -251,6 +261,7 @@ pub fn refresh(icons: Vec<Shown>) {
         state.hot = None;
         if !lay_out(&mut state, icons) {
             release(&mut state);
+            closed = state.opened;
             return state.show_tip;
         }
         // The plate stays under the pointer.
@@ -267,17 +278,25 @@ pub fn refresh(icons: Vec<Shown>) {
     if let Some(show_tip) = tip_down {
         show_tip(None);
     }
+    if let Some(closed) = closed {
+        closed(false);
+    }
 }
 
 pub fn hide() {
-    let show_tip = STATE.with(|state| {
+    let told = STATE.with(|state| {
         let Ok(mut state) = state.try_borrow_mut() else { return None };
         let was_shown = state.shown;
         release(&mut state);
-        was_shown.then_some(state.show_tip).flatten()
+        was_shown.then_some((state.show_tip, state.opened))
     });
-    if let Some(show_tip) = show_tip {
-        show_tip(None);
+    if let Some((show_tip, opened)) = told {
+        if let Some(show_tip) = show_tip {
+            show_tip(None);
+        }
+        if let Some(opened) = opened {
+            opened(false);
+        }
     }
 }
 

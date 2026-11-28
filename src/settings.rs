@@ -13,6 +13,9 @@ pub struct Settings {
     /// The pinned apps, left to right.
     #[serde(default)]
     pub pins: Vec<Pin>,
+    /// Whether the Claude usage tile is on (off unless the user turns it on).
+    #[serde(default)]
+    pub claude_usage: bool,
 }
 
 fn file() -> std::path::PathBuf {

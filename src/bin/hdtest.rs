@@ -288,6 +288,9 @@ fn main() {
     let mut run = Run { exe, folder: folder.clone(), scenes: Vec::new(), errors: Vec::new() };
     // The docks started from here write what they show into this file.
     std::env::set_var("HOTDOCK_DUMP", folder.join("dock.json"));
+    // The first dock shows the Claude usage tile whatever the user's setting (one request
+    // to Anthropic per test run; later docks do not ask).
+    std::env::set_var("HOTDOCK_CLAUDE", "1");
     let _ = std::fs::remove_file(folder.join("dock.json"));
     let baseline = probe::take();
     old_settings_shape(&folder);
@@ -513,6 +516,7 @@ fn clicks(run: &mut Run) {
     tray(run, dock);
     status(run, dock);
     media(run, dock);
+    claude(run, dock);
     snipping(run, dock);
     panel_toggle(run, dock, "start", hotdock::panels::Panel::Start);
     panel_toggle(run, dock, "search", hotdock::panels::Panel::Search);
@@ -679,6 +683,39 @@ fn media(run: &mut Run, dock: [i32; 4]) {
     run.scenes.push(json!({
         "name": "media", "session": windows_says.is_some(), "playing": windows_says.as_ref().map(|now| now.2),
         "cover": windows_says.as_ref().map(|now| now.3), "tileAgrees": shown == expected, "hover": hover
+    }));
+}
+
+/// The Claude usage tile: it is there, it gets an answer (whatever it is: the usage, or
+/// that Claude Code has to be opened), its numbers are percentages, and the sign-in never
+/// shows up in the dock's log. The report holds the tile's state and whether the numbers
+/// made sense, nothing else.
+fn claude(run: &mut Run, dock: [i32; 4]) {
+    let find = |run: &Run| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("claude"));
+    let Some(tile) = find(run) else {
+        run.errors.push("claude: the dock has no Claude tile".into());
+        return;
+    };
+    let answered = wait_until(20000, || find(run).is_some_and(|cell| cell["state"] != json!("waiting")));
+    let tile = find(run).unwrap_or(tile);
+    let state = tile["state"].as_str().unwrap_or_default().to_owned();
+    run.check("claude", "the Claude tile got no answer", answered.is_some());
+    run.check(
+        "claude",
+        &format!("the Claude tile is in an unknown state: {state}"),
+        ["usage", "expired", "signedOut", "failed"].contains(&state.as_str()),
+    );
+    let in_range = |value: &Value| value.as_f64().is_some_and(|value| (0.0..=100.0).contains(&value));
+    let numbers_fine = state != "usage" || (in_range(&tile["session"]) && in_range(&tile["weekly"]));
+    run.check("claude", "the Claude tile shows numbers that are not percentages", numbers_fine);
+    let x = dock[0] + tile["x"].as_i64().unwrap_or(0) as i32;
+    probe::capture([x - 140, dock[1] - 6, x + 140, dock[3]], &run.folder.join("claude.bmp"));
+    let log = std::fs::read_to_string(paths::log_file()).unwrap_or_default();
+    let leaked = log.contains("sk-ant-") || log.to_lowercase().contains("bearer");
+    run.check("claude", "the sign-in appears in the dock's log", !leaked);
+    run.scenes.push(json!({
+        "name": "claude", "state": state, "answeredAfterMs": answered, "numbersFine": numbers_fine,
+        "resetsKnown": tile["resetsKnown"], "logClean": !leaked
     }));
 }
 
@@ -1332,6 +1369,9 @@ fn scenes(run: &mut Run, baseline: &Probe) {
     // brings it to the front, a second click minimizes it, and it goes when the window does.
     clicks(run);
 
+    // The docks from here on do not show the Claude tile (unless the user turned it on).
+    std::env::remove_var("HOTDOCK_CLAUDE");
+
     // 3. Abrupt ends: the watchdog restores the taskbar and starts HotDock again...
     for round in 1..=watchdog::MAX_RESTARTS + 1 {
         let scene = format!("kill{round}");
@@ -1374,12 +1414,23 @@ fn scenes(run: &mut Run, baseline: &Probe) {
         }
     }
 
-    // 4. A normal exit.
+    // 4. A normal exit. This dock shows the Claude tile with made-up numbers (nothing is
+    // asked), so that the tile's look can be checked whatever the sign-in.
     let _ = std::fs::remove_file(paths::restarts_file());
-    if run.start_dock("cleanExit").is_none() {
+    std::env::set_var("HOTDOCK_CLAUDE", "sample");
+    let started = run.start_dock("cleanExit");
+    std::env::remove_var("HOTDOCK_CLAUDE");
+    if started.is_none() {
         return;
     }
     run.settle("cleanExit", 3000);
+    if let (Some(dock), Some(tile)) =
+        (probe::take().dock_rect, shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("claude")))
+    {
+        let x = dock[0] + tile["x"].as_i64().unwrap_or(0) as i32;
+        probe::capture([x - 140, dock[1] - 6, x + 140, dock[3]], &run.folder.join("claude-sample.bmp"));
+        run.check("cleanExit", "the sample Claude tile shows no numbers", tile["state"] == json!("usage"));
+    }
     let running = probe::take();
     run.check_running("cleanExit", &running);
     let signalled = instance::signal(instance::EXIT_EVENT);

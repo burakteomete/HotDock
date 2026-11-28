@@ -87,6 +87,45 @@ const MESSAGE_TRAY_CHANGED: u32 = WM_APP + 6;
 const MESSAGE_STATUS_CHANGED: u32 = WM_APP + 7;
 /// What is playing changed.
 const MESSAGE_MEDIA_CHANGED: u32 = WM_APP + 8;
+const MESSAGE_CLAUDE_CHANGED: u32 = WM_APP + 9;
+/// Whether the user turned the Claude usage tile on (saved), and whether the test program
+/// asked for it for one run (`HOTDOCK_CLAUDE=1`; not saved, and not passed on to the docks
+/// the watchdog starts later).
+static CLAUDE_SAVED: AtomicBool = AtomicBool::new(false);
+static CLAUDE_FOR_TEST: AtomicBool = AtomicBool::new(false);
+/// `HOTDOCK_CLAUDE=sample`: made-up numbers, nothing asked (to check the tile's look).
+static CLAUDE_SAMPLE: AtomicBool = AtomicBool::new(false);
+
+/// Starts following the Claude usage (or, for the test program, shows the sample).
+fn start_claude(window: HWND) {
+    if CLAUDE_SAMPLE.load(Ordering::SeqCst) {
+        crate::claude::show_sample(window, MESSAGE_CLAUDE_CHANGED);
+    } else {
+        crate::claude::start(window, MESSAGE_CLAUDE_CHANGED);
+    }
+}
+
+fn claude_on() -> bool {
+    CLAUDE_SAVED.load(Ordering::SeqCst) || CLAUDE_FOR_TEST.load(Ordering::SeqCst)
+}
+
+/// The Claude usage tile was turned on or off from the menu.
+fn toggle_claude(window: HWND) {
+    let on = !CLAUDE_SAVED.load(Ordering::SeqCst);
+    CLAUDE_SAVED.store(on, Ordering::SeqCst);
+    save_settings();
+    log::info(if on { "Claude usage tile turned on." } else { "Claude usage tile turned off." });
+    if claude_on() {
+        start_claude(window);
+    } else {
+        crate::claude::stop();
+    }
+    let state = claude_on().then(crate::claude::state);
+    if let Some(Err(e)) = with_ui(|ui| ui.set_claude(state)) {
+        log::error(&format!("the Claude tile could not be drawn: {e}"));
+    }
+    dump();
+}
 const PANEL_FAST_MS: u64 = 700;
 static PANEL_FAST_UNTIL: AtomicU64 = AtomicU64::new(0);
 const TIP_CLASS: PCWSTR = w!("HotDockTip");
@@ -106,6 +145,11 @@ fn open_tray(window: HWND, centre: i32) {
     dismiss();
     crate::traypanel::show(tray::shown(crate::traypanel::icon_size(dpi)), dock.left + centre, dock.top, dpi);
     dump();
+}
+
+/// The notification area's panel opened or closed: its arrow turns.
+fn tray_opened(open: bool) {
+    with_ui(|ui| ui.tray_opened(open));
 }
 
 /// Shows (or takes down) the tip of an icon on the notification area's panel, in the
@@ -290,7 +334,9 @@ fn watch_windows() {
 
 /// The pinned apps: the saved ones, or on the first run those found on this machine.
 fn load_pins() -> Vec<Pin> {
-    match crate::settings::load() {
+    let saved = crate::settings::load();
+    CLAUDE_SAVED.store(saved.as_ref().is_some_and(|saved| saved.claude_usage), Ordering::SeqCst);
+    match saved {
         Some(saved) if saved.import_version >= crate::import::VERSION => saved.pins,
         _ => {
             let pins = crate::import::first_pins();
@@ -298,6 +344,7 @@ fn load_pins() -> Vec<Pin> {
             crate::settings::save(&crate::settings::Settings {
                 import_version: crate::import::VERSION,
                 pins: pins.clone(),
+                claude_usage: CLAUDE_SAVED.load(Ordering::SeqCst),
             });
             pins
         }
@@ -305,8 +352,16 @@ fn load_pins() -> Vec<Pin> {
 }
 
 fn save_pins() {
+    save_settings();
+}
+
+fn save_settings() {
     let pins = PINS.with(|pins| pins.borrow().clone());
-    crate::settings::save(&crate::settings::Settings { import_version: crate::import::VERSION, pins });
+    crate::settings::save(&crate::settings::Settings {
+        import_version: crate::import::VERSION,
+        pins,
+        claude_usage: CLAUDE_SAVED.load(Ordering::SeqCst),
+    });
 }
 
 /// A drag ended (or was cut short): keep the order the pins were left in.
@@ -365,6 +420,7 @@ const MENU_PIN: usize = 2;
 const MENU_UNPIN: usize = 3;
 const MENU_CLOSE: usize = 4;
 const MENU_TASK_MANAGER: usize = 90;
+const MENU_CLAUDE: usize = 91;
 const MENU_QUIT: usize = 99;
 /// Entries of the app's jump list are numbered from here.
 const MENU_JUMP: usize = 1000;
@@ -441,6 +497,12 @@ fn context_menu(window: HWND, target: Option<Target>, centre: Option<i32>) {
             text: words::task_manager().into(),
             icon: Icon::Of(format!("{system}\\System32\\Taskmgr.exe")),
         });
+        // Until there is a Settings page: the Claude usage tile is turned on and off here.
+        rows.push(Row::Entry {
+            id: MENU_CLAUDE,
+            text: words::claude_usage().into(),
+            icon: if CLAUDE_SAVED.load(Ordering::SeqCst) { Icon::Sign('\u{E73E}') } else { Icon::None },
+        });
         rows.push(Row::Line);
         rows.push(Row::Entry { id: MENU_QUIT, text: words::quit().into(), icon: Icon::Sign('\u{E7E8}') });
     }
@@ -487,6 +549,7 @@ fn menu_chosen(window: HWND, id: usize) {
             }
         },
         (MENU_TASK_MANAGER, _) => launch("taskmgr.exe"),
+        (MENU_CLAUDE, _) => toggle_claude(window),
         (MENU_QUIT, _) => unsafe {
             let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
         },
@@ -634,6 +697,24 @@ fn dump() {
                     "artist": now.as_ref().map(|now| now.artist.clone()), "app": now.as_ref().map(|now| now.app.clone()),
                     "cover": now.as_ref().map(|now| now.cover.is_some()), "length": now.as_ref().map(|now| now.length),
                     "expanded": with_ui(|ui| ui.media_expanded()).unwrap_or(false)
+                })
+            }
+            Target::Claude => {
+                use crate::claude::State;
+                let state = with_ui(|ui| ui.claude()).flatten();
+                let (kind, usage) = match state {
+                    None => ("off", None),
+                    Some(State::Waiting) => ("waiting", None),
+                    Some(State::Connecting) => ("connecting", None),
+                    Some(State::Shown(usage)) => ("usage", Some(usage)),
+                    Some(State::Expired) => ("expired", None),
+                    Some(State::SignedOut) => ("signedOut", None),
+                    Some(State::Failed(_)) => ("failed", None),
+                };
+                serde_json::json!({
+                    "kind": "claude", "name": "Claude", "pinned": false, "windows": 0, "x": x, "state": kind,
+                    "session": usage.map(|usage| usage.session.used), "weekly": usage.map(|usage| usage.weekly.used),
+                    "resetsKnown": usage.map(|usage| usage.session.resets.is_some() && usage.weekly.resets.is_some())
                 })
             }
             Target::Status => {
@@ -792,6 +873,17 @@ pub fn run() -> i32 {
         return 3;
     }
     log::info(&format!("HotDock {} starting.", env!("CARGO_PKG_VERSION")));
+    // The test program's switch for the Claude tile holds for this run only: taken out of
+    // the environment before the watchdog (and through it any later dock) is started.
+    match std::env::var_os("HOTDOCK_CLAUDE") {
+        Some(value) if value == "1" => CLAUDE_FOR_TEST.store(true, Ordering::SeqCst),
+        Some(value) if value == "sample" => {
+            CLAUDE_FOR_TEST.store(true, Ordering::SeqCst);
+            CLAUDE_SAMPLE.store(true, Ordering::SeqCst);
+        }
+        _ => {}
+    }
+    std::env::remove_var("HOTDOCK_CLAUDE");
 
     // A crash inside the dock: put the taskbar back at once, then let the process die so
     // the watchdog restarts it.
@@ -829,13 +921,17 @@ pub fn run() -> i32 {
             crate::shadow::create(ui.gfx());
             crate::menu::create(window, MESSAGE_MENU_CHOSEN, ui.gfx());
             crate::preview::create(window, MESSAGE_PREVIEW_LEFT, ui.gfx());
-            crate::traypanel::create(ui.gfx(), tray_tip);
+            crate::traypanel::create(ui.gfx(), tray_tip, tray_opened);
             UI.with(|slot| *slot.borrow_mut() = Some(ui));
             // The network and the sound (COM is set up now, by the drawing).
             crate::status::start(window, MESSAGE_STATUS_CHANGED);
             with_ui(|ui| ui.set_status(crate::status::network(), crate::status::sound()));
             crate::media::start(window, MESSAGE_MEDIA_CHANGED);
             PINS.with(|pins| *pins.borrow_mut() = load_pins());
+            if claude_on() {
+                start_claude(window);
+                let _ = with_ui(|ui| ui.set_claude(Some(crate::claude::state())));
+            }
             refresh();
             watch_windows();
         }
@@ -1046,6 +1142,7 @@ fn clean_up(window: HWND) {
     }
     panels::restore_moved();
     crate::status::stop();
+    crate::claude::stop();
     // Explorer's taskbar has every icon already; it simply gets them first again.
     crate::traypanel::hide();
     tray::close();
@@ -1223,6 +1320,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 Some(Target::Clock) => toggle(Panel::Calendar),
                 Some(Target::Status) => toggle(Panel::QuickSettings),
                 Some(Target::Media) => media_click(x),
+                Some(Target::Claude) => crate::claude::again(),
                 // A click on the arrow while its panel was open closed it; that is all.
                 Some(Target::Tray) => {
                     let centre = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.cell_centre(index))).flatten();
@@ -1261,6 +1359,16 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_TIMER if wparam.0 == TRAY_TIMER => {
             tray::keep_first();
+            LRESULT(0)
+        }
+        MESSAGE_CLAUDE_CHANGED => {
+            crate::claude::acknowledge();
+            if claude_on() {
+                if let Some(Err(e)) = with_ui(|ui| ui.set_claude(Some(crate::claude::state()))) {
+                    log::error(&format!("the Claude tile could not be drawn: {e}"));
+                }
+                dump();
+            }
             LRESULT(0)
         }
         MESSAGE_MEDIA_CHANGED => {

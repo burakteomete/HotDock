@@ -77,6 +77,20 @@ mod design {
     pub const MEDIA_END: f32 = 9.6;
     /// The progress line: 4 pixels at 125%.
     pub const MEDIA_BAR: f32 = 3.2;
+    /// The Claude usage tile, measured on the earlier one at 125%: 239 pixels wide, the
+    /// icon 40 pixels square 11 from the left, the row names from 62, the bars 55 by 6
+    /// from 127, the percentages ending 15 from the right, the rows 22 apart, the text
+    /// 15 pixels (cap height 11).
+    pub const CLAUDE_TILE: f32 = 191.2;
+    pub const CLAUDE_ICON: f32 = 32.0;
+    pub const CLAUDE_PAD: f32 = 8.8;
+    pub const CLAUDE_TEXT: f32 = 49.6;
+    pub const CLAUDE_BAR_LEFT: f32 = 101.6;
+    pub const CLAUDE_BAR: f32 = 44.0;
+    pub const CLAUDE_BAR_HEIGHT: f32 = 4.8;
+    pub const CLAUDE_END: f32 = 12.0;
+    pub const CLAUDE_ROWS: f32 = 17.6;
+    pub const CLAUDE_FONT: f32 = 12.0;
 }
 
 /// Stands for the wired network sign, which is drawn rather than taken from the font.
@@ -84,6 +98,14 @@ const WIRED: char = '\u{0}';
 
 /// Widget tiles are a little darker than the bar.
 const TILE_SHADE: windows::UI::Color = windows::UI::Color { A: 0x1F, R: 0x00, G: 0x00, B: 0x00 };
+/// The Claude usage bars: green, orange from 75%, red from 90% (as on the earlier tile).
+const USAGE_GREEN: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0x30, G: 0xD1, B: 0x58 };
+const USAGE_ORANGE: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xFF, G: 0x9F, B: 0x0A };
+const USAGE_RED: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xFF, G: 0x45, B: 0x3A };
+/// The plate drawn when Claude's own icon is not at hand.
+const CLAUDE_ORANGE: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xD9, G: 0x77, B: 0x57 };
+/// Quiet text, such as the Claude tile's notes: as on the earlier tile.
+const SECONDARY_TEXT: windows::UI::Color = windows::UI::Color { A: 0x99, R: 0xEB, G: 0xEB, B: 0xF5 };
 /// The day's name on the date tile.
 const DAY_RED: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xFF, G: 0x69, B: 0x61 };
 
@@ -149,6 +171,8 @@ pub enum Target {
     Status,
     /// What is playing, with its buttons.
     Media,
+    /// How much of Claude's usage limits is used; a click asks again.
+    Claude,
 }
 
 /// The parts of the media tile a click can land on.
@@ -198,6 +222,8 @@ struct Dot {
 
 /// How long the media tile takes to widen or narrow.
 const MEDIA_MOTION: Duration = Duration::from_millis(200);
+/// How long the notification area's arrow takes to turn.
+const TRAY_TURN: Duration = Duration::from_millis(220);
 
 /// How long the dot takes to widen, narrow or change colour.
 const DOT_MOTION: Duration = Duration::from_millis(240);
@@ -256,6 +282,15 @@ pub struct Ui {
     growth: Option<windows::UI::Composition::CompositionPropertySet>,
     /// Where the apps and the tiles after them hang; it moves when the media tile widens.
     right: Option<ContainerVisual>,
+    /// The notification area's arrow, and whether its panel is open (the arrow then
+    /// points down).
+    tray_arrow: Option<ShapeVisual>,
+    tray_open: bool,
+    /// The Claude usage as last told (`None`: the tile is off), the visual it is drawn
+    /// into, and the file of Claude's icon if the dock has the app.
+    claude: Option<crate::claude::State>,
+    claude_parts: Option<ContainerVisual>,
+    claude_icon: Option<String>,
 }
 
 struct ClockParts {
@@ -299,6 +334,11 @@ impl Ui {
             extra: 0.0,
             growth: None,
             right: None,
+            tray_arrow: None,
+            tray_open: false,
+            claude: None,
+            claude_parts: None,
+            claude_icon: None,
         })
     }
 
@@ -371,10 +411,17 @@ impl Ui {
             + status_width
             + tile_gap
             + tile_width;
-        // The media tile sits between Search and the apps.
+        // The media tile sits between Search and the apps, and the Claude tile after it
+        // (when it is on).
         let media_width = (design::MEDIA_TILE * m.scale).round();
         let tile_lead = (design::TILE_LEAD * m.scale).round();
-        self.lead = tile_lead + media_width + tile_lead;
+        let claude_width = if self.claude.is_some() { self.claude_width() } else { 0.0 };
+        self.lead = tile_lead + media_width + tile_lead + if self.claude.is_some() { tile_gap + claude_width } else { 0.0 };
+        // Claude's own icon, if the dock has the app.
+        self.claude_icon = targets.iter().find_map(|target| match target {
+            Target::App(entry) if entry.exe.to_lowercase().ends_with("\\claude.exe") => Some(entry.icon.clone()),
+            _ => None,
+        });
         let pill_width = 2.0 * m.inset + count * m.cell + (count - 1.0) * m.gap + tile_room + self.lead;
         let pill_left = ((self.window_width - pill_width) / 2.0).round();
 
@@ -452,7 +499,7 @@ impl Ui {
                     }
                 }
                 // Drawn on their own, after the apps.
-                Target::Clock | Target::Tray | Target::Status | Target::Media => {}
+                Target::Clock | Target::Tray | Target::Status | Target::Media | Target::Claude => {}
                 Target::App(entry) => {
                     if let Some(brush) = self.icon_brush(&entry.icon) {
                         let icon = compositor.CreateSpriteVisual()?;
@@ -515,6 +562,25 @@ impl Ui {
             dot: None,
             attention: None,
         });
+        if self.claude.is_some() {
+            // After the media tile; it moves with the apps as the media tile widens.
+            let claude_left = media_left + media_width + tile_gap;
+            let (claude, claude_plate) = self.claude_tile(claude_width)?;
+            claude.SetOffset(v3(claude_left, self.tile_box().0))?;
+            right.Children()?.InsertAtTop(&claude)?;
+            cells.push(Cell {
+                target: Target::Claude,
+                left: right_origin + claude_left,
+                width: claude_width,
+                visual: claude,
+                plate: claude_plate,
+                mark: Mark::None,
+                dot: None,
+                attention: None,
+            });
+        } else {
+            self.claude_parts = None;
+        }
         let tile_left = status_left + status_width + tile_gap;
         let (tile, tile_plate) = self.clock_tile(&face, tile_width)?;
         tile.SetOffset(v3(tile_left, self.tile_box().0))?;
@@ -743,7 +809,7 @@ impl Ui {
     }
 
     /// The notification area's tile: an upward arrow.
-    fn tray_tile(&self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
+    fn tray_tile(&mut self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
         let px = |units: f32| units * self.metrics.scale;
         let (tile, plate) = self.tile(width)?;
         let height = self.tile_box().1;
@@ -751,8 +817,32 @@ impl Ui {
         let arrow = self.gfx.chevron_glyph(px(design::CHEVRON_WIDTH), px(design::CHEVRON_HEIGHT), stroke, color(0xFF, 0xF5, 0xF5, 0xF7))?;
         let size = arrow.Size()?;
         arrow.SetOffset(v3(((width - size.X) / 2.0).round(), ((height - size.Y) / 2.0 + px(design::CHEVRON_DROP)).round()))?;
+        // It turns about its own middle, so it stays in place.
+        arrow.SetCenterPoint(windows_numerics::Vector3 { X: size.X / 2.0, Y: size.Y / 2.0, Z: 0.0 })?;
+        arrow.SetRotationAngleInDegrees(if self.tray_open { 180.0 } else { 0.0 })?;
         tile.Children()?.InsertAtTop(&arrow)?;
+        self.tray_arrow = Some(arrow);
         Ok((tile, plate))
+    }
+
+    /// The notification area's panel opened or closed: its arrow turns to point down while
+    /// it is open, and back up.
+    pub fn tray_opened(&mut self, open: bool) {
+        if self.tray_open == open {
+            return;
+        }
+        self.tray_open = open;
+        let Some(arrow) = &self.tray_arrow else { return };
+        let compositor = &self.gfx.compositor;
+        let turn = compositor.CreateScalarKeyFrameAnimation().and_then(|turn| {
+            let ease = compositor.CreateCubicBezierEasingFunction(v2(0.2, 0.8), v2(0.2, 1.0))?;
+            turn.InsertKeyFrameWithEasingFunction(1.0, if open { 180.0 } else { 0.0 }, &ease)?;
+            turn.SetDuration(TRAY_TURN.into())?;
+            Ok(turn)
+        });
+        if let Ok(turn) = turn {
+            let _ = arrow.StartAnimation(&HSTRING::from("RotationAngleInDegrees"), &turn);
+        }
     }
 
     /// How wide the network and sound tile is.
@@ -871,6 +961,156 @@ impl Ui {
             Some(sound) => words::volume((sound.level * 100.0).round() as u32),
         };
         format!("{network}  ·  {sound}")
+    }
+
+    /// How wide the Claude usage tile is.
+    fn claude_width(&self) -> f32 {
+        (design::CLAUDE_TILE * self.metrics.scale).round()
+    }
+
+    /// Turns the Claude usage tile on (with what it shows) or off (`None`).
+    pub fn set_claude(&mut self, state: Option<crate::claude::State>) -> Result<()> {
+        let was_on = self.claude.is_some();
+        if state == self.claude {
+            return Ok(());
+        }
+        self.claude = state;
+        if was_on != self.claude.is_some() {
+            // The bar has a tile more or less.
+            let entries = self.entries();
+            return self.build(entries);
+        }
+        self.draw_claude()
+    }
+
+    pub fn claude(&self) -> Option<crate::claude::State> {
+        self.claude
+    }
+
+    /// The Claude usage tile; what is in it is drawn by `draw_claude`.
+    fn claude_tile(&mut self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
+        let (tile, plate) = self.tile(width)?;
+        let parts = self.gfx.compositor.CreateContainerVisual()?;
+        parts.SetSize(v2(width, self.tile_box().1))?;
+        tile.Children()?.InsertAtTop(&parts)?;
+        self.claude_parts = Some(parts);
+        self.draw_claude()?;
+        Ok((tile, plate))
+    }
+
+    /// Draws the Claude usage into its tile: Claude's icon, then a row each for the session
+    /// and the week (name, bar, percentage). When the usage cannot be shown, the rows keep
+    /// a dash; when Claude Code has to be opened (or while asking again after a click), a
+    /// short note takes their place.
+    fn draw_claude(&mut self) -> Result<()> {
+        use crate::claude::State;
+        let (Some(container), Some(state)) = (self.claude_parts.clone(), self.claude) else { return Ok(()) };
+        let m = self.metrics;
+        let px = |units: f32| (units * m.scale).round();
+        let height = self.tile_box().1;
+        let width = self.claude_width();
+        let children = container.Children()?;
+        children.RemoveAll()?;
+        let compositor = self.gfx.compositor.clone();
+
+        let size = px(design::CLAUDE_ICON);
+        let brush = self.claude_icon.clone().and_then(|file| {
+            let pixels = icons::load(&file, size as u32)?;
+            self.gfx.bitmap_brush(&pixels, size as u32, size as u32).ok()
+        });
+        let icon: windows::UI::Composition::Visual = match brush {
+            Some(brush) => {
+                let sprite = compositor.CreateSpriteVisual()?;
+                sprite.SetSize(v2(size, size))?;
+                sprite.SetBrush(&brush)?;
+                sprite.cast()?
+            }
+            None => self.gfx.rounded_rect(size, size, (size * 0.24).round(), CLAUDE_ORANGE)?.cast()?,
+        };
+        icon.SetOffset(v3(px(design::CLAUDE_PAD), ((height - size) / 2.0).round()))?;
+        children.InsertAtTop(&icon)?;
+
+        // Inter's capitals stand 0.73 of the size above the line, which is 0.97 below the
+        // top of its box: their middle is 0.605 of the size down.
+        let font = design::CLAUDE_FONT * m.scale;
+        let top_for = |middle: f32| (middle - 0.605 * font).round();
+        let white = color(0xFF, 0xF5, 0xF5, 0xF7);
+        let note = match state {
+            State::Expired | State::SignedOut => Some(words::open_claude_code()),
+            State::Connecting => Some(words::connecting()),
+            _ => None,
+        };
+        if let Some(note) = note {
+            let room = width - px(design::CLAUDE_TEXT) - px(design::CLAUDE_END);
+            let text = self.gfx.text_within(note, crate::gfx::UI_FONT, font, 400, SECONDARY_TEXT, Some(room))?;
+            let label = self.gfx.label(&text)?;
+            label.SetOffset(v3(px(design::CLAUDE_TEXT), top_for(height / 2.0)))?;
+            children.InsertAtTop(&label)?;
+            return Ok(());
+        }
+        let usage = match state {
+            State::Shown(usage) => Some(usage),
+            _ => None,
+        };
+        let step = px(design::CLAUDE_ROWS);
+        let (bar, thickness) = (px(design::CLAUDE_BAR), px(design::CLAUDE_BAR_HEIGHT));
+        let rows = [(words::session(), usage.map(|usage| usage.session)), (words::weekly(), usage.map(|usage| usage.weekly))];
+        for (row, (name, limit)) in rows.into_iter().enumerate() {
+            let middle = height / 2.0 + (row as f32 - 0.5) * step;
+            let text = self.gfx.text(name, crate::gfx::UI_FONT, font, 500, white)?;
+            let label = self.gfx.label(&text)?;
+            label.SetOffset(v3(px(design::CLAUDE_TEXT), top_for(middle)))?;
+            children.InsertAtTop(&label)?;
+
+            let bar_top = (middle - thickness / 2.0).round();
+            let track = self.gfx.rounded_rect(bar, thickness, thickness / 2.0, color(0x26, 0xFF, 0xFF, 0xFF))?;
+            track.SetOffset(v3(px(design::CLAUDE_BAR_LEFT), bar_top))?;
+            children.InsertAtTop(&track)?;
+            if let Some(limit) = limit.filter(|limit| limit.used > 0.0) {
+                let colour = match limit.used {
+                    used if used >= 90.0 => USAGE_RED,
+                    used if used >= 75.0 => USAGE_ORANGE,
+                    _ => USAGE_GREEN,
+                };
+                // Rounded at its end, and kept inside the track's rounded shape.
+                let filled = (bar * limit.used / 100.0).max(1.0);
+                let fill = self.gfx.rounded_rect(filled, thickness, (thickness / 2.0).min(filled / 2.0), colour)?;
+                fill.SetOffset(v3(px(design::CLAUDE_BAR_LEFT), bar_top))?;
+                fill.SetClip(&compositor.CreateGeometricClipWithGeometry(&self.gfx.rounded_geometry(bar, thickness, thickness / 2.0)?)?)?;
+                children.InsertAtTop(&fill)?;
+            }
+
+            let value = match limit {
+                Some(limit) => words::percent(limit.used.round() as u32),
+                None => "—".to_owned(),
+            };
+            let text = self.gfx.text(&value, crate::gfx::UI_FONT, font, 600, white)?;
+            let label = self.gfx.label(&text)?;
+            label.SetOffset(v3((width - px(design::CLAUDE_END) - text.width).round(), top_for(middle)))?;
+            children.InsertAtTop(&label)?;
+        }
+        Ok(())
+    }
+
+    /// What the Claude tile's label says: when the limits start afresh, or why there are
+    /// no numbers.
+    fn claude_words(&self) -> String {
+        use crate::claude::{Failure, State};
+        match self.claude {
+            None => String::new(),
+            Some(State::Waiting | State::Connecting) => words::connecting().to_owned(),
+            Some(State::Shown(usage)) => {
+                let now = crate::claude::now_seconds();
+                let left = |resets: Option<i64>| resets.map(|resets| words::time_left(resets - now));
+                words::claude_resets(left(usage.session.resets), left(usage.weekly.resets))
+            }
+            Some(State::Expired) => words::claude_expired().to_owned(),
+            Some(State::SignedOut) => words::claude_signed_out().to_owned(),
+            Some(State::Failed(Failure::Offline)) => words::claude_offline().to_owned(),
+            Some(State::Failed(Failure::Busy)) => words::claude_busy().to_owned(),
+            Some(State::Failed(Failure::Refused(status))) => words::claude_refused(status),
+            Some(State::Failed(Failure::Unreadable)) => words::claude_unreadable().to_owned(),
+        }
     }
 
     /// The media tile; what is in it is drawn by `draw_media`.
@@ -1305,6 +1545,7 @@ impl Ui {
                 Some(now) => now.title.clone(),
                 None => words::nothing_playing().to_owned(),
             },
+            Target::Claude => self.claude_words(),
             Target::Clock => String::new(),
         };
         if name.is_empty() {
