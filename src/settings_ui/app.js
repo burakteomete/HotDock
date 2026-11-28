@@ -119,7 +119,7 @@ function drawHome(content) {
 
 // ---------------------------------------------------------------- the window
 
-window.addEventListener("hashchange", draw);
+window.addEventListener("hashchange", () => { draw(); send("shown", { page: current() }); });
 if (host) {
   host.addEventListener("message", (event) => {
     const message = event.data || {};

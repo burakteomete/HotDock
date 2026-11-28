@@ -1016,6 +1016,7 @@ pub fn run() -> i32 {
     match Ui::new(window, create_tip_window(), dpi, bar.right - bar.left) {
         Ok(ui) => {
             crate::shadow::create(ui.gfx());
+            crate::settings_window::init(ui.gfx());
             crate::menu::create(window, MESSAGE_MENU_CHOSEN, ui.gfx());
             crate::preview::create(window, MESSAGE_PREVIEW_LEFT, ui.gfx());
             crate::traypanel::create(ui.gfx(), tray_tip, tray_opened);

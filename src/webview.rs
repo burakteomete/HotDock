@@ -18,7 +18,8 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
 use windows::core::{implement, interface, Error, IUnknown, IUnknown_Vtbl, Interface, Result, BOOL, HRESULT, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, HWND, RECT};
+use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, HWND, POINT, RECT};
+use windows::Win32::UI::WindowsAndMessaging::HCURSOR;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY};
@@ -44,6 +45,31 @@ pub const RESOURCE_CONTEXT_ALL: i32 = 0;
 pub unsafe trait ICoreWebView2Environment: IUnknown {
     pub fn CreateCoreWebView2Controller(&self, parent: HWND, handler: *mut c_void) -> HRESULT;
     pub fn CreateWebResourceResponse(&self, content: *mut c_void, status: i32, reason: PCWSTR, headers: PCWSTR, response: *mut *mut c_void) -> HRESULT;
+    pub fn BrowserVersionString(&self, version: *mut PWSTR) -> HRESULT;
+    pub fn NewBrowserVersionAvailable(&self, handler: *mut c_void, token: *mut i64) -> HRESULT;
+    pub fn RemoveNewBrowserVersionAvailable(&self, token: i64) -> HRESULT;
+}
+
+#[interface("41f3632b-5ef4-404f-ad82-2d606c5a9a21")]
+pub unsafe trait ICoreWebView2Environment2: ICoreWebView2Environment {
+    pub fn CreateWebResourceRequest(&self, uri: PCWSTR, method: PCWSTR, content: *mut c_void, headers: PCWSTR, request: *mut *mut c_void) -> HRESULT;
+}
+
+/// The environment that can put a WebView into a composition visual ("visual hosting"),
+/// which is how the settings window gets its rounded corners.
+#[interface("80a22ae3-be7c-4ce2-afe1-5a50056cdeeb")]
+pub unsafe trait ICoreWebView2Environment3: ICoreWebView2Environment2 {
+    pub fn CreateCoreWebView2CompositionController(&self, parent: HWND, handler: *mut c_void) -> HRESULT;
+}
+
+/// A WebView drawn into a visual: we pass it the mouse ourselves and show its cursor.
+#[interface("3df9b733-b9ae-4a15-86b4-eb9ee9826469")]
+pub unsafe trait ICoreWebView2CompositionController: IUnknown {
+    pub fn RootVisualTarget(&self, target: *mut *mut c_void) -> HRESULT;
+    pub fn SetRootVisualTarget(&self, target: *mut c_void) -> HRESULT;
+    pub fn SendMouseInput(&self, kind: i32, keys: i32, data: u32, point: POINT) -> HRESULT;
+    pub fn SendPointerInput(&self, kind: i32, info: *mut c_void) -> HRESULT;
+    pub fn Cursor(&self, cursor: *mut HCURSOR) -> HRESULT;
 }
 
 #[interface("4d00c0d1-9434-4eb6-8078-8697a560334f")]
@@ -189,6 +215,11 @@ pub unsafe trait ICoreWebView2CreateCoreWebView2ControllerCompletedHandler: IUnk
     pub fn Invoke(&self, result: HRESULT, controller: *mut c_void) -> HRESULT;
 }
 
+#[interface("02fab84b-1428-4fb7-ad45-1b2e64736184")]
+pub unsafe trait ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler: IUnknown {
+    pub fn Invoke(&self, result: HRESULT, controller: *mut c_void) -> HRESULT;
+}
+
 #[interface("57213f19-00e6-49fa-8e07-898ea01ecbd2")]
 pub unsafe trait ICoreWebView2WebMessageReceivedEventHandler: IUnknown {
     pub fn Invoke(&self, sender: *mut c_void, args: *mut c_void) -> HRESULT;
@@ -217,6 +248,16 @@ struct ControllerReady(Reply<ICoreWebView2Controller>);
 impl ICoreWebView2CreateCoreWebView2ControllerCompletedHandler_Impl for ControllerReady_Impl {
     unsafe fn Invoke(&self, result: HRESULT, controller: *mut c_void) -> HRESULT {
         (self.0)(result.ok().and_then(|_| unsafe { borrowed::<ICoreWebView2Controller>(&controller) }));
+        HRESULT(0)
+    }
+}
+
+#[implement(ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler)]
+struct CompositionControllerReady(Reply<ICoreWebView2CompositionController>);
+
+impl ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler_Impl for CompositionControllerReady_Impl {
+    unsafe fn Invoke(&self, result: HRESULT, controller: *mut c_void) -> HRESULT {
+        (self.0)(result.ok().and_then(|_| unsafe { borrowed::<ICoreWebView2CompositionController>(&controller) }));
         HRESULT(0)
     }
 }
@@ -317,6 +358,18 @@ pub fn create_controller(environment: &ICoreWebView2Environment, parent: HWND, d
     let handler: ICoreWebView2CreateCoreWebView2ControllerCompletedHandler = ControllerReady(Box::new(done)).into();
     unsafe { environment.CreateCoreWebView2Controller(parent, handler.as_raw()).ok() }
 }
+
+/// Puts a WebView into a composition visual of `parent` (set with `SetRootVisualTarget`).
+/// `done` runs once it is there.
+pub fn create_composition_controller(environment: &ICoreWebView2Environment, parent: HWND, done: impl Fn(Result<ICoreWebView2CompositionController>) + 'static) -> Result<()> {
+    let environment: ICoreWebView2Environment3 = environment.cast()?;
+    let handler: ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler = CompositionControllerReady(Box::new(done)).into();
+    unsafe { environment.CreateCoreWebView2CompositionController(parent, handler.as_raw()).ok() }
+}
+
+/// What kind of mouse event `SendMouseInput` passes on: the same numbers as the window
+/// messages, except leaving.
+pub const MOUSE_LEAVE: i32 = 0x2A3;
 
 /// Calls `arrived` with every string the page sends with `chrome.webview.postMessage`.
 pub fn on_message(webview: &ICoreWebView2, arrived: impl Fn(String) + 'static) -> Result<()> {

@@ -2,46 +2,71 @@
 //! WebView2, in a window without a title bar. It only exists while it is open; closing it
 //! lets the browser processes go, so the dock alone stays light.
 //!
+//! The WebView draws into a composition visual of the window ("visual hosting"), not into a
+//! child window, so the window can have the design's corners: the visual is clipped to a
+//! rounded rectangle and the corners outside it stay see-through. A second window, behind
+//! and owning it, carries the shadow and lets every click through. In this mode WebView2
+//! gets the mouse from us (we pass every mouse message on) and tells us which cursor to show.
+//!
 //! The page talks to us with `chrome.webview.postMessage(JSON text)`:
 //! `ready`, `drag` (the header was pressed: move the window), `minimize`, `close`, and
 //! `open` (one of HotDock's own web addresses, opened in the user's browser).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
-use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-};
-use windows::Win32::Graphics::Gdi::{CreateSolidBrush, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
+use windows::core::{w, Interface, IUnknown, PCWSTR};
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::UI::Composition::ContainerVisual;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::MARGINS;
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, IsIconic, LoadCursorW, RegisterClassExW, SendMessageW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, HTCAPTION, HTCLIENT, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
-    WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowRect, IsIconic, LoadCursorW, RegisterClassExW,
+    SendMessageW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow, HTCAPTION, HTCLIENT, HTTRANSPARENT, IDC_ARROW,
+    SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNA, SW_SHOWNORMAL,
+    WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_DPICHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_WINDOWPOSCHANGED, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN,
+    WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
 };
 
-use crate::webview::{self, ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment};
+use crate::gfx::{color, Gfx};
+use crate::webview::{self, ICoreWebView2, ICoreWebView2CompositionController, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment};
 use crate::{log, wide};
 
 /// The window's size in device-independent pixels, as drawn in the design.
 const WIDTH: f32 = 1120.0;
 const HEIGHT: f32 = 720.0;
-/// The panel colour, also shown before the page has drawn (no white flash).
+/// The window's corners, as in the design (DIP).
+const RADIUS: f32 = 24.0;
+/// The shadow (DIP): how far it reaches past the window, how much lower it lies, how dark.
+const SHADOW_REACH: f32 = 28.0;
+const SHADOW_DROP: f32 = 8.0;
+const SHADOW_DARKNESS: f32 = 0.34;
+/// Sent when the mouse leaves a window that asked for it (not in our `windows` crate).
+const WM_MOUSELEAVE: u32 = 0x02A3;
+/// The panel colour, shown until the page has drawn (no white flash).
 const BACKGROUND: (u8, u8, u8) = (0x1C, 0x1C, 0x20);
 /// Our pages' made-up address. `.localhost` never leaves the machine.
 const ORIGIN: &str = "https://hotdock.localhost/";
 
 struct Host {
     window: HWND,
+    shadow: HWND,
+    /// The composition tree of the window and of the shadow; kept alive while open.
+    _targets: (DesktopWindowTarget, DesktopWindowTarget),
+    root: ContainerVisual,
+    shadow_root: ContainerVisual,
+    /// Where the WebView puts its visual.
+    web: ContainerVisual,
     environment: Option<ICoreWebView2Environment>,
+    composition: Option<ICoreWebView2CompositionController>,
     controller: Option<ICoreWebView2Controller>,
     webview: Option<ICoreWebView2>,
     /// The page to show first (`home`, `dock`, …).
@@ -50,7 +75,15 @@ struct Host {
 }
 
 thread_local! {
+    static GFX: RefCell<Option<Gfx>> = const { RefCell::new(None) };
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
+    /// Whether we asked Windows to tell us when the mouse leaves the window.
+    static TRACKING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Hands over what the dock draws with; the window's shadow and corners use it.
+pub fn init(gfx: &Gfx) {
+    GFX.with(|slot| *slot.borrow_mut() = Some(gfx.clone()));
 }
 
 pub fn is_open() -> bool {
@@ -72,14 +105,23 @@ pub fn open(page: &str) {
         }
         return;
     }
+    let Some(gfx) = GFX.with(|slot| slot.borrow().clone()) else {
+        log::warn("Settings: drawing is not set up.");
+        return;
+    };
     if !webview::available() {
         log::warn("Settings: the WebView2 runtime is not installed.");
         return;
     }
-    let Some(window) = create_window() else { return };
-    HOST.with(|host| {
-        *host.borrow_mut() = Some(Host { window, environment: None, controller: None, webview: None, page: page.to_string(), opened: Instant::now() })
-    });
+    let host = match create_windows(&gfx, page) {
+        Ok(host) => host,
+        Err(e) => {
+            log::warn(&format!("Settings: the window could not be made: {e}"));
+            return;
+        }
+    };
+    let window = host.window;
+    HOST.with(|slot| *slot.borrow_mut() = Some(host));
     log::info(&format!("Settings window opened on page {page}."));
     let folder = crate::paths::data_dir().join("WebView");
     let started = webview::create_environment(&folder, move |result| match result {
@@ -103,12 +145,12 @@ pub fn close() {
             let _ = controller.Close();
         }
     }
-    let Host { window, environment, controller, webview, .. } = host;
-    drop(webview);
-    drop(controller);
-    drop(environment);
+    let (window, shadow) = (host.window, host.shadow);
+    drop(host);
+    TRACKING.with(|tracking| tracking.set(false));
     unsafe {
         let _ = DestroyWindow(window);
+        let _ = DestroyWindow(shadow);
     }
     log::info("Settings window closed.");
 }
@@ -124,8 +166,8 @@ fn environment_ready(window: HWND, environment: ICoreWebView2Environment) {
             host.environment = Some(environment.clone());
         }
     });
-    let made = webview::create_controller(&environment, window, move |result| match result {
-        Ok(controller) => controller_ready(window, controller),
+    let made = webview::create_composition_controller(&environment, window, move |result| match result {
+        Ok(composition) => controller_ready(window, composition),
         Err(e) => {
             log::warn(&format!("Settings: the page view could not be made: {e}"));
             close();
@@ -137,22 +179,29 @@ fn environment_ready(window: HWND, environment: ICoreWebView2Environment) {
     }
 }
 
-fn controller_ready(window: HWND, controller: ICoreWebView2Controller) {
-    let found = HOST.with(|host| host.borrow().as_ref().filter(|host| host.window == window).map(|host| (host.environment.clone(), host.page.clone())));
-    let Some((Some(environment), page)) = found else {
-        unsafe {
-            let _ = controller.Close();
+fn controller_ready(window: HWND, composition: ICoreWebView2CompositionController) {
+    let found = HOST.with(|host| {
+        host.borrow().as_ref().filter(|host| host.window == window).map(|host| (host.environment.clone(), host.page.clone(), host.web.clone()))
+    });
+    let Some((Some(environment), page, web)) = found else {
+        if let Ok(controller) = composition.cast::<ICoreWebView2Controller>() {
+            unsafe {
+                let _ = controller.Close();
+            }
         }
         return;
     };
-    if let Err(e) = set_up(window, &environment, &controller, &page) {
+    if let Err(e) = set_up(window, &environment, &composition, &web, &page) {
         log::warn(&format!("Settings: the page could not be set up: {e}"));
         close();
     }
 }
 
-fn set_up(window: HWND, environment: &ICoreWebView2Environment, controller: &ICoreWebView2Controller, page: &str) -> windows::core::Result<()> {
+fn set_up(window: HWND, environment: &ICoreWebView2Environment, composition: &ICoreWebView2CompositionController, web: &ContainerVisual, page: &str) -> windows::core::Result<()> {
+    let controller: ICoreWebView2Controller = composition.cast()?;
     unsafe {
+        let target: IUnknown = web.cast()?;
+        composition.SetRootVisualTarget(target.as_raw()).ok()?;
         if let Ok(second) = controller.cast::<ICoreWebView2Controller2>() {
             let (r, g, b) = BACKGROUND;
             let _ = second.SetDefaultBackgroundColor(webview::Colour { a: 255, r, g, b });
@@ -162,7 +211,7 @@ fn set_up(window: HWND, environment: &ICoreWebView2Environment, controller: &ICo
         controller.SetBounds(client).ok()?;
         controller.SetIsVisible(true.into()).ok()?;
     }
-    let view = webview::webview_of(controller)?;
+    let view = webview::webview_of(&controller)?;
     let settings = webview::settings_of(&view)?;
     unsafe {
         let _ = settings.SetAreDefaultContextMenusEnabled(false.into());
@@ -176,10 +225,13 @@ fn set_up(window: HWND, environment: &ICoreWebView2Environment, controller: &ICo
     let address = wide(&format!("{ORIGIN}index.html#{page}"));
     unsafe {
         view.Navigate(PCWSTR(address.as_ptr())).ok()?;
+        // Keys go to the page from the start.
+        let _ = controller.MoveFocus(0);
     }
     HOST.with(|host| {
         if let Some(host) = host.borrow_mut().as_mut() {
-            host.controller = Some(controller.clone());
+            host.composition = Some(composition.clone());
+            host.controller = Some(controller);
             host.webview = Some(view);
         }
     });
@@ -196,6 +248,7 @@ fn arrived(window: HWND, text: &str) {
                 log::info(&format!("Settings page ready after {ms} ms."));
             }
         }
+        "shown" => log::info(&format!("Settings page shown: {}.", message["page"].as_str().unwrap_or("?"))),
         "drag" => unsafe {
             let _ = ReleaseCapture();
             SendMessageW(window, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(0)));
@@ -218,101 +271,293 @@ fn arrived(window: HWND, text: &str) {
     }
 }
 
-fn create_window() -> Option<HWND> {
+/// The scale of the main screen and its work area.
+fn main_screen() -> (f32, RECT) {
     unsafe {
-        let instance = GetModuleHandleW(None).ok()?;
-        let (r, g, b) = BACKGROUND;
-        let class = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(window_proc),
-            hInstance: instance.into(),
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hbrBackground: CreateSolidBrush(COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)),
-            lpszClassName: w!("HotDockSettings"),
-            ..Default::default()
-        };
-        // Registering twice fails harmlessly.
-        RegisterClassExW(&class);
-
-        // Centred on the main screen's work area, at that screen's scale.
         let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(monitor, &mut info);
         let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
-        let scale = dpi_x as f32 / 96.0;
-        let work = info.rcWork;
-        let (width, height) = ((WIDTH * scale).round() as i32, (HEIGHT * scale).round() as i32);
-        let width = width.min(work.right - work.left);
-        let height = height.min(work.bottom - work.top);
+        (dpi_x as f32 / 96.0, info.rcWork)
+    }
+}
+
+fn create_windows(gfx: &Gfx, page: &str) -> windows::core::Result<Host> {
+    unsafe {
+        let instance = GetModuleHandleW(None)?;
+        let arrow = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+        // Registering twice fails harmlessly.
+        RegisterClassExW(&WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance.into(),
+            hCursor: arrow,
+            lpszClassName: w!("HotDockSettings"),
+            ..Default::default()
+        });
+        RegisterClassExW(&WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(shadow_proc),
+            hInstance: instance.into(),
+            lpszClassName: w!("HotDockSettingsShadow"),
+            ..Default::default()
+        });
+
+        // Centred on the main screen's work area, at that screen's scale.
+        let (scale, work) = main_screen();
+        let width = ((WIDTH * scale).round() as i32).min(work.right - work.left);
+        let height = ((HEIGHT * scale).round() as i32).min(work.bottom - work.top);
         let x = work.left + (work.right - work.left - width) / 2;
         let y = work.top + (work.bottom - work.top - height) / 2;
 
-        let title = wide(crate::words::settings_title());
-        let window = CreateWindowExW(
-            WS_EX_APPWINDOW,
-            w!("HotDockSettings"),
-            PCWSTR(title.as_ptr()),
-            // A normal window to Windows (rounded corners, shadow, snapping, Alt+Tab) whose
-            // frame we draw over entirely (see WM_NCCALCSIZE).
-            WS_POPUP | WS_THICKFRAME | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            x,
-            y,
-            width,
-            height,
+        // The shadow's window first: it owns the settings window, which keeps the settings
+        // window above it whatever happens to the order of windows.
+        let shadow = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            w!("HotDockSettingsShadow"),
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
             None,
             None,
             Some(instance.into()),
             None,
-        )
-        .ok()?;
-        let dark: i32 = 1;
-        let _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const i32 as _, 4);
-        let corner = DWMWCP_ROUND;
+        )?;
+        let title = wide(crate::words::settings_title());
+        let window = CreateWindowExW(
+            WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+            w!("HotDockSettings"),
+            PCWSTR(title.as_ptr()),
+            WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
+            x,
+            y,
+            width,
+            height,
+            Some(shadow),
+            None,
+            Some(instance.into()),
+            None,
+        )?;
+        // Our own corners; Windows must not round the window on top of them.
+        let corner = DWMWCP_DONOTROUND;
         let _ = DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
-        // No coloured outline: the page draws its own edge.
-        let no_border: u32 = 0xFFFF_FFFE;
-        let _ = DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &no_border as *const u32 as _, 4);
-        let margins = MARGINS { cxLeftWidth: 1, cxRightWidth: 1, cyTopHeight: 1, cyBottomHeight: 1 };
-        let _ = DwmExtendFrameIntoClientArea(window, &margins);
-        // Make Windows ask WM_NCCALCSIZE again now that the frame is ours.
-        let _ = SetWindowPos(window, None, 0, 0, 0, 0, windows::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+        let (window_target, root) = gfx.attach(window)?;
+        let (shadow_target, shadow_root) = gfx.attach(shadow)?;
+        let web = gfx.compositor.CreateContainerVisual()?;
+        let host = Host {
+            window,
+            shadow,
+            _targets: (window_target, shadow_target),
+            root,
+            shadow_root,
+            web,
+            environment: None,
+            composition: None,
+            controller: None,
+            webview: None,
+            page: page.to_string(),
+            opened: Instant::now(),
+        };
+        draw(gfx, &host, width as f32, height as f32, scale)?;
+        place_shadow(&host, scale);
+        let _ = ShowWindow(shadow, SW_SHOWNA);
         let _ = ShowWindow(window, SW_SHOW);
         let _ = SetForegroundWindow(window);
-        Some(window)
+        Ok(host)
     }
+}
+
+/// The window's picture: the panel colour, the WebView's visual and a faint edge, all
+/// clipped to the rounded rectangle; and the shadow, drawn in its own window.
+fn draw(gfx: &Gfx, host: &Host, width: f32, height: f32, scale: f32) -> windows::core::Result<()> {
+    let radius = RADIUS * scale;
+    let compositor = &gfx.compositor;
+    let children = host.root.Children()?;
+    children.RemoveAll()?;
+    let clip = compositor.CreateGeometricClipWithGeometry(&gfx.rounded_geometry(width, height, radius)?)?;
+    host.root.SetClip(&clip)?;
+    let (r, g, b) = BACKGROUND;
+    children.InsertAtTop(&gfx.rounded_rect(width, height, radius, color(0xFF, r, g, b))?)?;
+    host.web.SetSize(crate::gfx::v2(width, height))?;
+    children.InsertAtTop(&host.web)?;
+    children.InsertAtTop(&gfx.rounded_outline(width, height, radius, color(0x24, 0xFF, 0xFF, 0xFF))?)?;
+
+    let margin = (SHADOW_REACH * scale).round();
+    let shadow_children = host.shadow_root.Children()?;
+    shadow_children.RemoveAll()?;
+    shadow_children.InsertAtTop(&gfx.shadow(width, height, radius, margin, (SHADOW_DROP * scale).round(), SHADOW_DARKNESS)?)?;
+    Ok(())
+}
+
+/// Puts the shadow's window around the settings window (right behind it).
+fn place_shadow(host: &Host, scale: f32) {
+    let margin = (SHADOW_REACH * scale).round() as i32;
+    let mut rect = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(host.window, &mut rect);
+        let _ = SetWindowPos(
+            host.shadow,
+            None,
+            rect.left - margin,
+            rect.top - margin,
+            rect.right - rect.left + 2 * margin,
+            rect.bottom - rect.top + 2 * margin,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+fn window_scale(window: HWND) -> f32 {
+    unsafe { GetDpiForWindow(window) as f32 / 96.0 }
+}
+
+unsafe extern "system" fn shadow_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match message {
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+}
+
+/// Passes a mouse message on to the WebView. `point` is in the window's client area.
+fn pass_mouse(window: HWND, kind: u32, wparam: WPARAM, point: POINT) {
+    let composition = HOST.with(|host| host.borrow().as_ref().filter(|host| host.window == window).and_then(|host| host.composition.clone()));
+    let Some(composition) = composition else { return };
+    let keys = (wparam.0 & 0xFFFF) as i32;
+    let data = match kind {
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK => ((wparam.0 >> 16) & 0xFFFF) as i16 as i32 as u32,
+        _ => 0,
+    };
+    let kind = if kind == WM_MOUSELEAVE { webview::MOUSE_LEAVE } else { kind as i32 };
+    unsafe {
+        let _ = composition.SendMouseInput(kind, keys, data, point);
+    }
+}
+
+fn client_point(lparam: LPARAM) -> POINT {
+    POINT { x: (lparam.0 & 0xFFFF) as i16 as i32, y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32 }
 }
 
 unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
-        // The whole window is ours to draw: no title bar, no frame.
-        WM_NCCALCSIZE if wparam.0 != 0 => LRESULT(0),
-        // Not resizable; moving goes through the page's header ("drag").
         WM_NCHITTEST => LRESULT(HTCLIENT as isize),
-        WM_SIZE => {
-            let controller = HOST.with(|host| host.borrow().as_ref().filter(|host| host.window == window).and_then(|host| host.controller.clone()));
-            if let Some(controller) = controller {
-                let mut client = RECT::default();
+        WM_MOUSEMOVE => {
+            if !TRACKING.with(|tracking| tracking.replace(true)) {
+                let mut track = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
                 unsafe {
-                    let _ = GetClientRect(window, &mut client);
-                    let _ = controller.SetBounds(client);
+                    let _ = TrackMouseEvent(&mut track);
+                }
+            }
+            pass_mouse(window, message, wparam, client_point(lparam));
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK | WM_XBUTTONDBLCLK => {
+            // Keep getting the mouse while a button is held, even outside the window.
+            unsafe {
+                SetCapture(window);
+            }
+            pass_mouse(window, message, wparam, client_point(lparam));
+            LRESULT(0)
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => {
+            pass_mouse(window, message, wparam, client_point(lparam));
+            // MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2
+            if wparam.0 & 0x73 == 0 {
+                unsafe {
+                    let _ = ReleaseCapture();
                 }
             }
             LRESULT(0)
         }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            // The wheel comes with a point on the screen.
+            let mut point = client_point(lparam);
+            unsafe {
+                let _ = ScreenToClient(window, &mut point);
+            }
+            pass_mouse(window, message, wparam, point);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            TRACKING.with(|tracking| tracking.set(false));
+            pass_mouse(window, message, wparam, POINT::default());
+            LRESULT(0)
+        }
+        WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
+            let composition = HOST.with(|host| host.borrow().as_ref().and_then(|host| host.composition.clone()));
+            let mut cursor = windows::Win32::UI::WindowsAndMessaging::HCURSOR::default();
+            let shown = composition.is_some_and(|composition| unsafe { composition.Cursor(&mut cursor) }.is_ok());
+            unsafe {
+                SetCursor(Some(if shown { cursor } else { LoadCursorW(None, IDC_ARROW).unwrap_or_default() }));
+            }
+            LRESULT(1)
+        }
+        WM_ACTIVATE => {
+            // Back to the window: keys go to the page again.
+            if (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE {
+                let controller = HOST.with(|host| host.borrow().as_ref().and_then(|host| host.controller.clone()));
+                if let Some(controller) = controller {
+                    unsafe {
+                        let _ = controller.MoveFocus(0);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            let shadow = HOST.with(|host| host.borrow().as_ref().map(|host| host.shadow));
+            if let Some(shadow) = shadow {
+                unsafe {
+                    let _ = ShowWindow(shadow, if wparam.0 as u32 == SIZE_MINIMIZED { SW_HIDE } else { SW_SHOWNA });
+                }
+            }
+            LRESULT(0)
+        }
+        WM_WINDOWPOSCHANGED => {
+            // Moved (by its header): the shadow follows.
+            HOST.with(|host| {
+                if let Ok(host) = host.try_borrow() {
+                    if let Some(host) = host.as_ref().filter(|host| host.window == window) {
+                        place_shadow(host, window_scale(window));
+                    }
+                }
+            });
+            unsafe { DefWindowProcW(window, message, wparam, lparam) }
+        }
         WM_DPICHANGED => {
-            // Windows suggests the same window at the new screen's scale.
+            // Another screen's scale: the same window, redrawn at the new size.
             let suggested = unsafe { &*(lparam.0 as *const RECT) };
             unsafe {
                 let _ = SetWindowPos(window, None, suggested.left, suggested.top, suggested.right - suggested.left, suggested.bottom - suggested.top, SWP_NOZORDER | SWP_NOACTIVATE);
             }
+            let scale = window_scale(window);
+            let gfx = GFX.with(|slot| slot.borrow().clone());
+            HOST.with(|host| {
+                if let Ok(host) = host.try_borrow() {
+                    if let (Some(host), Some(gfx)) = (host.as_ref(), gfx) {
+                        let (w, h) = ((suggested.right - suggested.left) as f32, (suggested.bottom - suggested.top) as f32);
+                        let _ = draw(&gfx, host, w, h, scale);
+                        if let Some(controller) = &host.controller {
+                            let mut client = RECT::default();
+                            unsafe {
+                                let _ = GetClientRect(window, &mut client);
+                                let _ = controller.SetBounds(client);
+                            }
+                        }
+                        place_shadow(host, scale);
+                    }
+                }
+            });
             LRESULT(0)
         }
         WM_CLOSE => {
             close();
             LRESULT(0)
         }
-        WM_DESTROY => LRESULT(0),
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
 }

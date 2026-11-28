@@ -907,13 +907,29 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             let _ = EnumChildWindows(Some(window), Some(count), LPARAM(&mut children as *mut u32 as isize));
             let _ = GetWindowRect(window, &mut rect);
         }
-        probe::capture([rect.left, rect.top, rect.right, rect.bottom], &run.folder.join("settings.bmp"));
+        // The window with a bit of the desktop around it: the corners and the shadow.
+        probe::capture([rect.left - 40, rect.top - 40, rect.right + 40, rect.bottom + 40], &run.folder.join("settings.bmp"));
         let processes = dock_pid.map(probe::webview_processes).unwrap_or_default();
-        run.check("settings", "the settings window holds no page view", children > 0);
-        unsafe {
-            let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+        // The mouse reaches the page: a click on "Dock" in the side menu opens that page.
+        let scale = (rect.right - rect.left) as f32 / 1120.0;
+        click(rect.left + (73.0 * scale) as i32, rect.top + (203.0 * scale) as i32);
+        let dock_page = wait_until(3000, || logged("Settings page shown: dock").is_some());
+        sleep(300);
+        probe::capture([rect.left, rect.top, rect.right, rect.bottom], &run.folder.join("settings-dock.bmp"));
+        run.check("settings", "a click in the side menu did not reach the page", dock_page.is_some());
+        // So do the keys: Esc closes the window.
+        press_escape();
+        let mut closed = wait_until(3000, || find().is_none());
+        let esc_closed = closed.is_some();
+        if closed.is_none() {
+            unsafe {
+                let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            closed = wait_until(3000, || find().is_none());
         }
-        let closed = wait_until(3000, || find().is_none());
+        run.check("settings", "Esc did not close the settings window", esc_closed);
+        scene["clickReachedAfterMs"] = json!(dock_page);
+        scene["escClosed"] = json!(esc_closed);
         let gone = wait_until(15000, || dock_pid.map(probe::webview_processes).unwrap_or_default().is_empty());
         run.check("settings", "the settings window did not close", closed.is_some());
         run.check("settings", "WebView2 processes stayed after the window closed", gone.is_some());
