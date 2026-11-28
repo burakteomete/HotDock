@@ -25,9 +25,9 @@ const CLASS: PCWSTR = w!("HotDockShadow");
 
 /// At 100% scale: how far the shadow reaches past the panel, how much lower than the
 /// panel it lies, and how dark it is where it is darkest.
-const REACH: f32 = 44.0;
-const DROP: f32 = 12.0;
-const DARKNESS: f32 = 0.42;
+const REACH: f32 = 28.0;
+const DROP: f32 = 6.0;
+const DARKNESS: f32 = 0.26;
 
 #[derive(Default)]
 struct State {

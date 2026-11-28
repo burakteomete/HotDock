@@ -28,13 +28,14 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIP_TIMER: usize = 1;
 const TIP_DELAY_MS: u32 = 400;
 
-/// Sizes at 100% scale.
+/// Sizes at 100% scale. Cells as far apart as in the Windows taskbar's own panel (50
+/// pixels at 125%), five to a row as there.
 const EDGE: f32 = 8.0;
-const CELL: f32 = 36.0;
+const CELL: f32 = 40.0;
 const ICON: f32 = 16.0;
 const CORNER: f32 = 16.0;
 const CELL_CORNER: f32 = 10.0;
-const MOST_COLUMNS: usize = 6;
+const COLUMNS: usize = 5;
 
 /// Shows a tip (its text, the middle of what it is about and the top edge it sits above,
 /// on the screen) or, with `None`, takes it down. The dock's own tip label does this.
@@ -158,8 +159,7 @@ fn build(state: &mut State, icons: Vec<Shown>, scale: f32) -> Result<(i32, i32)>
         return Ok((width as i32, height as i32));
     }
 
-    // As square as it goes.
-    let columns = ((icons.len() as f32).sqrt().ceil() as usize).clamp(1, MOST_COLUMNS);
+    let columns = icons.len().min(COLUMNS);
     let rows = icons.len().div_ceil(columns);
     let (width, height) = (2.0 * edge + columns as f32 * cell, 2.0 * edge + rows as f32 * cell);
     gfx.panel(&root, width, height, px(CORNER))?;
