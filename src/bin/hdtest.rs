@@ -879,10 +879,9 @@ fn snipping(run: &mut Run, dock: [i32; 4]) {
 
 /// The settings window a second start opens: it appears, its page loads in WebView2, and
 /// closing it takes the window and its WebView2 processes away.
-fn settings_window(run: &mut Run, dock_pid: Option<u32>) {
+fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
     use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, FindWindowW, GetWindowRect, IsWindowVisible, PostMessageW, WM_CLOSE};
     let find = || unsafe { FindWindowW(w!("HotDockSettings"), None).ok().filter(|window| IsWindowVisible(*window).as_bool()) };
-    let log_from = std::fs::metadata(paths::log_file()).map(|m| m.len()).unwrap_or(0);
     let logged = |needle: &str| -> Option<String> {
         let text = std::fs::read(paths::log_file()).ok()?;
         let text = String::from_utf8_lossy(&text[(log_from as usize).min(text.len())..]).into_owned();
@@ -1526,6 +1525,8 @@ fn scenes(run: &mut Run, baseline: &Probe) {
 
     // 2. A second start hands over to the running one and leaves.
     let first_pid = state.dock_pid;
+    // The settings window it opens logs from here on.
+    let log_from = std::fs::metadata(paths::log_file()).map(|m| m.len()).unwrap_or(0);
     match process::spawn(&run.exe, &[]) {
         Ok((_, handle)) => {
             let (exited, mut code) = unsafe { (WaitForSingleObject(handle, 5000) == WAIT_OBJECT_0, 0u32) };
@@ -1543,7 +1544,7 @@ fn scenes(run: &mut Run, baseline: &Probe) {
     }
 
     // 2a. That second start opened the settings window on its Home page.
-    settings_window(run, first_pid);
+    settings_window(run, first_pid, log_from);
 
     // 2b. The dock at work, on a window of our own: it shows up as a running app, a click
     // brings it to the front, a second click minimizes it, and it goes when the window does.

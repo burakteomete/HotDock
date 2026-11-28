@@ -130,7 +130,6 @@ fn toggle_claude(window: HWND) {
         start_claude(window);
     } else {
         crate::claude::stop();
-    crate::system::stop();
     }
     let state = claude_on().then(crate::claude::state);
     if let Some(Err(e)) = with_ui(|ui| ui.set_claude(state)) {
@@ -1244,6 +1243,7 @@ fn clean_up(window: HWND) {
     panels::restore_moved();
     crate::status::stop();
     crate::claude::stop();
+    crate::system::stop();
     // Explorer's taskbar has every icon already; it simply gets them first again.
     crate::traypanel::hide();
     tray::close();
