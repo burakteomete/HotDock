@@ -3,9 +3,9 @@
 //! the track's details and its cover takes a moment; the dock is told when there is news.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Imaging::{
@@ -179,18 +179,36 @@ fn follow(work: Sender<Work>, receiver: Receiver<Work>) {
     let mut watched: Option<Watched> = None;
     let mut cover: Option<(String, Option<Vec<u8>>)> = None;
     let mut next = Some(Work::Look);
+    // Looks still due (a moment after a button: apps, browsers above all, tell of the new
+    // track late), and when the last look was. While something plays it is looked at every
+    // few seconds as well, since not every app tells of every change.
+    let mut due: Vec<Instant> = Vec::new();
+    let mut looked = Instant::now();
     loop {
         let job = match next.take() {
             Some(job) => job,
-            None => match receiver.recv() {
-                Ok(job) => job,
-                Err(_) => break,
-            },
+            None => {
+                let every = watched.as_ref().map(|_| looked + Duration::from_secs(2));
+                match due.iter().copied().chain(every).min() {
+                    None => match receiver.recv() {
+                        Ok(job) => job,
+                        Err(_) => break,
+                    },
+                    Some(when) => match receiver.recv_timeout(when.saturating_duration_since(Instant::now())) {
+                        Ok(job) => job,
+                        Err(RecvTimeoutError::Timeout) => Work::Look,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    },
+                }
+            }
         };
         match job {
             Work::Look => {
+                let now = Instant::now();
+                due.retain(|when| *when > now);
+                looked = now;
                 // Events come in bunches: one look for all of them.
-                std::thread::sleep(std::time::Duration::from_millis(40));
+                std::thread::sleep(Duration::from_millis(40));
                 while let Ok(more) = receiver.try_recv() {
                     if let Work::Do(command) = more {
                         next = Some(Work::Do(command));
@@ -243,6 +261,8 @@ fn follow(work: Sender<Work>, receiver: Receiver<Work>) {
                     };
                     let _ = asked.and_then(|asked| asked.join());
                 }
+                let now = Instant::now();
+                due.extend([now + Duration::from_millis(350), now + Duration::from_millis(1200)]);
                 next = Some(Work::Look);
             }
         }
@@ -260,7 +280,12 @@ fn read(session: &Session, cover: &mut Option<(String, Option<Vec<u8>>)>) -> Opt
     let app = session.SourceAppUserModelId().ok()?.to_string();
     let properties = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
     let title = properties.Title().map(|text| text.to_string()).unwrap_or_default();
-    let artist = properties.Artist().map(|text| text.to_string()).unwrap_or_default();
+    // Some apps leave the artist empty and name the album's artist only.
+    let text = |value: windows::core::Result<windows::core::HSTRING>| value.map(|text| text.to_string()).unwrap_or_default();
+    let mut artist = text(properties.Artist());
+    if artist.trim().is_empty() {
+        artist = text(properties.AlbumArtist());
+    }
     let info = session.GetPlaybackInfo().ok()?;
     let playing = info.PlaybackStatus().map(|status| status == Status::Playing).unwrap_or(false);
     let controls = info.Controls().ok();

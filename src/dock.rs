@@ -534,8 +534,10 @@ fn media_click(x: i32) {
         // Nothing playing: Windows gives the play key to the app that played last.
         (_, None) => press(&[VK_MEDIA_PLAY_PAUSE]),
         (MediaPart::PlayPause, Some(_)) => crate::media::command(Command::PlayPause),
-        (MediaPart::Previous, Some(_)) => crate::media::command(Command::Previous),
-        (MediaPart::Next, Some(_)) => crate::media::command(Command::Next),
+        // Not when the app says it cannot (a browser often cannot go back).
+        (MediaPart::Previous, Some(now)) if now.can_previous => crate::media::command(Command::Previous),
+        (MediaPart::Next, Some(now)) if now.can_next => crate::media::command(Command::Next),
+        (MediaPart::Previous | MediaPart::Next, Some(_)) => {}
         // The app itself, as a click on it in the dock would: to the front, or minimized.
         (MediaPart::Source, Some(now)) => {
             let app = now.app.to_lowercase();
