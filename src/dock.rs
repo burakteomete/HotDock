@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SendInput, SetCapture, TrackMouseEvent, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_A, VK_ESCAPE, VK_LWIN, VK_N, VK_S, GetKeyState, VK_CONTROL, VK_SHIFT,
+    TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_A, VK_ESCAPE, VK_MEDIA_PLAY_PAUSE, VK_LWIN, VK_N, VK_S, GetKeyState, VK_CONTROL, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::apps::{self, Entry, Pin};
-use crate::ui::{Target, Ui};
+use crate::ui::{MediaPart, Target, Ui};
 use crate::panels::{self, Panel};
 use crate::{instance, journal, log, taskbar, tracker, tray, watchdog, wide, words};
 
@@ -82,6 +82,8 @@ const TRAY_TIMER: usize = 8;
 const MESSAGE_TRAY_CHANGED: u32 = WM_APP + 6;
 /// The network or the sound changed.
 const MESSAGE_STATUS_CHANGED: u32 = WM_APP + 7;
+/// What is playing changed.
+const MESSAGE_MEDIA_CHANGED: u32 = WM_APP + 8;
 const PANEL_FAST_MS: u64 = 700;
 static PANEL_FAST_UNTIL: AtomicU64 = AtomicU64::new(0);
 const TIP_CLASS: PCWSTR = w!("HotDockTip");
@@ -524,6 +526,32 @@ fn click_app(entry: &Entry) {
     }
 }
 
+/// A click on the media tile: its buttons, or the app that plays.
+fn media_click(x: i32) {
+    use crate::media::Command;
+    let Some((part, now, entries)) = with_ui(|ui| (ui.media_part(x), ui.media().cloned(), ui.entries())) else { return };
+    match (part, now) {
+        // Nothing playing: Windows gives the play key to the app that played last.
+        (_, None) => press(&[VK_MEDIA_PLAY_PAUSE]),
+        (MediaPart::PlayPause, Some(_)) => crate::media::command(Command::PlayPause),
+        (MediaPart::Previous, Some(_)) => crate::media::command(Command::Previous),
+        (MediaPart::Next, Some(_)) => crate::media::command(Command::Next),
+        // The app itself, as a click on it in the dock would: to the front, or minimized.
+        (MediaPart::Source, Some(now)) => {
+            let app = now.app.to_lowercase();
+            let found = entries.into_iter().find(|entry| {
+                entry.app_id.as_deref().is_some_and(|id| id.to_lowercase() == app)
+                    || entry.exe.to_lowercase().rsplit('\\').next() == Some(app.as_str())
+            });
+            match found {
+                Some(entry) => activate(&entry),
+                None => launch(&format!("shell:AppsFolder\\{}", now.app)),
+            }
+        }
+    }
+    refresh_soon();
+}
+
 /// Looks at the open windows and shows the apps accordingly.
 fn refresh() {
     if DRAGGING.load(Ordering::SeqCst) {
@@ -592,6 +620,15 @@ fn dump() {
                     })
                     .collect();
                 serde_json::json!({ "kind": "tray", "name": "Tray", "pinned": false, "windows": 0, "x": x, "open": crate::traypanel::is_shown(), "icons": icons })
+            }
+            Target::Media => {
+                let now = with_ui(|ui| ui.media().cloned()).flatten();
+                serde_json::json!({
+                    "kind": "media", "name": "Media", "pinned": false, "windows": 0, "x": x,
+                    "playing": now.as_ref().map(|now| now.playing), "title": now.as_ref().map(|now| now.title.clone()),
+                    "artist": now.as_ref().map(|now| now.artist.clone()), "app": now.as_ref().map(|now| now.app.clone()),
+                    "cover": now.as_ref().map(|now| now.cover.is_some()), "length": now.as_ref().map(|now| now.length)
+                })
             }
             Target::Status => {
                 use crate::status::Network;
@@ -791,6 +828,7 @@ pub fn run() -> i32 {
             // The network and the sound (COM is set up now, by the drawing).
             crate::status::start(window, MESSAGE_STATUS_CHANGED);
             with_ui(|ui| ui.set_status(crate::status::network(), crate::status::sound()));
+            crate::media::start(window, MESSAGE_MEDIA_CHANGED);
             PINS.with(|pins| *pins.borrow_mut() = load_pins());
             refresh();
             watch_windows();
@@ -1163,6 +1201,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 Some(Target::Search) => toggle(Panel::Search),
                 Some(Target::Clock) => toggle(Panel::Calendar),
                 Some(Target::Status) => toggle(Panel::QuickSettings),
+                Some(Target::Media) => media_click(x),
                 // A click on the arrow while its panel was open closed it; that is all.
                 Some(Target::Tray) => {
                     let centre = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.cell_centre(index))).flatten();
@@ -1190,6 +1229,15 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_TIMER if wparam.0 == TRAY_TIMER => {
             tray::keep_first();
+            LRESULT(0)
+        }
+        MESSAGE_MEDIA_CHANGED => {
+            crate::media::acknowledge();
+            let now = crate::media::now();
+            if let Some(Err(e)) = with_ui(|ui| ui.set_media(now)) {
+                log::error(&format!("the media tile could not be drawn: {e}"));
+            }
+            dump();
             LRESULT(0)
         }
         MESSAGE_STATUS_CHANGED => {

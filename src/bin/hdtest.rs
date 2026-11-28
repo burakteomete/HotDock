@@ -512,6 +512,7 @@ fn clicks(run: &mut Run) {
     clock(run, dock);
     tray(run, dock);
     status(run, dock);
+    media(run, dock);
     snipping(run, dock);
     panel_toggle(run, dock, "start", hotdock::panels::Panel::Start);
     panel_toggle(run, dock, "search", hotdock::panels::Panel::Search);
@@ -626,6 +627,34 @@ fn clock(run: &mut Run, dock: [i32; 4]) {
     let x = dock[0] + tile["x"].as_i64().unwrap_or(0) as i32;
     probe::capture([x - 110, dock[1] - 6, x + 110, dock[3]], &run.folder.join("clock.bmp"));
     run.scenes.push(json!({ "name": "clock", "day": tile["day"], "date": tile["date"], "time": tile["time"], "windows": face.time }));
+}
+
+/// The media tile says what Windows' own media controls say (read here on a thread of its
+/// own); and a picture of it. Nothing is played or paused.
+fn media(run: &mut Run, dock: [i32; 4]) {
+    let Some(tile) = shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("media")) else {
+        run.errors.push("media: the dock has no media tile".into());
+        return;
+    };
+    let windows_says = std::thread::spawn(|| {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        hotdock::media::look_once().map(|now| (now.title, now.artist, now.playing, now.cover.is_some()))
+    })
+    .join()
+    .ok()
+    .flatten();
+    let shown = (tile["title"].as_str().map(str::to_owned), tile["artist"].as_str().map(str::to_owned));
+    let expected = (windows_says.as_ref().map(|now| now.0.clone()), windows_says.as_ref().map(|now| now.1.clone()));
+    run.check("media", "the tile does not say what Windows' media controls say", shown == expected);
+    let x = dock[0] + tile["x"].as_i64().unwrap_or(0) as i32;
+    probe::capture([x - 140, dock[1] - 6, x + 140, dock[3]], &run.folder.join("media.bmp"));
+    // Only whether something plays, not what (the report should not hold what Burak listens to).
+    run.scenes.push(json!({
+        "name": "media", "session": windows_says.is_some(), "playing": windows_says.as_ref().map(|now| now.2),
+        "cover": windows_says.as_ref().map(|now| now.3), "tileAgrees": shown == expected
+    }));
 }
 
 /// The program of the window on top at a point of the screen.

@@ -15,6 +15,7 @@ pub mod instance;
 pub mod journal;
 pub mod jumplist;
 pub mod log;
+pub mod media;
 pub mod menu;
 pub mod panels;
 pub mod paths;

@@ -82,3 +82,7 @@ pub fn muted() -> &'static str {
 pub fn volume(percent: u32) -> String {
     if turkish() { format!("Ses %{percent}") } else { format!("Volume {percent}%") }
 }
+
+pub fn nothing_playing() -> &'static str {
+    if turkish() { "Hiçbir şey çalmıyor" } else { "Nothing playing" }
+}

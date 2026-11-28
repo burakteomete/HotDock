@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use windows::core::{Result, HSTRING};
+use windows::core::{Interface, Result, HSTRING};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
     AnimationIterationBehavior, CompositionColorBrush, CompositionRoundedRectangleGeometry,
@@ -62,6 +62,17 @@ mod design {
     /// The symbol font sits its signs low in their line; lifted to the middle as on the
     /// earlier tile (a pixel above the middle).
     pub const STATUS_LIFT: f32 = 0.8;
+    /// The media tile, measured on the earlier one (240 pixels wide at 125%, the cover 45
+    /// square with 6 to 7 pixels round it, the play button a 32-pixel circle 12 pixels from
+    /// the end).
+    pub const MEDIA_TILE: f32 = 192.0;
+    pub const MEDIA_INSET: f32 = 4.8;
+    pub const MEDIA_COVER_CORNER: f32 = 8.0;
+    pub const MEDIA_TEXT_GAP: f32 = 8.0;
+    pub const MEDIA_BUTTON: f32 = 25.6;
+    pub const MEDIA_SKIP: f32 = 20.0;
+    pub const MEDIA_END: f32 = 9.6;
+    pub const MEDIA_BAR: f32 = 2.0;
 }
 
 /// Stands for the wired network sign, which is drawn rather than taken from the font.
@@ -132,6 +143,18 @@ pub enum Target {
     Tray,
     /// The network and the sound; opens Windows' quick settings, the wheel sets the volume.
     Status,
+    /// What is playing, with its buttons.
+    Media,
+}
+
+/// The parts of the media tile a click can land on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MediaPart {
+    /// The cover and the words: the app that plays.
+    Source,
+    Previous,
+    PlayPause,
+    Next,
 }
 
 /// What a cell says about its app at a glance.
@@ -212,6 +235,13 @@ pub struct Ui {
     /// The network and the sound as last told, and the visual their signs are drawn into.
     status: (crate::status::Network, Option<crate::status::Sound>),
     status_signs: Option<ContainerVisual>,
+    /// What is playing as last told, the visuals of the media tile, and where its buttons
+    /// are (from the tile's left edge).
+    media: Option<crate::media::Now>,
+    media_parts: Option<ContainerVisual>,
+    media_buttons: Vec<(MediaPart, f32, f32)>,
+    /// The room the media tile takes between Search and the apps.
+    lead: f32,
 }
 
 struct ClockParts {
@@ -247,6 +277,10 @@ impl Ui {
             clock: None,
             status: (crate::status::Network::None, None),
             status_signs: None,
+            media: None,
+            media_parts: None,
+            media_buttons: Vec::new(),
+            lead: 0.0,
         })
     }
 
@@ -319,7 +353,11 @@ impl Ui {
             + status_width
             + tile_gap
             + tile_width;
-        let pill_width = 2.0 * m.inset + count * m.cell + (count - 1.0) * m.gap + tile_room;
+        // The media tile sits between Search and the apps.
+        let media_width = (design::MEDIA_TILE * m.scale).round();
+        let tile_lead = (design::TILE_LEAD * m.scale).round();
+        self.lead = tile_lead + media_width + tile_lead;
+        let pill_width = 2.0 * m.inset + count * m.cell + (count - 1.0) * m.gap + tile_room + self.lead;
         let pill_left = ((self.window_width - pill_width) / 2.0).round();
 
         let pill: ContainerVisual = compositor.CreateContainerVisual()?;
@@ -335,7 +373,7 @@ impl Ui {
         let mut cells = Vec::with_capacity(targets.len());
         let glyph_colour = color(0xFF, 0xF5, 0xF5, 0xF7);
         for (index, target) in targets.into_iter().enumerate() {
-            let left = m.inset + index as f32 * (m.cell + m.gap);
+            let left = self.slot(index);
             let cell = compositor.CreateContainerVisual()?;
             cell.SetSize(v2(m.cell, m.cell))?;
             cell.SetOffset(v3(left, m.inset))?;
@@ -375,7 +413,7 @@ impl Ui {
                     }
                 }
                 // Drawn on their own, after the apps.
-                Target::Clock | Target::Tray | Target::Status => {}
+                Target::Clock | Target::Tray | Target::Status | Target::Media => {}
                 Target::App(entry) => {
                     if let Some(brush) = self.icon_brush(&entry.icon) {
                         let icon = compositor.CreateSpriteVisual()?;
@@ -419,6 +457,20 @@ impl Ui {
             width: status_width,
             visual: status,
             plate: status_plate,
+            mark: Mark::None,
+            dot: None,
+            attention: None,
+        });
+        let media_left = self.slot(2) - self.lead + tile_lead;
+        let (media, media_plate) = self.media_tile(media_width)?;
+        media.SetOffset(v3(media_left, self.tile_box().0))?;
+        pill.Children()?.InsertAtTop(&media)?;
+        cells.push(Cell {
+            target: Target::Media,
+            left: pill_left + media_left,
+            width: media_width,
+            visual: media,
+            plate: media_plate,
             mark: Mark::None,
             dot: None,
             attention: None,
@@ -780,6 +832,144 @@ impl Ui {
         format!("{network}  ·  {sound}")
     }
 
+    /// The media tile; what is in it is drawn by `draw_media`.
+    fn media_tile(&mut self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
+        let (tile, plate) = self.tile(width)?;
+        let parts = self.gfx.compositor.CreateContainerVisual()?;
+        parts.SetSize(v2(width, self.tile_box().1))?;
+        tile.Children()?.InsertAtTop(&parts)?;
+        self.media_parts = Some(parts);
+        self.draw_media()?;
+        Ok((tile, plate))
+    }
+
+    /// Draws what is playing into the media tile: the cover, the title and the artist, the
+    /// buttons, and along the bottom how far the track has got (moving on its own while it
+    /// plays). With nothing playing: an empty cover and the play button only.
+    fn draw_media(&mut self) -> Result<()> {
+        let Some(container) = self.media_parts.clone() else { return Ok(()) };
+        let m = self.metrics;
+        let px = |units: f32| (units * m.scale).round();
+        let (top, height) = self.tile_box();
+        let width = px(design::MEDIA_TILE);
+        let children = container.Children()?;
+        children.RemoveAll()?;
+        let compositor = self.gfx.compositor.clone();
+        let now = self.media.clone();
+
+        // The cover, round-cornered.
+        let inset = px(design::MEDIA_INSET);
+        let side = height - 2.0 * inset;
+        let cover: windows::UI::Composition::Visual = match now.as_ref().and_then(|now| now.cover.as_ref()) {
+            Some(pixels) => {
+                let sprite = compositor.CreateSpriteVisual()?;
+                sprite.SetSize(v2(side, side))?;
+                sprite.SetBrush(&self.gfx.bitmap_brush(pixels, crate::media::COVER, crate::media::COVER)?)?;
+                sprite.cast()?
+            }
+            None => self.gfx.rounded_rect(side, side, 0.0, color(0xE6, 0x5A, 0x64, 0x6E))?.cast()?,
+        };
+        cover.SetOffset(v3(inset, inset))?;
+        cover.SetClip(&compositor.CreateGeometricClipWithGeometry(&self.gfx.rounded_geometry(side, side, px(design::MEDIA_COVER_CORNER))?)?)?;
+        children.InsertAtTop(&cover)?;
+
+        // The buttons, from the end: next, play or pause in its circle, previous. With
+        // nothing playing only the circle, where the earlier tile had it.
+        let (circle, skip, end) = (px(design::MEDIA_BUTTON), px(design::MEDIA_SKIP), px(design::MEDIA_END));
+        let white = color(0xFF, 0xF5, 0xF5, 0xF7);
+        let mut buttons = Vec::new();
+        let circle_left = if now.is_some() { width - end - skip - circle } else { width - end - circle };
+        let plate = self.gfx.rounded_rect(circle, circle, circle / 2.0, color(0x1C, 0xFF, 0xFF, 0xFF))?;
+        plate.SetOffset(v3(circle_left, ((height - circle) / 2.0).round()))?;
+        children.InsertAtTop(&plate)?;
+        let sign = |code: char, size: f32, centre: f32, opacity: f32| -> Result<()> {
+            let text = self.gfx.text(&code.to_string(), "Segoe Fluent Icons", size, 400, white)?;
+            let label = self.gfx.label(&text)?;
+            label.SetOffset(v3((centre - text.width / 2.0).round(), ((height - text.height) / 2.0).round()))?;
+            label.SetOpacity(opacity)?;
+            children.InsertAtTop(&label)
+        };
+        let playing = now.as_ref().is_some_and(|now| now.playing);
+        // The solid signs, as on the earlier tile: play, pause, previous, next.
+        sign(if playing { '\u{F8AE}' } else { '\u{F5B0}' }, px(12.0), circle_left + circle / 2.0, if now.is_some() { 1.0 } else { 0.4 })?;
+        buttons.push((MediaPart::PlayPause, circle_left, circle_left + circle));
+        if let Some(now) = &now {
+            let previous_left = circle_left - skip;
+            let next_left = circle_left + circle;
+            sign('\u{F8AC}', px(10.0), previous_left + skip / 2.0, if now.can_previous { 0.9 } else { 0.35 })?;
+            sign('\u{F8AD}', px(10.0), next_left + skip / 2.0, if now.can_next { 0.9 } else { 0.35 })?;
+            buttons.push((MediaPart::Previous, previous_left, previous_left + skip));
+            buttons.push((MediaPart::Next, next_left, next_left + skip));
+            let words_end = previous_left;
+
+            // The title over the artist, side by side with the cover.
+            let left = inset + side + px(design::MEDIA_TEXT_GAP);
+            let room = (words_end - left - px(4.0)).max(0.0);
+            let title = self.gfx.text_within(&now.title, crate::gfx::UI_FONT, px(12.5), 600, white, Some(room))?;
+            let artist = self.gfx.text_within(&now.artist, crate::gfx::UI_FONT, px(11.0), 400, crate::gfx::QUIET_TEXT, Some(room))?;
+            let overlap = px(2.0);
+            let block = if now.artist.is_empty() { title.height } else { title.height + artist.height - overlap };
+            let first = ((height - block) / 2.0).round();
+            let label = self.gfx.label(&title)?;
+            label.SetOffset(v3(left, first))?;
+            children.InsertAtTop(&label)?;
+            if !now.artist.is_empty() {
+                let label = self.gfx.label(&artist)?;
+                label.SetOffset(v3(left, first + title.height - overlap))?;
+                children.InsertAtTop(&label)?;
+            }
+
+            // How far the track has got: a line along the bottom, following the tile's shape.
+            if now.length > 0.0 {
+                let radius = (m.corner - top).max(4.0);
+                let bar = px(design::MEDIA_BAR).max(2.0);
+                let line = compositor.CreateContainerVisual()?;
+                line.SetSize(v2(width, height))?;
+                line.SetClip(&compositor.CreateGeometricClipWithGeometry(&self.gfx.rounded_geometry(width, height, radius)?)?)?;
+                let track = self.gfx.rounded_rect(width, bar, 0.0, color(0x22, 0xFF, 0xFF, 0xFF))?;
+                track.SetOffset(v3(0.0, height - bar))?;
+                line.Children()?.InsertAtTop(&track)?;
+                let done = self.gfx.rounded_rect(width, bar, 0.0, color(0xCC, 0xFF, 0xFF, 0xFF))?;
+                done.SetOffset(v3(0.0, height - bar))?;
+                let fraction = (crate::media::expected(now) / now.length).clamp(0.0, 1.0) as f32;
+                done.SetScale(windows_numerics::Vector3 { X: fraction, Y: 1.0, Z: 1.0 })?;
+                let left_to_play = now.length - crate::media::expected(now);
+                if now.playing && left_to_play > 0.05 {
+                    let motion = compositor.CreateScalarKeyFrameAnimation()?;
+                    motion.InsertKeyFrame(0.0, fraction)?;
+                    motion.InsertKeyFrameWithEasingFunction(1.0, 1.0, &compositor.CreateLinearEasingFunction()?)?;
+                    motion.SetDuration(Duration::from_secs_f64(left_to_play).into())?;
+                    done.StartAnimation(&HSTRING::from("Scale.X"), &motion)?;
+                }
+                line.Children()?.InsertAtTop(&done)?;
+                children.InsertAtTop(&line)?;
+            }
+        }
+        self.media_buttons = buttons;
+        Ok(())
+    }
+
+    /// Tells the media tile what is playing now.
+    pub fn set_media(&mut self, now: Option<crate::media::Now>) -> Result<()> {
+        self.media = now;
+        self.draw_media()
+    }
+
+    pub fn media(&self) -> Option<&crate::media::Now> {
+        self.media.as_ref()
+    }
+
+    /// Which part of the media tile is at `x` (window pixels from the left).
+    pub fn media_part(&self, x: i32) -> MediaPart {
+        let Some(cell) = self.cells.iter().find(|cell| cell.target == Target::Media) else { return MediaPart::Source };
+        let x = x as f32 - cell.left;
+        self.media_buttons
+            .iter()
+            .find(|(_, from, to)| x >= *from && x < *to)
+            .map(|(part, _, _)| *part)
+            .unwrap_or(MediaPart::Source)
+    }
+
     /// The date and time tile: its visual and the plate shown while the pointer is on it.
     fn clock_tile(&mut self, face: &crate::clock::Face, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
         let (tile, plate) = self.tile(width)?;
@@ -837,7 +1027,9 @@ impl Ui {
 
     /// A cell's left edge inside the pill.
     fn slot(&self, index: usize) -> f32 {
-        self.metrics.inset + index as f32 * (self.metrics.cell + self.metrics.gap)
+        // After Start and Search comes the media tile.
+        let lead = if index >= 2 { self.lead } else { 0.0 };
+        self.metrics.inset + index as f32 * (self.metrics.cell + self.metrics.gap) + lead
     }
 
     fn slide(&self, visual: &ContainerVisual, left: f32, milliseconds: u64) -> Result<()> {
@@ -884,7 +1076,7 @@ impl Ui {
         let _ = visual.StopAnimation(&HSTRING::from("Offset"));
         let _ = visual.SetOffset(v3(left, self.metrics.inset));
 
-        let to = (((left - self.metrics.inset) / step).round() as usize).clamp(first, last);
+        let to = (first as isize + ((left - self.slot(first)) / step).round() as isize).clamp(first as isize, last as isize) as usize;
         if to == from {
             return;
         }
@@ -951,6 +1143,11 @@ impl Ui {
             Target::App(entry) => entry.name.clone(),
             Target::Tray => words::show_hidden_icons().to_owned(),
             Target::Status => self.status_words(),
+            Target::Media => match &self.media {
+                Some(now) if !now.artist.is_empty() => format!("{} — {}", now.title, now.artist),
+                Some(now) => now.title.clone(),
+                None => words::nothing_playing().to_owned(),
+            },
             Target::Clock => String::new(),
         };
         if name.is_empty() {
