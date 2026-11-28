@@ -180,3 +180,8 @@ pub fn system(gpu: Option<f32>, card: &str, cpu: f32, used: f64, total: f64) -> 
 pub fn media_sources() -> &'static str {
     if turkish() { "Medya kaynakları" } else { "Media sources" }
 }
+
+/// What the media tile says with nothing playing.
+pub fn not_playing() -> &'static str {
+    if turkish() { "Çalmıyor" } else { "Not playing" }
+}

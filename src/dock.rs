@@ -975,6 +975,10 @@ pub fn run() -> i32 {
         _ => {}
     }
     std::env::remove_var("HOTDOCK_CLAUDE");
+    // `HOTDOCK_MEDIA=idle`: the test program's way to see the media tile with nothing
+    // playing; for this run only, like the switch above.
+    let media_idle = std::env::var_os("HOTDOCK_MEDIA").is_some_and(|value| value == "idle");
+    std::env::remove_var("HOTDOCK_MEDIA");
 
     // A crash inside the dock: put the taskbar back at once, then let the process die so
     // the watchdog restarts it.
@@ -1017,7 +1021,9 @@ pub fn run() -> i32 {
             // The network and the sound (COM is set up now, by the drawing).
             crate::status::start(window, MESSAGE_STATUS_CHANGED);
             with_ui(|ui| ui.set_status(crate::status::network(), crate::status::sound()));
-            crate::media::start(window, MESSAGE_MEDIA_CHANGED);
+            if !media_idle {
+                crate::media::start(window, MESSAGE_MEDIA_CHANGED);
+            }
             crate::system::start(window, MESSAGE_SYSTEM_CHANGED);
             PINS.with(|pins| *pins.borrow_mut() = load_pins());
             if claude_on() {

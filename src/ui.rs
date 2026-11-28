@@ -1538,18 +1538,27 @@ impl Ui {
         // Clear of the progress line along the bottom.
         let bar = px(design::MEDIA_BAR).max(2.0);
         let side = height - bar - 1.0 - px(design::MEDIA_COVER_GAP) - inset;
-        let cover: windows::UI::Composition::Visual = match now.as_ref().and_then(|now| now.cover.as_ref()) {
+        let corner = px(design::MEDIA_COVER_CORNER);
+        match now.as_ref().and_then(|now| now.cover.as_ref()) {
             Some(pixels) => {
                 let sprite = compositor.CreateSpriteVisual()?;
                 sprite.SetSize(v2(side, side))?;
                 sprite.SetBrush(&self.gfx.bitmap_brush(pixels, crate::media::COVER, crate::media::COVER)?)?;
-                sprite.cast()?
+                sprite.SetOffset(v3(inset, inset))?;
+                sprite.SetClip(&compositor.CreateGeometricClipWithGeometry(&self.gfx.rounded_geometry(side, side, corner)?)?)?;
+                children.InsertAtTop(&sprite)?;
             }
-            None => self.gfx.rounded_rect(side, side, 0.0, color(0xE6, 0x5A, 0x64, 0x6E))?.cast()?,
-        };
-        cover.SetOffset(v3(inset, inset))?;
-        cover.SetClip(&compositor.CreateGeometricClipWithGeometry(&self.gfx.rounded_geometry(side, side, px(design::MEDIA_COVER_CORNER))?)?)?;
-        children.InsertAtTop(&cover)?;
+            // No picture (nothing playing, or an app that gives none): a small empty tile in
+            // the tiles' own style, darker, with their edge.
+            None => {
+                let slot = compositor.CreateContainerVisual()?;
+                slot.SetSize(v2(side, side))?;
+                slot.SetOffset(v3(inset, inset))?;
+                slot.Children()?.InsertAtTop(&self.gfx.rounded_rect(side, side, corner, TILE_SHADE)?)?;
+                slot.Children()?.InsertAtTop(&self.gfx.edge_line(side, side, corner, &[(0.0, 0x4A), (0.3, 0x26), (0.7, 0x26), (1.0, 0x32)])?)?;
+                children.InsertAtTop(&slot)?;
+            }
+        }
 
         // The buttons, from the end: next, play or pause in its circle, previous. With
         // nothing playing only the circle, where the earlier tile had it.
@@ -1675,6 +1684,15 @@ impl Ui {
                 }
                 children.InsertAtTop(&line)?;
             }
+        } else {
+            // Nothing playing: a quiet word beside the empty cover, so the tile does not look
+            // unfinished. The play button resumes whatever played last.
+            let left = inset + side + px(design::MEDIA_TEXT_GAP);
+            let size = 12.5 * m.scale;
+            let text = self.gfx.text_within(words::not_playing(), crate::gfx::UI_FONT, size, 500, SECONDARY_TEXT, Some((circle_left - left - px(4.0)).max(0.0)))?;
+            let label = self.gfx.label(&text)?;
+            label.SetOffset(v3(left, cap_top(inset + side / 2.0, size)))?;
+            children.InsertAtTop(&label)?;
         }
         self.media_buttons = vec![(MediaPart::PlayPause, circle_left, circle_left + circle)];
         Ok(())

@@ -1545,13 +1545,23 @@ fn scenes(run: &mut Run, baseline: &Probe) {
     // asked), so that the tile's look can be checked whatever the sign-in.
     let _ = std::fs::remove_file(paths::restarts_file());
     std::env::set_var("HOTDOCK_CLAUDE", "sample");
+    std::env::set_var("HOTDOCK_MEDIA", "idle");
     let started = run.start_dock("cleanExit");
     std::env::remove_var("HOTDOCK_CLAUDE");
+    std::env::remove_var("HOTDOCK_MEDIA");
     if started.is_none() {
         return;
     }
     run.settle("cleanExit", 3000);
     let mut claude_hover = json!(null);
+    // This dock follows no media either: the media tile as it is with nothing playing.
+    if let (Some(dock), Some(tile)) =
+        (probe::take().dock_rect, shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("media")))
+    {
+        let x = dock[0] + tile["x"].as_i64().unwrap_or(0) as i32;
+        probe::capture([x - 140, dock[1] - 6, x + 140, dock[3]], &run.folder.join("media-idle.bmp"));
+        run.check("cleanExit", "the media tile shows a track with nothing followed", tile["title"].is_null());
+    }
     if let (Some(dock), Some(tile)) =
         (probe::take().dock_rect, shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("claude")))
     {
