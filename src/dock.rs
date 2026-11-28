@@ -47,7 +47,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::apps::{self, Entry, Pin};
 use crate::ui::{Target, Ui};
 use crate::panels::{self, Panel};
-use crate::{instance, journal, log, taskbar, tracker, watchdog, wide, words};
+use crate::{instance, journal, log, taskbar, tracker, tray, watchdog, wide, words};
 
 pub const WINDOW_CLASS: PCWSTR = w!("HotDockBar");
 
@@ -76,12 +76,41 @@ const MESSAGE_MENU_CHOSEN: u32 = WM_APP + 5;
 const PANEL_TIMER: usize = 6;
 /// Turns the date and time over, just after each minute begins.
 const CLOCK_TIMER: usize = 7;
+/// Keeps the notification area's window ahead of Explorer's.
+const TRAY_TIMER: usize = 8;
+/// The notification area's icons changed.
+const MESSAGE_TRAY_CHANGED: u32 = WM_APP + 6;
 const PANEL_FAST_MS: u64 = 700;
 static PANEL_FAST_UNTIL: AtomicU64 = AtomicU64::new(0);
 const TIP_CLASS: PCWSTR = w!("HotDockTip");
 
 /// Which panel (0: none) was open when the button went down on the dock.
 static PANEL_AT_PRESS: AtomicU32 = AtomicU32::new(0);
+/// Whether the notification area's panel was open then (the press itself closes it).
+static TRAY_AT_PRESS: AtomicBool = AtomicBool::new(false);
+
+/// Opens the notification area's panel above its tile, whose middle is at `centre`.
+fn open_tray(window: HWND, centre: i32) {
+    let dpi = WINDOW_DPI.load(Ordering::SeqCst);
+    let mut dock = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(window, &mut dock);
+    }
+    dismiss();
+    crate::traypanel::show(tray::shown(crate::traypanel::icon_size(dpi)), dock.left + centre, dock.top, dpi);
+    dump();
+}
+
+/// Shows (or takes down) the tip of an icon on the notification area's panel, in the
+/// dock's own label.
+fn tray_tip(what: Option<(&str, i32, i32)>) {
+    with_ui(|ui| match what {
+        Some((text, centre, above)) => {
+            let _ = ui.show_label(text, centre, above);
+        }
+        None => ui.hide_tip(),
+    });
+}
 
 /// A click on Start or Search: open it, or close it if it is open. A panel that was open
 /// when the button went down and is gone by the time it comes up was closed by that very
@@ -287,8 +316,8 @@ fn finish_drag() {
 /// Shows what belongs above the cell the pointer rests on: the windows of a running app,
 /// or the name of anything else.
 fn present(window: HWND, index: usize) {
-    // Not while a menu is up.
-    if crate::menu::is_shown() {
+    // Not while a menu or the notification area's panel is up.
+    if crate::menu::is_shown() || crate::traypanel::is_shown() {
         return;
     }
     let found = with_ui(|ui| Some((ui.target(index)?.clone(), ui.cell_centre(index)?))).flatten();
@@ -544,6 +573,17 @@ fn dump() {
                 let face = with_ui(|ui| ui.clock_face()).flatten().unwrap_or_default();
                 serde_json::json!({ "kind": "clock", "name": "Clock", "pinned": false, "windows": 0, "x": x, "day": face.day, "date": face.date, "time": face.time })
             }
+            Target::Tray => {
+                let places = crate::traypanel::cells();
+                let icons: Vec<serde_json::Value> = tray::listed()
+                    .into_iter()
+                    .map(|(serial, tip)| {
+                        let rect = places.iter().find(|(shown, _)| *shown == serial).map(|(_, rect)| rect.to_vec());
+                        serde_json::json!({ "tip": tip, "rect": rect })
+                    })
+                    .collect();
+                serde_json::json!({ "kind": "tray", "name": "Tray", "pinned": false, "windows": 0, "x": x, "open": crate::traypanel::is_shown(), "icons": icons })
+            }
         })
         .collect();
     let _ = std::fs::write(path, serde_json::to_string_pretty(&list).unwrap_or_default());
@@ -640,6 +680,7 @@ unsafe extern "system" fn explorer_showed(
         if let Some(tray) = taskbar::as_tray(window) {
             taskbar::hide_again(tray, "show event");
             taskbar_unsettled();
+            crate::tray::order_changed_now();
         }
     }
 }
@@ -722,6 +763,7 @@ pub fn run() -> i32 {
             crate::shadow::create(ui.gfx());
             crate::menu::create(window, MESSAGE_MENU_CHOSEN, ui.gfx());
             crate::preview::create(window, MESSAGE_PREVIEW_LEFT, ui.gfx());
+            crate::traypanel::create(ui.gfx(), tray_tip);
             UI.with(|slot| *slot.borrow_mut() = Some(ui));
             PINS.with(|pins| *pins.borrow_mut() = load_pins());
             refresh();
@@ -744,6 +786,16 @@ pub fn run() -> i32 {
     taskbar_unsettled();
     register_appbar(window);
     position(window);
+    // The notification area: from here on apps hand their icons to the dock.
+    let mut place = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(window, &mut place);
+    }
+    if tray::create(window, MESSAGE_TRAY_CHANGED, place) {
+        unsafe {
+            SetTimer(Some(window), TRAY_TIMER, 500, None);
+        }
+    }
     unsafe {
         SetTimer(Some(window), KEEP_HIDDEN_TIMER, 2000, None);
         SetTimer(Some(window), CLOCK_TIMER, crate::clock::until_next_minute(), None);
@@ -889,6 +941,7 @@ fn position(window: HWND) {
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
+    tray::place(rect);
     POSITIONING.store(false, Ordering::SeqCst);
     let (width, old_width) = (rect.right - rect.left, WINDOW_WIDTH.load(Ordering::SeqCst));
     let old_dpi = WINDOW_DPI.swap(dpi_y, Ordering::SeqCst);
@@ -912,12 +965,16 @@ fn clean_up(window: HWND) {
         let _ = KillTimer(Some(window), UNSETTLED_TIMER);
         let _ = KillTimer(Some(window), PANEL_TIMER);
         let _ = KillTimer(Some(window), CLOCK_TIMER);
+        let _ = KillTimer(Some(window), TRAY_TIMER);
         if APPBAR_REGISTERED.swap(false, Ordering::SeqCst) {
             let mut data = appbar_data(window);
             SHAppBarMessage(ABM_REMOVE, &mut data);
         }
     }
     panels::restore_moved();
+    // Explorer's taskbar has every icon already; it simply gets them first again.
+    crate::traypanel::hide();
+    tray::close();
     taskbar::restore();
     watchdog::mark_clean_exit(CLEAN_EXIT_EVENT.load(Ordering::SeqCst));
 }
@@ -1014,6 +1071,8 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             dismiss();
             // The bar never comes to the front, so a click on it has to close the menu itself.
             crate::menu::hide();
+            TRAY_AT_PRESS.store(crate::traypanel::is_shown(), Ordering::SeqCst);
+            crate::traypanel::hide();
             PANEL_AT_PRESS.store(panels::open().map(|panel| panel as u32).unwrap_or(0), Ordering::SeqCst);
             let (x, y) = pointer(lparam);
             let cell = with_ui(|ui| ui.hit(x, y)).flatten();
@@ -1073,6 +1132,13 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 Some(Target::Start) => toggle(Panel::Start),
                 Some(Target::Search) => toggle(Panel::Search),
                 Some(Target::Clock) => toggle(Panel::Calendar),
+                // A click on the arrow while its panel was open closed it; that is all.
+                Some(Target::Tray) => {
+                    let centre = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.cell_centre(index))).flatten();
+                    if let (Some(centre), false) = (centre, TRAY_AT_PRESS.load(Ordering::SeqCst)) {
+                        open_tray(window, centre);
+                    }
+                }
                 Some(Target::App(entry)) => {
                     click_app(&entry);
                     refresh_soon();
@@ -1088,6 +1154,19 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_TIMER if wparam.0 == KEEP_HIDDEN_TIMER => {
             taskbar::keep_hidden();
+            tray::prune();
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TRAY_TIMER => {
+            tray::keep_first();
+            LRESULT(0)
+        }
+        MESSAGE_TRAY_CHANGED => {
+            tray::acknowledge();
+            if crate::traypanel::is_shown() {
+                crate::traypanel::refresh(tray::shown(crate::traypanel::icon_size(WINDOW_DPI.load(Ordering::SeqCst))));
+            }
+            dump();
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == CLOCK_TIMER => {
@@ -1160,6 +1239,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         _ => {
             let created = TASKBAR_CREATED.load(Ordering::SeqCst);
             if created != 0 && message == created {
+                // HotDock's own call for the apps' icons (it reaches this window too).
+                if tray::announced_recently() {
+                    return LRESULT(0);
+                }
                 // Explorer restarted: its new taskbar is visible and our registration is gone.
                 log::info("Explorer restarted; taking the taskbar over again.");
                 taskbar::apply();
@@ -1167,6 +1250,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 taskbar_unsettled();
                 register_appbar(window);
                 position(window);
+                // Its new taskbar window came in ahead of the dock's; the apps gave their
+                // icons to it, so they are asked once more.
+                tray::come_first();
+                tray::announce();
                 return LRESULT(0);
             }
             let shell = SHELL_HOOK.load(Ordering::SeqCst);

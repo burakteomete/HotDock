@@ -9,8 +9,8 @@ use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, ShowWindow, SW_HIDE,
-    SW_SHOWNOACTIVATE,
+    EnumWindows, GetClassNameW, GetPropW, GetWindowThreadProcessId, IsWindowVisible, ShowWindow,
+    SW_HIDE, SW_SHOWNOACTIVATE,
 };
 
 use crate::journal::{self, Journal};
@@ -36,8 +36,10 @@ pub fn as_tray(window: HWND) -> Option<Tray> {
     if !primary && class != "Shell_SecondaryTrayWnd" {
         return None;
     }
-    // Only Explorer's own: a window of ours never counts as the Windows taskbar.
-    (owner_of(window) != std::process::id()).then_some(Tray { window, primary })
+    // Only Explorer's own: a window of ours never counts as the Windows taskbar, nor does
+    // the dock's stand-in for the notification area (seen from another process).
+    let stand_in = unsafe { !GetPropW(window, crate::tray::MARK).is_invalid() };
+    (owner_of(window) != std::process::id() && !stand_in).then_some(Tray { window, primary })
 }
 
 pub fn owner_of(window: HWND) -> u32 {

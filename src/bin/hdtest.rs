@@ -510,6 +510,7 @@ fn clicks(run: &mut Run) {
     marks(run, dock);
     one_more_window(run, dock);
     clock(run, dock);
+    tray(run, dock);
     panel_toggle(run, dock, "start", hotdock::panels::Panel::Start);
     panel_toggle(run, dock, "search", hotdock::panels::Panel::Search);
     panel_toggle(run, dock, "clock", hotdock::panels::Panel::Calendar);
@@ -621,6 +622,143 @@ fn clock(run: &mut Run, dock: [i32; 4]) {
     let x = dock[0] + tile["x"].as_i64().unwrap_or(0) as i32;
     probe::capture([x - 110, dock[1] - 6, x + 110, dock[3]], &run.folder.join("clock.bmp"));
     run.scenes.push(json!({ "name": "clock", "day": tile["day"], "date": tile["date"], "time": tile["time"], "windows": face.time }));
+}
+
+/// What the test icon's app heard: the event of each message the dock sent it.
+static TRAY_EVENTS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+const TRAY_CALLBACK: u32 = 0x8000 + 9;
+const TRAY_TIP: &str = "HotDock test icon";
+
+unsafe extern "system" fn tray_window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == TRAY_CALLBACK {
+        // Version 4: the event in the low word.
+        if let Ok(mut events) = TRAY_EVENTS.lock() {
+            events.push((lparam.0 & 0xFFFF) as u32);
+        }
+        return LRESULT(0);
+    }
+    DefWindowProcW(window, message, wparam, lparam)
+}
+
+fn tray_events() -> Vec<u32> {
+    TRAY_EVENTS.lock().map(|events| events.clone()).unwrap_or_default()
+}
+
+/// Where the notification area's panel is, while it is shown.
+fn tray_panel_rect() -> Option<[i32; 4]> {
+    unsafe {
+        let panel = FindWindowW(w!("HotDockTrayPanel"), windows::core::PCWSTR::null()).ok()?;
+        if !IsWindowVisible(panel).as_bool() {
+            return None;
+        }
+        let mut rect = windows::Win32::Foundation::RECT::default();
+        GetWindowRect(panel, &mut rect).ok()?;
+        Some([rect.left, rect.top, rect.right, rect.bottom])
+    }
+}
+
+fn tray_cell(run: &Run) -> Option<Value> {
+    shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("tray"))
+}
+
+/// The notification area: an icon of our own reaches the dock, the arrow opens the panel
+/// with it, clicks on it reach us as they would from the Windows taskbar, and it goes away
+/// when removed.
+fn tray(run: &mut Run, dock: [i32; 4]) {
+    use windows::Win32::UI::Shell::{
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NOTIFYICONDATAW,
+        NOTIFYICON_VERSION_4,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{LoadIconW, IDI_APPLICATION, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP, WM_USER};
+    let window = unsafe {
+        let instance = GetModuleHandleW(None).ok();
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(tray_window_proc),
+            hInstance: instance.map(Into::into).unwrap_or_default(),
+            lpszClassName: w!("HotDockTestTray"),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        // Never shown, as the windows behind most tray icons.
+        CreateWindowExW(WINDOW_EX_STYLE(0), w!("HotDockTestTray"), w!(""), Default::default(), 0, 0, 0, 0, None, None, instance.map(Into::into), None).ok()
+    };
+    let Some(window) = window else {
+        run.errors.push("tray: the test window could not be opened".into());
+        return;
+    };
+    let mut data = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: window,
+        uID: 7,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: TRAY_CALLBACK,
+        hIcon: unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default(),
+        ..Default::default()
+    };
+    for (slot, unit) in data.szTip.iter_mut().zip(TRAY_TIP.encode_utf16()) {
+        *slot = unit;
+    }
+    let added = unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool();
+    data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+    let versioned = unsafe { Shell_NotifyIconW(NIM_SETVERSION, &data) }.as_bool();
+    run.check("tray", "Windows did not take the test icon", added);
+    let mut scene = json!({ "name": "tray", "added": added, "versioned": versioned });
+    let ours = |run: &Run| {
+        tray_cell(run)
+            .and_then(|cell| cell["icons"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .find(|icon| icon["tip"] == json!(TRAY_TIP))
+    };
+    let listed = wait_until(3000, || ours(run).is_some());
+    run.check("tray", "the dock did not list the test icon", listed.is_some());
+    scene["listedAfterMs"] = json!(listed);
+    scene["tips"] = json!(tray_cell(run).and_then(|cell| cell["icons"].as_array().map(|icons| icons.iter().map(|icon| icon["tip"].clone()).collect::<Vec<_>>())));
+    let mut before = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut before);
+    }
+    if let Some(tile) = tray_cell(run) {
+        let at = (dock[0] + tile["x"].as_i64().unwrap_or(0) as i32, (dock[1] + dock[3]) / 2);
+        probe::capture([at.0 - 60, dock[1] - 6, at.0 + 160, dock[3]], &run.folder.join("tray-tile.bmp"));
+        click(at.0, at.1);
+        let opened = wait_until(2000, || tray_panel_rect().is_some() && ours(run).is_some_and(|icon| icon["rect"].is_array()));
+        run.check("tray", "the arrow did not open the panel with the test icon on it", opened.is_some());
+        scene["panelAfterMs"] = json!(opened);
+        if let Some(rect) = ours(run).and_then(|icon| icon["rect"].as_array().cloned()) {
+            let number = |index: usize| rect.get(index).and_then(|value| value.as_i64()).unwrap_or(0) as i32;
+            let centre = ((number(0) + number(2)) / 2, (number(1) + number(3)) / 2);
+            if let Ok(mut events) = TRAY_EVENTS.lock() {
+                events.clear();
+            }
+            click(centre.0, centre.1);
+            let selected = wait_until(2000, || tray_events().contains(&WM_USER));
+            run.check("tray", "a click on the icon did not reach its app", selected.is_some() && tray_events().contains(&WM_LBUTTONUP));
+            // Resting there: the plate and the tip.
+            wait_until(800, || false);
+            if let Some(panel) = tray_panel_rect() {
+                probe::capture([panel[0] - 120, panel[1] - 60, panel[2] + 120, dock[3]], &run.folder.join("tray-panel.bmp"));
+                scene["panel"] = json!([panel[2] - panel[0], panel[3] - panel[1]]);
+            }
+            right_click(centre.0, centre.1);
+            let menu = wait_until(2000, || tray_events().contains(&WM_CONTEXTMENU));
+            run.check("tray", "a right click on the icon did not ask its app for its menu", menu.is_some() && tray_events().contains(&WM_RBUTTONUP));
+            scene["events"] = json!(tray_events().iter().map(|event| format!("{event:#x}")).collect::<Vec<_>>());
+        }
+        press_escape();
+        let closed = wait_until(2000, || tray_panel_rect().is_none());
+        run.check("tray", "Esc did not close the panel", closed.is_some());
+    }
+    unsafe {
+        let _ = SetCursorPos(before.x, before.y);
+    }
+    let deleted = unsafe { Shell_NotifyIconW(NIM_DELETE, &data) }.as_bool();
+    let gone = wait_until(3000, || ours(run).is_none());
+    run.check("tray", "the test icon stayed on the dock after it was removed", deleted && gone.is_some());
+    unsafe {
+        let _ = DestroyWindow(window);
+    }
+    run.scenes.push(scene);
 }
 
 /// Where the right-click menu is, while it is shown.

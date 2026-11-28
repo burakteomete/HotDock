@@ -25,6 +25,8 @@ pub mod settings;
 pub mod shadow;
 pub mod taskbar;
 pub mod tracker;
+pub mod tray;
+pub mod traypanel;
 pub mod ui;
 pub mod watchdog;
 pub mod words;

@@ -350,6 +350,28 @@ impl Gfx {
         Ok(visual)
     }
 
+    /// An upward arrow ("^") drawn with two strokes: `width` and `height` are those of the
+    /// strokes' middle line; the visual is `thickness` larger each way.
+    pub fn chevron_glyph(&self, width: f32, height: f32, thickness: f32, stroke: Color) -> Result<ShapeVisual> {
+        let visual = self.compositor.CreateShapeVisual()?;
+        visual.SetSize(v2(width + thickness, height + thickness))?;
+        let brush = self.compositor.CreateColorBrushWithColor(stroke)?;
+        let half = thickness / 2.0;
+        let apex = v2(half + width / 2.0, half);
+        for end in [v2(half, half + height), v2(half + width, half + height)] {
+            let line = self.compositor.CreateLineGeometry()?;
+            line.SetStart(end)?;
+            line.SetEnd(apex)?;
+            let line = self.compositor.CreateSpriteShapeWithGeometry(&line)?;
+            line.SetStrokeBrush(&brush)?;
+            line.SetStrokeThickness(thickness)?;
+            line.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+            line.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+            visual.Shapes()?.Append(&line)?;
+        }
+        Ok(visual)
+    }
+
     /// The blurred picture of whatever is behind the window, clipped to a rounded rectangle.
     pub fn glass(&self, width: f32, height: f32, clip_height: f32, radius: f32) -> Result<SpriteVisual> {
         let sprite = self.compositor.CreateSpriteVisual()?;

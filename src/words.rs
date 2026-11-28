@@ -54,3 +54,11 @@ pub fn tasks() -> &'static str {
 pub fn pinned() -> &'static str {
     if turkish() { "Sabit" } else { "Pinned" }
 }
+
+pub fn show_hidden_icons() -> &'static str {
+    if turkish() { "Gizli simgeleri göster" } else { "Show hidden icons" }
+}
+
+pub fn no_icons() -> &'static str {
+    if turkish() { "Simge yok" } else { "No icons" }
+}

@@ -45,6 +45,16 @@ mod design {
     pub const TILE_PAD_LEFT: f32 = 11.2;
     pub const TILE_PAD_RIGHT: f32 = 10.4;
     pub const TILE_COLUMN_GAP: f32 = 14.0;
+    /// The tile that opens the notification area, and the room between two tiles: 60 and 8
+    /// pixels at 125%, as in the earlier HotDock.
+    pub const TRAY_TILE: f32 = 48.0;
+    pub const TILE_GAP: f32 = 6.4;
+    /// The arrow on it, measured on the earlier one: 16 by 10 pixels of ink at 125%, its
+    /// strokes 2.5 pixels thick, a pixel below the middle.
+    pub const CHEVRON_WIDTH: f32 = 10.8;
+    pub const CHEVRON_HEIGHT: f32 = 6.0;
+    pub const CHEVRON_STROKE: f32 = 2.0;
+    pub const CHEVRON_DROP: f32 = 0.8;
 }
 
 /// Widget tiles are a little darker than the bar.
@@ -108,6 +118,8 @@ pub enum Target {
     App(Entry),
     /// The date and time; opens Windows' calendar.
     Clock,
+    /// The arrow that opens the notification area's icons.
+    Tray,
 }
 
 /// What a cell says about its app at a glance.
@@ -281,7 +293,9 @@ impl Ui {
         let count = targets.len() as f32;
         let face = crate::clock::now();
         let tile_width = self.clock_width(&face)?;
-        let tile_room = ((design::TILE_LEAD - design::INSET + design::TILE_END) * m.scale).round() + tile_width;
+        let tray_width = (design::TRAY_TILE * m.scale).round();
+        let tile_gap = (design::TILE_GAP * m.scale).round();
+        let tile_room = ((design::TILE_LEAD - design::INSET + design::TILE_END) * m.scale).round() + tray_width + tile_gap + tile_width;
         let pill_width = 2.0 * m.inset + count * m.cell + (count - 1.0) * m.gap + tile_room;
         let pill_left = ((self.window_width - pill_width) / 2.0).round();
 
@@ -337,8 +351,8 @@ impl Ui {
                         cell.Children()?.InsertAtTop(&glyph)?;
                     }
                 }
-                // Drawn on its own, after the apps.
-                Target::Clock => {}
+                // Drawn on their own, after the apps.
+                Target::Clock | Target::Tray => {}
                 Target::App(entry) => {
                     if let Some(brush) = self.icon_brush(&entry.icon) {
                         let icon = compositor.CreateSpriteVisual()?;
@@ -357,8 +371,22 @@ impl Ui {
             cells.push(Cell { target, left: pill_left + left, width: m.cell, visual: cell, plate, mark: Mark::None, dot: None, attention: None });
         }
 
-        // The date and time tile, after the apps.
-        let tile_left = self.slot(cells.len()) - m.gap + (design::TILE_LEAD * m.scale).round();
+        // After the apps: the notification area's arrow, then the date and time.
+        let tray_left = self.slot(cells.len()) - m.gap + (design::TILE_LEAD * m.scale).round();
+        let (tray, tray_plate) = self.tray_tile(tray_width)?;
+        tray.SetOffset(v3(tray_left, self.tile_box().0))?;
+        pill.Children()?.InsertAtTop(&tray)?;
+        cells.push(Cell {
+            target: Target::Tray,
+            left: pill_left + tray_left,
+            width: tray_width,
+            visual: tray,
+            plate: tray_plate,
+            mark: Mark::None,
+            dot: None,
+            attention: None,
+        });
+        let tile_left = tray_left + tray_width + tile_gap;
         let (tile, tile_plate) = self.clock_tile(&face, tile_width)?;
         tile.SetOffset(v3(tile_left, self.tile_box().0))?;
         pill.Children()?.InsertAtTop(&tile)?;
@@ -564,8 +592,9 @@ impl Ui {
         ]
     }
 
-    /// The date and time tile: its visual and the plate shown while the pointer is on it.
-    fn clock_tile(&mut self, face: &crate::clock::Face, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
+    /// An empty widget tile `width` wide: its visual and the plate shown while the pointer
+    /// is on it.
+    fn tile(&self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
         let m = self.metrics;
         let (top, height) = self.tile_box();
         // Concentric with the bar's corner.
@@ -580,6 +609,26 @@ impl Ui {
         // The edge's strength measured on the earlier tile: 29% white at the top, 15% down
         // the sides, 20% at the bottom.
         children.InsertAtTop(&self.gfx.edge_line(width, height, radius, &[(0.0, 0x4A), (0.3, 0x26), (0.7, 0x26), (1.0, 0x32)])?)?;
+        Ok((tile, plate))
+    }
+
+    /// The notification area's tile: an upward arrow.
+    fn tray_tile(&self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
+        let px = |units: f32| units * self.metrics.scale;
+        let (tile, plate) = self.tile(width)?;
+        let height = self.tile_box().1;
+        let stroke = px(design::CHEVRON_STROKE);
+        let arrow = self.gfx.chevron_glyph(px(design::CHEVRON_WIDTH), px(design::CHEVRON_HEIGHT), stroke, color(0xFF, 0xF5, 0xF5, 0xF7))?;
+        let size = arrow.Size()?;
+        arrow.SetOffset(v3(((width - size.X) / 2.0).round(), ((height - size.Y) / 2.0 + px(design::CHEVRON_DROP)).round()))?;
+        tile.Children()?.InsertAtTop(&arrow)?;
+        Ok((tile, plate))
+    }
+
+    /// The date and time tile: its visual and the plate shown while the pointer is on it.
+    fn clock_tile(&mut self, face: &crate::clock::Face, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
+        let (tile, plate) = self.tile(width)?;
+        let children = tile.Children()?;
         let texts = self.clock_texts(face)?;
         let places = self.clock_places(&texts, width);
         let mut sprites = Vec::new();
@@ -738,21 +787,33 @@ impl Ui {
 
     /// Shows the name of a cell's app in the label above it.
     pub fn show_tip(&mut self, index: usize) -> Result<()> {
-        let (Some(tip), Some(cell)) = (&self.tip, self.cells.get(index)) else {
+        let (Some(_), Some(cell)) = (&self.tip, self.cells.get(index)) else {
             return Ok(());
         };
         let name = match &cell.target {
             Target::Start => words::start().to_owned(),
             Target::Search => words::search().to_owned(),
             Target::App(entry) => entry.name.clone(),
+            Target::Tray => words::show_hidden_icons().to_owned(),
             Target::Clock => String::new(),
         };
         if name.is_empty() {
             return Ok(());
         }
+        let mut dock = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.window, &mut dock);
+        }
+        let centre = (dock.left as f32 + cell.left + cell.width / 2.0).round() as i32;
+        self.show_label(&name, centre, dock.top)
+    }
+
+    /// Shows a label with `name`, centred on `centre` and just above `above` (screen pixels).
+    pub fn show_label(&mut self, name: &str, centre: i32, above: i32) -> Result<()> {
+        let Some(tip) = &self.tip else { return Ok(()) };
         let m = self.metrics;
         let px = |units: f32| (units * m.scale).round();
-        let text = self.gfx.text(&name, crate::gfx::UI_FONT, px(12.0), 400, color(0xFF, 0xF5, 0xF5, 0xF7))?;
+        let text = self.gfx.text(name, crate::gfx::UI_FONT, px(12.0), 400, color(0xFF, 0xF5, 0xF5, 0xF7))?;
         let (width, height) = (text.width + 2.0 * px(10.0), text.height + 2.0 * px(5.0));
         let children = tip.root.Children()?;
         children.RemoveAll()?;
@@ -763,15 +824,12 @@ impl Ui {
         label.SetBrush(&text.brush)?;
         children.InsertAtTop(&label)?;
 
-        let mut dock = RECT::default();
         unsafe {
-            let _ = GetWindowRect(self.window, &mut dock);
-            let centre = dock.left as f32 + cell.left + m.cell / 2.0;
             let _ = SetWindowPos(
                 tip.window,
                 Some(HWND_TOPMOST),
-                (centre - width / 2.0).round() as i32,
-                dock.top - height as i32 - px(8.0) as i32,
+                (centre as f32 - width / 2.0).round() as i32,
+                above - height as i32 - px(8.0) as i32,
                 width as i32,
                 height as i32,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
