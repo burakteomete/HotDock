@@ -512,6 +512,7 @@ fn clicks(run: &mut Run) {
     clock(run, dock);
     tray(run, dock);
     status(run, dock);
+    snipping(run, dock);
     panel_toggle(run, dock, "start", hotdock::panels::Panel::Start);
     panel_toggle(run, dock, "search", hotdock::panels::Panel::Search);
     panel_toggle(run, dock, "clock", hotdock::panels::Panel::Calendar);
@@ -625,6 +626,37 @@ fn clock(run: &mut Run, dock: [i32; 4]) {
     let x = dock[0] + tile["x"].as_i64().unwrap_or(0) as i32;
     probe::capture([x - 110, dock[1] - 6, x + 110, dock[3]], &run.folder.join("clock.bmp"));
     run.scenes.push(json!({ "name": "clock", "day": tile["day"], "date": tile["date"], "time": tile["time"], "windows": face.time }));
+}
+
+/// The program of the window on top at a point of the screen.
+fn program_on_top(point: POINT) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
+    unsafe {
+        let window = GetAncestor(WindowFromPoint(point), GA_ROOT);
+        hotdock::tracker::program_of(window).unwrap_or_default().rsplit('\\').next().unwrap_or_default().to_lowercase()
+    }
+}
+
+/// The screen snipping tool (Win+Shift+S) has to come over the bar, as it comes over the
+/// Windows taskbar.
+fn snipping(run: &mut Run, dock: [i32; 4]) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LWIN, VK_S, VK_SHIFT};
+    let Some(cell) = shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("clock")) else { return };
+    let point = POINT { x: dock[0] + cell["x"].as_i64().unwrap_or(0) as i32, y: (dock[1] + dock[3]) / 2 };
+    let before = program_on_top(point);
+    for (which, down) in [(VK_LWIN, true), (VK_SHIFT, true), (VK_S, true), (VK_S, false), (VK_SHIFT, false), (VK_LWIN, false)] {
+        key(which, down);
+    }
+    let appeared = wait_until(4000, || program_on_top(point) != before);
+    // A moment later as well: something might put the bar back over it.
+    wait_until(800, || false);
+    let after = program_on_top(point);
+    probe::capture([point.x - 300, dock[1] - 60, point.x + 300, dock[3]], &run.folder.join("snipping.bmp"));
+    press_escape();
+    let gone = wait_until(3000, || program_on_top(point) == before);
+    run.check("snipping", &format!("the snipping tool did not come over the bar (on top: {after})"), appeared.is_some() && after != before);
+    run.check("snipping", "the snipping tool did not go away with Esc", gone.is_some());
+    run.scenes.push(json!({ "name": "snipping", "before": before, "appearedAfterMs": appeared, "onTopAfter": after, "goneAfterMs": gone }));
 }
 
 /// One notch of the mouse wheel at a point of the screen (up if `up`).

@@ -37,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowPos,
     ShowWindow, TranslateMessage, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
     EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
-    HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, MSG, SC_MINIMIZE, SWP_NOACTIVATE, SWP_NOMOVE,
+    HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, MSG, SC_MINIMIZE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
     SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE,
     WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, HTTRANSPARENT, WS_EX_LAYERED, WS_EX_TRANSPARENT, WM_QUERYENDSESSION,
     WM_MOUSEWHEEL, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
@@ -956,15 +956,18 @@ fn position(window: HWND) {
         }
         rect = data.rc;
     }
+    // The place only: the bar was made topmost when it was created, and a full-screen window
+    // (a game, the snipping tool) may have sent it behind, where it has to stay; Windows
+    // sends a position change now and then even then.
     unsafe {
         let _ = SetWindowPos(
             window,
-            Some(HWND_TOPMOST),
+            None,
             rect.left,
             rect.top,
             rect.right - rect.left,
             rect.bottom - rect.top,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER,
         );
     }
     tray::place(rect);
@@ -1247,8 +1250,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 ABN_POSCHANGED => position(window),
                 // A full-screen app (a game, a video) opened or closed: step behind it, or come back.
                 ABN_FULLSCREENAPP => {
-                    let order = if lparam.0 != 0 { HWND_BOTTOM } else { HWND_TOPMOST };
+                    let full = lparam.0 != 0;
+                    let order = if full { HWND_BOTTOM } else { HWND_TOPMOST };
                     let _ = SetWindowPos(window, Some(order), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    log::info(if full { "A full-screen window opened: the bar steps behind." } else { "The full-screen window closed: the bar comes back on top." });
                 }
                 _ => {}
             }
