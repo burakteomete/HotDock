@@ -435,6 +435,7 @@ const MENU_UNPIN: usize = 3;
 const MENU_CLOSE: usize = 4;
 const MENU_TASK_MANAGER: usize = 90;
 const MENU_CLAUDE: usize = 91;
+const MENU_SETTINGS: usize = 92;
 /// The media tile's list of apps is numbered from here.
 const MENU_SOURCE: usize = 500;
 const MENU_QUIT: usize = 99;
@@ -509,6 +510,7 @@ fn context_menu(window: HWND, target: Option<Target>, centre: Option<i32>) {
             rows.push(Row::Entry { id: MENU_CLOSE, text: close.into(), icon: Icon::Sign('\u{E8BB}') });
         }
     } else {
+        rows.push(Row::Entry { id: MENU_SETTINGS, text: words::settings().into(), icon: Icon::Sign('\u{E713}') });
         let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
         rows.push(Row::Entry {
             id: MENU_TASK_MANAGER,
@@ -574,6 +576,7 @@ fn menu_chosen(window: HWND, id: usize) {
         }
         (MENU_TASK_MANAGER, _) => launch("taskmgr.exe"),
         (MENU_CLAUDE, _) => toggle_claude(window),
+        (MENU_SETTINGS, _) => crate::settings_window::open("home"),
         (MENU_QUIT, _) => unsafe {
             let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
         },
@@ -1586,8 +1589,8 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             LRESULT(0)
         }
         MESSAGE_SHOW_HOME => {
-            // Settings (and its Home page) arrive in a later stage.
             log::info("Home page requested by a second start.");
+            crate::settings_window::open("home");
             LRESULT(0)
         }
         WM_QUERYENDSESSION => LRESULT(1),
@@ -1602,6 +1605,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             LRESULT(0)
         }
         WM_DESTROY => {
+            crate::settings_window::close();
             clean_up(window);
             PostQuitMessage(0);
             LRESULT(0)

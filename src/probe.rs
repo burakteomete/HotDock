@@ -56,6 +56,22 @@ pub fn dock_pid() -> Option<u32> {
 }
 
 pub fn processes() -> Vec<u32> {
+    all_processes().into_iter().filter(|(_, _, name)| name.eq_ignore_ascii_case("hotdock.exe")).map(|(pid, _, _)| pid).collect()
+}
+
+/// The WebView2 processes a process started: its browser processes and their children.
+pub fn webview_processes(of: u32) -> Vec<u32> {
+    let all = all_processes();
+    let webview = |name: &str| name.eq_ignore_ascii_case("msedgewebview2.exe");
+    let browsers: Vec<u32> = all.iter().filter(|(_, parent, name)| *parent == of && webview(name)).map(|(pid, _, _)| *pid).collect();
+    all.iter()
+        .filter(|(pid, parent, name)| webview(name) && (browsers.contains(pid) || browsers.contains(parent)))
+        .map(|(pid, _, _)| *pid)
+        .collect()
+}
+
+/// Every process: id, parent's id, program name.
+fn all_processes() -> Vec<(u32, u32, String)> {
     let mut found = Vec::new();
     unsafe {
         let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
@@ -69,9 +85,7 @@ pub fn processes() -> Vec<u32> {
             loop {
                 let length = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
                 let name = String::from_utf16_lossy(&entry.szExeFile[..length]);
-                if name.eq_ignore_ascii_case("hotdock.exe") {
-                    found.push(entry.th32ProcessID);
-                }
+                found.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
                 if Process32NextW(snapshot, &mut entry).is_err() {
                     break;
                 }

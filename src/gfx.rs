@@ -74,7 +74,7 @@ pub const TEXT: Color = Color { A: 0xFF, R: 0xF5, G: 0xF5, B: 0xF7 };
 /// The typeface of everything the dock writes: Inter, which travels inside the program
 /// (see assets/fonts). Where it cannot be loaded, Windows' own Segoe UI stands in.
 pub const UI_FONT: &str = "Inter";
-static INTER: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
+pub static INTER: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
 
 /// Makes the built-in typeface known to DirectWrite, as a collection of its own.
 unsafe fn own_font(factory: &IDWriteFactory) -> Result<IDWriteFontCollection> {

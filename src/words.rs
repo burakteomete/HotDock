@@ -185,3 +185,12 @@ pub fn media_sources() -> &'static str {
 pub fn not_playing() -> &'static str {
     if turkish() { "Çalmıyor" } else { "Not playing" }
 }
+
+pub fn settings() -> &'static str {
+    if turkish() { "Ayarlar" } else { "Settings" }
+}
+
+/// The settings window's name (in Alt+Tab and on the dock).
+pub fn settings_title() -> &'static str {
+    if turkish() { "HotDock ayarları" } else { "HotDock settings" }
+}

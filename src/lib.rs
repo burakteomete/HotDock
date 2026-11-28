@@ -24,6 +24,8 @@ pub mod preview;
 pub mod probe;
 pub mod process;
 pub mod settings;
+pub mod settings_pages;
+pub mod settings_window;
 pub mod shadow;
 pub mod status;
 pub mod system;
@@ -33,6 +35,7 @@ pub mod tray;
 pub mod traypanel;
 pub mod ui;
 pub mod watchdog;
+pub mod webview;
 pub mod words;
 
 /// Null-terminated UTF-16 copy of `text` for Win32 calls.

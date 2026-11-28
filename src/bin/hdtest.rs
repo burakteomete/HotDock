@@ -877,6 +877,56 @@ fn snipping(run: &mut Run, dock: [i32; 4]) {
     run.scenes.push(json!({ "name": "snipping", "before": before, "appearedAfterMs": appeared, "onTopAfter": after, "goneAfterMs": gone }));
 }
 
+/// The settings window a second start opens: it appears, its page loads in WebView2, and
+/// closing it takes the window and its WebView2 processes away.
+fn settings_window(run: &mut Run, dock_pid: Option<u32>) {
+    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, FindWindowW, GetWindowRect, IsWindowVisible, PostMessageW, WM_CLOSE};
+    let find = || unsafe { FindWindowW(w!("HotDockSettings"), None).ok().filter(|window| IsWindowVisible(*window).as_bool()) };
+    let log_from = std::fs::metadata(paths::log_file()).map(|m| m.len()).unwrap_or(0);
+    let logged = |needle: &str| -> Option<String> {
+        let text = std::fs::read(paths::log_file()).ok()?;
+        let text = String::from_utf8_lossy(&text[(log_from as usize).min(text.len())..]).into_owned();
+        text.lines().find(|line| line.contains(needle)).map(str::to_string)
+    };
+    let appeared = wait_until(5000, || find().is_some());
+    let ready = wait_until(15000, || logged("Settings page ready after").is_some());
+    let ready_line = logged("Settings page ready after");
+    let runtime = logged("WebView2 runtime:");
+    let failure = logged("Settings:");
+    sleep(600);
+    let mut scene = json!({ "name": "settings", "appearedAfterMs": appeared, "readyAfterMs": ready, "ready": ready_line, "runtime": runtime, "failure": failure });
+    run.check("settings", "the settings window did not open", appeared.is_some());
+    run.check("settings", &format!("the settings page did not load ({failure:?})"), ready.is_some());
+    if let Some(window) = find() {
+        unsafe extern "system" fn count(_: HWND, found: LPARAM) -> windows::core::BOOL {
+            unsafe { *(found.0 as *mut u32) += 1 };
+            true.into()
+        }
+        let mut children = 0u32;
+        let mut rect = windows::Win32::Foundation::RECT::default();
+        unsafe {
+            let _ = EnumChildWindows(Some(window), Some(count), LPARAM(&mut children as *mut u32 as isize));
+            let _ = GetWindowRect(window, &mut rect);
+        }
+        probe::capture([rect.left, rect.top, rect.right, rect.bottom], &run.folder.join("settings.bmp"));
+        let processes = dock_pid.map(probe::webview_processes).unwrap_or_default();
+        run.check("settings", "the settings window holds no page view", children > 0);
+        unsafe {
+            let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        let closed = wait_until(3000, || find().is_none());
+        let gone = wait_until(15000, || dock_pid.map(probe::webview_processes).unwrap_or_default().is_empty());
+        run.check("settings", "the settings window did not close", closed.is_some());
+        run.check("settings", "WebView2 processes stayed after the window closed", gone.is_some());
+        scene["rect"] = json!([rect.left, rect.top, rect.right, rect.bottom]);
+        scene["children"] = json!(children);
+        scene["webviewProcesses"] = json!(processes.len());
+        scene["closedAfterMs"] = json!(closed);
+        scene["processesGoneAfterMs"] = json!(gone);
+    }
+    run.scenes.push(scene);
+}
+
 /// One notch of the mouse wheel at a point of the screen (up if `up`).
 fn wheel(x: i32, y: i32, up: bool) {
     use windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_WHEEL;
@@ -1491,6 +1541,9 @@ fn scenes(run: &mut Run, baseline: &Probe) {
         }
         Err(e) => run.errors.push(format!("secondStart: {e}")),
     }
+
+    // 2a. That second start opened the settings window on its Home page.
+    settings_window(run, first_pid);
 
     // 2b. The dock at work, on a window of our own: it shows up as a running app, a click
     // brings it to the front, a second click minimizes it, and it goes when the window does.
