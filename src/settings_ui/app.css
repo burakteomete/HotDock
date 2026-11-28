@@ -162,3 +162,34 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 .abouthero .art { flex: none; width: 236px; height: 74px; position: relative; overflow: hidden; }
 .abouthero .art img { position: absolute; left: -22px; top: 0; width: 258px; height: 74px; max-width: none; }
 @media (prefers-reduced-motion: reduce) { .scene .win, .scene .bar, .pv .win, .pv .back, .pv .pill { transition: none; } }
+
+/* Dock */
+.dockpv { background: linear-gradient(160deg, #F0A060 0%, #D9774A 55%, #8A5A78 100%); border-radius: 16px; height: 128px; position: relative; overflow: hidden; flex: none; }
+.content.full { padding: 0; flex-direction: row; gap: 0; }
+
+/* Widget'lar · Dock'takiler */
+.wlist { width: 300px; flex: none; padding: 18px 16px; border-right: 1px solid #2A2A30; display: flex; flex-direction: column; gap: 8px; overflow: auto; }
+.wrow { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid transparent; background: #26262B; cursor: grab; touch-action: none; }
+.wrow:hover { background: #2E2E34; }
+.wrow[aria-selected="true"] { background: #2E2E34; border-color: #0A84FF; }
+.wrow.dragging { position: relative; z-index: 2; opacity: .9; cursor: grabbing; box-shadow: 0 8px 20px rgba(0,0,0,.4); }
+.wadd { margin-top: 6px; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; border-radius: 12px; border: 1px dashed #4A4A52; color: #C7C7CC; text-decoration: none; font-size: 14px; font-weight: 500; }
+.wadd:hover { color: #FFFFFF; border-color: #6A6A72; }
+.wdetail { flex: 1; min-width: 0; padding: 20px 24px 24px; display: flex; flex-direction: column; gap: 14px; overflow: auto; }
+.wstage { background: linear-gradient(180deg, #3A2C24 0%, #2B221D 100%); border-radius: 16px; padding: 18px; display: flex; flex-wrap: wrap; gap: 18px; justify-content: center; }
+.wpv { background: rgba(70,56,48,0.92); border-radius: 18px; padding: 5px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.28); }
+.wtile { height: 46px; border-radius: 13px; background: rgba(0,0,0,0.14); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.16); display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; }
+.wico { flex: none; width: 34px; height: 34px; border-radius: 9px; color: #FFFFFF; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+
+/* Galeri */
+.pillbtn { min-height: 34px; padding: 0 14px; border-radius: 17px; border: 0; background: #2E2E34; font-size: 13px; font-weight: 600; }
+.pillbtn[aria-pressed="true"] { background: #0A6CD9; }
+.ggrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.gcard { background: #26262B; border-radius: 16px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.gcard.dim { opacity: .55; }
+.gstage { height: 86px; border-radius: 12px; background: linear-gradient(180deg, #3A2C24 0%, #2B221D 100%); display: flex; align-items: center; justify-content: center; }
+.gstage .wpv { border-radius: 16px; padding: 4px; }
+.gstage .wtile { border-radius: 12px; font-size: 11px; gap: 7px; padding: 0 9px; }
+.gstage .wico { border-radius: 8px; font-size: 10px; }
+.gadd { min-height: 36px; border-radius: 10px; border: 0; background: #0A6CD9; color: #FFFFFF; font-size: 13px; font-weight: 600; }
+.gadd[aria-disabled="true"] { background: #2E2E34; color: #A1A1A6; cursor: default; }

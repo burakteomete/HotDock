@@ -289,7 +289,14 @@ fn facts() -> serde_json::Value {
             serde_json::json!({ "name": name, "exe": program })
         })
         .collect();
-    serde_json::json!({ "version": env!("CARGO_PKG_VERSION"), "screens": screens(), "apps": apps })
+    let gpu = crate::system::reading().map(|reading| reading.gpu_name).unwrap_or_default();
+    let claude = match crate::claude::state() {
+        crate::claude::State::Shown(_) => "connected",
+        crate::claude::State::Expired | crate::claude::State::SignedOut => "signedOut",
+        crate::claude::State::Failed(_) => "failed",
+        _ => "waiting",
+    };
+    serde_json::json!({ "version": env!("CARGO_PKG_VERSION"), "screens": screens(), "apps": apps, "gpu": gpu, "claude": claude })
 }
 
 /// Every screen: place and size in pixels, scale in percent, refresh rate, whether main.

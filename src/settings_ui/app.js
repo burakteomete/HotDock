@@ -31,12 +31,17 @@ const DEFAULTS = {
   "themes.preset": 0, "themes.glass": 0, "themes.accent": 0, "themes.custom": "",
   "apps.on": true, "apps.rest": 0, "apps.restBar": "#1C1C20", "apps.restBack": "#1C1C20", "apps.list": DEFAULT_APPS,
   "prefs.lang": 0, "prefs.clock": 0,
+  "dock.size": 1, "dock.attached": true, "dock.glass": 50, "dock.tiles": 12, "dock.corner": 20, "dock.dot": "orange",
+  "dock.sepLeft": true, "dock.sepRight": true,
+  "widgets.dock": ["media", "claude", "system", "tray", "status", "clock"],
+  "widgets.media.colour": "white", "widgets.media.idle": "keep",
   claude: false,
 };
+const HOVER_DEFAULT = { on: true, open: 0, close: 1 };
 let S = Object.assign({}, DEFAULTS);
 let F = { version: "0.1.0", screens: [], apps: [] };
 // What only this window remembers (which screen or app is selected, open menus…).
-const ui = { screen: -1, app: 0, adding: false, reset: "idle", licences: false, copied: false };
+const ui = { screen: -1, app: 0, adding: false, reset: "idle", licences: false, copied: false, widget: "media", cat: "all", query: "" };
 
 function set(key, value) {
   S[key] = value;
@@ -79,10 +84,10 @@ const CHEV_RIGHT = '<svg class="chev" aria-hidden="true" width="10" height="10" 
 
 const PAGES = {
   home: { title: "Ana sayfa", draw: drawHome },
-  dock: { title: "Dock" },
+  dock: { title: "Dock", draw: drawDock },
   behaviour: { title: "Davranış", draw: drawBehaviour },
-  "widgets-dock": { title: "Widget'lar" },
-  "widgets-gallery": { title: "Galeri" },
+  "widgets-dock": { title: "Dock'taki widget'lar", draw: drawWidgets, full: true },
+  "widgets-gallery": { title: "Widget galerisi", draw: drawGallery },
   screens: { title: "Ekranlar", draw: drawScreens },
   themes: { title: "Temalar", draw: drawThemes },
   "themes-apps": { title: "Uygulama renkleri", draw: drawAppColours },
@@ -121,6 +126,7 @@ function draw() {
   const content = document.getElementById("content");
   const keep = content.dataset.page === page ? content.scrollTop : 0;
   content.dataset.page = page;
+  content.classList.toggle("full", !!info.full);
   content.innerHTML = info.draw ? info.draw() : `<div class="soon"><b>${info.title}</b>Bu sayfa bir sonraki adımda geliyor.</div>`;
   content.scrollTop = keep;
 }
@@ -334,6 +340,139 @@ function drawAbout() {
 ${ui.licences ? `<div class="d" style="flex-basis: 100%; margin: 0">itoa, memchr, proc-macro2, quote, syn, unicode-ident, zmij. Her birinin lisans metni uygulamada tam olarak gösterilir.</div>` : ""}</div>`)}</section>`;
 }
 
+
+// ---------------------------------------------------------------- Dock
+
+const FAMILY = [{ bar: 44, cell: 36, icon: 26 }, { bar: 54, cell: 42, icon: 27 }, { bar: 72, cell: 56, icon: 40 }];
+const DOTS = [["orange", "Turuncu", "#FF9F0A"], ["blue", "Mavi", "#0A84FF"], ["white", "Beyaz", "#F5F5F7"]];
+function drawDock() {
+  const fam = FAMILY[S["dock.size"]] || FAMILY[1];
+  const k = 0.62;
+  const px = (v) => Math.round(v * k) + "px";
+  const corner = S["dock.corner"];
+  const dotHex = { orange: "rgba(255,159,10,0.8)", blue: "#0A84FF", white: "#F5F5F7" }[S["dock.dot"]] || "#FF9F0A";
+  const item = (w, h, r, bg, edge, dot) => `<span style="flex: none; width: ${w}; height: ${h}; border-radius: ${r}; background: ${bg}; box-shadow: ${edge}; position: relative"><span style="position: absolute; left: 50%; bottom: -${px(5)}; transform: translateX(-50%); width: 4px; height: 4px; border-radius: 2px; background: ${dot}"></span></span>`;
+  const tile = (w) => item(px(w), px(fam.bar - 10), px(Math.max(corner - 4, 4)), `rgba(0,0,0,${S["dock.tiles"] / 100})`, "inset 0 0 0 1px rgba(255,255,255,0.18)", "transparent");
+  const app = (bg, running) => item(px(fam.icon), px(fam.icon), px(fam.icon * 0.24), bg, "none", running ? dotHex : "transparent");
+  const sep = item("2px", px(fam.bar * 0.5), "1px", "rgba(255,255,255,0.31)", "none", "transparent");
+  const glyph = item(px(fam.icon * 0.7), px(fam.icon * 0.7), px(4), "rgba(245,245,247,0.85)", "none", "transparent");
+  let items = glyph + glyph + (S["dock.sepLeft"] ? sep : "") + tile(192) + tile(159) +
+    app("#4A90D9", true) + app("#E8B04A", true) + app("#D97757", false) + app("#3C9A5F", true) + app("#7A5CC8", false) + tile(125) +
+    (S["dock.sepRight"] ? sep : "") + tile(48) + tile(70) + tile(128);
+  const attached = S["dock.attached"];
+  const radius = attached ? `${px(corner)} ${px(corner)} 0 0` : px(corner);
+  const main = screensInOrder()[0];
+  const slider = (key, label, min, max, shown) => `<label class="r"><span class="t">${label}</span><input type="range" min="${min}" max="${max}" value="${S[key]}" data-range="${key}" style="width: 220px; accent-color: #0A84FF"><span data-shown="${key}" style="width: 44px; text-align: right; font-size: 13px; color: #A1A1A6">${shown(S[key])}</span></label>`;
+  return `<div aria-label="Önizleme" class="dockpv"><div id="dockbar" style="position: absolute; left: 50%; bottom: ${attached ? "0px" : "10px"}; transform: translateX(-50%); height: ${px(fam.bar)}; display: flex; align-items: center; gap: ${px(8)}; padding: 0 ${px(7)}; border-radius: ${radius}; background: rgba(28,28,32,${(S["dock.glass"] / 100).toFixed(2)}); box-shadow: inset 0 1px 0 rgba(255,255,255,0.32), 0 6px 18px rgba(0,0,0,0.18)">${items}</div></div>
+${card(seg("dock.size", "Boyut", ["Kompakt", "Orta", "Büyük"]) +
+    sw("dock.attached", "Ekrana yapışık", "Altta boşluk kalmaz, ekran tarafındaki köşeler düz olur.") +
+    `<div class="r"><div class="t">Ekran</div><span style="font-size: 13px; color: #A1A1A6">Birincil ekran · ${main.width} × ${main.height}</span></div>`)}
+${card(slider("dock.glass", "Cam koyuluğu", 0, 100, (v) => "%" + v) + slider("dock.tiles", "Karo koyuluğu", 0, 40, (v) => "%" + v) + slider("dock.corner", "Köşe yuvarlaklığı", 8, 28, (v) => String(v)) +
+    `<div class="r"><div class="t">Açık uygulama noktası</div><div role="group" aria-label="Açık uygulama noktası rengi" style="display: flex; gap: 8px">${DOTS.map(([id, name, hex]) => `<button class="swatch-dot" data-set="dock.dot" data-value='"${id}"' aria-label="${name}" aria-pressed="${S["dock.dot"] === id}" style="background: ${hex}"></button>`).join("")}</div></div>`)}
+${card(sw("dock.sepLeft", "Ara'dan sonra ayraç") + sw("dock.sepRight", "Tepsiden önce ayraç"))}`;
+}
+
+// ---------------------------------------------------------------- Widget'lar · Dock'takiler
+
+const WIDGETS = {
+  media: { cat: "media", name: "Medya", expands: true, desc: "Çalan parça, kapak ve oynat düğmesi. Üstüne gelince önceki ve sonraki çıkar; birden çok kaynak varsa kapağın yanındaki okla seçilir.", short: "Çalan parça, kapak ve oynat düğmesi; üstüne gelince önceki ve sonraki.", expandHint: "Önceki ve sonraki düğmeleri gösterir.", note: "Windows'un medya oturumunu okur; internete çıkmaz.",
+    previews: [["Normal", 220, "", "linear-gradient(135deg,#FF9F0A,#EB6A7C)", "Çalan parça", "Sanatçı", "❚❚"], ["Üstüne gelince", 262, "", "linear-gradient(135deg,#FF9F0A,#EB6A7C)", "Çalan parça", "Sanatçı", "◂◂  ❚❚  ▸▸"]] },
+  claude: { cat: "accounts", name: "Claude kullanımı", expands: true, desc: "Claude Code'daki oturum ve haftalık kullanımın. Dar hâlde oturum ve kalan süre; üstüne gelince haftalık da görünür.", short: "Claude Code oturum ve haftalık kullanım. Yalnızca okur.", expandHint: "Haftalık satırını gösterir.", note: "Claude Code'un bu bilgisayardaki girişini yalnızca okur: yenilemez, hiçbir şey yazmaz. İnternette yalnızca api.anthropic.com ile konuşur. Varsayılan kapalı.",
+    previews: [["Normal", 200, "C", "#D97757", "Oturum   4s 4dk", "▬▬▭▭▭▭", "%7"], ["Üstüne gelince", 240, "C", "#D97757", "Oturum   ▬▭▭▭   %7", "Haftalık  ▬▬▬▭   %41", ""]] },
+  system: { cat: "system", name: "Sistem göstergeleri", expands: true, desc: "Ekran kartının sıcaklığı, işlemci ve bellek. Üstüne gelince çubuklar da görünür.", short: "Ekran kartı sıcaklığı, işlemci ve bellek.", expandHint: "CPU ve RAM çubuklarını gösterir.", note: "İşlemci sıcaklığı çekirdek sürücüsü gerektirdiği için yok. Tıklayınca Görev Yöneticisi açılır.",
+    previews: [["Normal", 158, "41°", "#2C2C30", "CPU   4%", "RAM  56%", ""], ["Üstüne gelince", 216, "41°", "#2C2C30", "CPU  ▬▭▭▭▭   4%", "RAM ▬▬▬▭▭  56%", ""]] },
+  tray: { cat: "system", name: "Tepsi", desc: "Bildirim alanındaki simgeler. Oka tıklayınca panel açılır.", short: "Bildirim alanındaki simgeler, oka tıklayınca.", note: "Simgeler Windows'un kendi tepsisiyle aynı kalır.", previews: [["Dock'ta", 60, "⌃", "transparent", "", "", ""]] },
+  status: { cat: "system", name: "Ağ ve ses", desc: "Bağlantı ve ses düzeyi. Tıklayınca Windows'un hızlı ayarları açılır.", short: "Bağlantı ve ses; tekerlekle ses ayarı.", note: "", previews: [["Dock'ta", 88, "", "transparent", "▭   ◁))", "", ""]] },
+  clock: { cat: "system", name: "Tarih ve saat", desc: "Gün adı, tarih ve saat. Tıklayınca Windows'un takvimi açılır.", short: "Gün adı, tarih ve saat; tıklayınca takvim.", note: "", previews: [["Dock'ta", 160, "", "transparent", "CUMARTESİ", "28 Kas", "21:10"]] },
+  github: { cat: "accounts", name: "GitHub etkinliği", expands: true, desc: "Katkı ızgaran, bu hafta ve serin. Üstüne gelince bugünkü katkılar da görünür.", short: "Katkı ızgaran, bu hafta ve serin.", expandHint: "Bugünü ve daha geniş ızgarayı gösterir.", note: "Anahtar bu bilgisayarda Windows'un şifrelemesiyle saklanacak, log'a yazılmayacak. İnternette yalnızca api.github.com ile konuşur.",
+    previews: [["Normal", 150, "▦", "#0E4429", "23 hafta", "2 seri", ""]] },
+};
+const SOON = [
+  { id: "net", cat: "system", name: "Ağ hızı", short: "Anlık indirme ve yükleme hızı.", width: 150, line1: "İndirme", line2: "Yükleme" },
+  { id: "storage", cat: "system", name: "Depolama", short: "Disklerdeki boş alan.", width: 120, line1: "Disk C", line2: "Boş alan" },
+  { id: "bt", cat: "tools", name: "Bluetooth pil", short: "Bağlı kulaklık ve farenin pili.", width: 120, line1: "Kulaklık", line2: "Pil" },
+  { id: "focus", cat: "tools", name: "Odak zamanlayıcısı", short: "Çalışma ve mola süreleri.", width: 130, line1: "Odak", line2: "Süre" },
+];
+const onDock = () => (S["widgets.dock"] || []).filter((id) => WIDGETS[id]);
+// The Claude tile is real: it is on the dock exactly when it is turned on.
+function syncClaude() {
+  const list = onDock();
+  if (S.claude && !list.includes("claude")) list.splice(Math.min(1, list.length), 0, "claude");
+  if (!S.claude && list.includes("claude")) list.splice(list.indexOf("claude"), 1);
+  S["widgets.dock"] = list;
+}
+function setDock(list) {
+  const claude = list.includes("claude");
+  if (claude !== !!S.claude) { S.claude = claude; send("set", { key: "claude", value: claude }); }
+  set("widgets.dock", list);
+}
+const hoverOf = (id) => Object.assign({}, HOVER_DEFAULT, S[`widgets.hover.${id}`] || {});
+function preview([caption, width, iconText, iconBg, line1, line2, end]) {
+  return `<div style="display: flex; flex-direction: column; align-items: center; gap: 8px"><div class="wpv"><div class="wtile" style="width: ${width}px">` +
+    `<span class="wico" style="background: ${iconBg}">${esc(iconText)}</span><span style="display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1"><span>${esc(line1)}</span><span style="color: #A6A6B0; font-weight: 500">${esc(line2)}</span></span><span style="flex: none; color: #F5F5F7">${esc(end)}</span>` +
+    `</div></div><span style="font-size: 11px; color: #C7B8AE">${caption}</span></div>`;
+}
+function drawWidgets() {
+  const list = onDock();
+  if (!list.includes(ui.widget)) ui.widget = list[0] || "media";
+  const w = WIDGETS[ui.widget];
+  const rows = list.map((id, i) => {
+    const it = WIDGETS[id];
+    const badge = id === "github" ? "bağlı değil" : it.expands ? "genişler" : "";
+    return `<div class="wrow" data-widget="${id}" data-index="${i}" aria-selected="${ui.widget === id}" role="button" tabindex="0"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="#8E8E96"><circle cx="5" cy="3" r="1.2"/><circle cx="9" cy="3" r="1.2"/><circle cx="5" cy="7" r="1.2"/><circle cx="9" cy="7" r="1.2"/><circle cx="5" cy="11" r="1.2"/><circle cx="9" cy="11" r="1.2"/></svg><span style="flex: 1; font-size: 14px; font-weight: 500">${it.name}</span><span style="font-size: 11px; color: #FFB340">${badge}</span></div>`;
+  }).join("");
+  const h = hoverOf(ui.widget);
+  const delays = [["open", "Genişleme gecikmesi", "Fare geldikten ne kadar sonra.", ["Anında", "150 ms", "300 ms", "500 ms"]], ["close", "Daralma gecikmesi", "Fare çekildikten ne kadar sonra.", ["Anında", "120 ms", "300 ms", "600 ms"]]];
+  const hover = w.expands ? card(`<div class="r"><div class="t">Üstüne gelince genişlesin<div class="d">${w.expandHint}</div></div><button class="sw" role="switch" aria-checked="${h.on}" data-hover="${ui.widget}:on" aria-label="Üstüne gelince genişlesin"><span></span></button></div>` +
+    delays.map(([part, label, hint, options]) => `<div class="r${h.on ? "" : " dim"}"><div class="t">${label}<div class="d">${hint}</div></div><div class="seg" role="group" aria-label="${label}">${options.map((o, i) => `<button data-hover="${ui.widget}:${part}:${i}" aria-pressed="${h[part] === i}">${o}</button>`).join("")}</div></div>`).join("") +
+    `<div class="r"><div class="d" style="margin: 0">Varsayılanlar şimdiki hâl: anında genişler, 120 ms sonra daralır.</div></div>`) : "";
+  const colours = [["white", "Beyaz", "#F5F5F7"], ["pink", "Pembe", "#EB6A7C"], ["blue", "Mavi", "#0A84FF"], ["green", "Yeşil", "#30D158"], ["orange", "Turuncu", "#FF9F0A"]];
+  const media = ui.widget === "media" ? card(`<div class="r"><div class="t">İlerleme çizgisi rengi</div><div role="group" aria-label="İlerleme çizgisi rengi" style="display: flex; gap: 8px">${colours.map(([id, name, hex]) => `<button class="swatch-dot" data-set="widgets.media.colour" data-value='"${id}"' aria-label="${name}" aria-pressed="${S["widgets.media.colour"] === id}" style="background: ${hex}"></button>`).join("")}</div></div>` +
+    `<div class="r"><div class="t">Hiçbir şey çalmıyorken<div class="d">Karo yerinde kalırsa uygulamalar kaymaz.</div></div><div class="seg" role="group">${[["keep", "Yerinde kalsın"], ["hide", "Gizlensin"]].map(([id, label]) => `<button data-set="widgets.media.idle" data-value='"${id}"' aria-pressed="${S["widgets.media.idle"] === id}">${label}</button>`).join("")}</div></div>`) : "";
+  const github = ui.widget === "github" ? `<div class="card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 4px; background: #8E8E93"></span>Bağlı değil</div>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #A1A1A6">GitHub anahtarı<span style="display: flex; gap: 8px"><input type="password" disabled placeholder="github_pat_…" autocomplete="off" style="flex: 1; min-width: 0; font-size: 13px; background: #1C1C20; border: 1px solid #3A3A41; border-radius: 9px; padding: 9px 12px; opacity: .6"><button class="btn" disabled style="background: #0A6CD9; opacity: .5">Kaydet</button></span></label>
+<div class="d" style="margin: 0">Anahtar kaydı GitHub widget'ıyla birlikte geliyor (sıradaki adımlardan biri).</div></div>` : "";
+  const facts = { claude: [["Hesap", { connected: "Bağlı · Claude Code", signedOut: "Claude Code'u aç", failed: "Bağlanamadı", waiting: S.claude ? "Bağlanıyor" : "Kapalı" }[F.claude] || "Kapalı"], ["Tıklayınca", "Hemen yeniden sorar"]],
+    system: [["Ekran kartı", F.gpu || "Bulunamadı"], ["Renk değişimi", "75 °C turuncu · 90 °C kırmızı"]], tray: [["Panelde satır başına", "5 simge"]], status: [["Fare tekerleği", "Sesi %2 değiştirir"]], clock: [["Saat biçimi", "Windows'un ayarı"]] }[ui.widget];
+  const factRows = facts ? card(facts.map(([label, value]) => `<div class="r"><span class="t">${label}</span><span style="font-size: 13px; color: #A1A1A6">${esc(value)}</span></div>`).join("")) : "";
+  return `<section aria-label="Widget listesi" class="wlist"><h2 class="h2" style="margin: 0 0 2px">Dock'ta, soldan sağa</h2>${rows}
+<a href="#widgets-gallery" class="wadd"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M7 2v10M2 7h10"/></svg>Widget ekle</a>
+<p class="muted" style="margin: 4px 2px 0; line-height: 1.5">Sürükleyerek sırala. Yeni widget'lar Galeri'den eklenir.</p></section>
+<section aria-label="Seçili widget" class="wdetail">
+<div style="display: flex; align-items: flex-start; gap: 16px"><div style="flex: 1; min-width: 0"><h2 style="margin: 0; font-size: 20px; font-weight: 700">${w.name}</h2><p style="margin: 6px 0 0; font-size: 13px; line-height: 1.5; color: #A1A1A6">${w.desc}</p></div>
+<button class="btn" data-remove-widget="${ui.widget}" style="min-height: 38px; padding: 0 16px">Dock'tan kaldır</button></div>
+<div class="wstage">${w.previews.map(preview).join("")}</div>
+${hover}${media}${github}${factRows}
+${w.note ? `<p class="muted" style="line-height: 1.5">${w.note}</p>` : ""}</section>`;
+}
+
+// ---------------------------------------------------------------- Widget'lar · Galeri
+
+function galleryCards() {
+  const q = ui.query.trim().toLocaleLowerCase("tr");
+  const list = onDock();
+  const all = Object.entries(WIDGETS).map(([id, w]) => ({ id, cat: w.cat, name: w.name, short: w.short, p: w.previews[0], soon: false }))
+    .concat(SOON.map((w) => ({ id: w.id, cat: w.cat, name: w.name, short: w.short, p: ["", w.width, "", "transparent", w.line1, w.line2, ""], soon: true })));
+  return all.filter((w) => (ui.cat === "all" || w.cat === ui.cat) && (!q || w.name.toLocaleLowerCase("tr").includes(q))).map((w) => {
+    const on = list.includes(w.id);
+    const label = w.soon ? "Yakında" : on ? "Dock'ta" : "Ekle";
+    const [, width, iconText, iconBg, line1, line2] = w.p;
+    return `<div class="gcard${w.soon ? " dim" : ""}"><div class="gstage"><div class="wpv"><div class="wtile" style="width: ${Math.round(width * 0.91)}px; height: 42px"><span class="wico" style="width: 30px; height: 30px; background: ${iconBg}">${esc(iconText)}</span><span style="display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1"><span>${esc(line1)}</span><span style="color: #A6A6B0; font-weight: 500">${esc(line2)}</span></span></div></div></div>
+<div style="display: flex; align-items: center; gap: 8px"><span style="flex: 1; font-size: 14px; font-weight: 600">${w.name}</span><span style="font-size: 11px; color: #FFB340">${w.id === "github" ? "anahtar gerekir" : ""}</span></div>
+<p style="margin: 0; font-size: 12px; line-height: 1.5; color: #A1A1A6; min-height: 36px">${w.short}</p>
+<button class="gadd" ${w.soon || on ? 'aria-disabled="true"' : `data-add-widget="${w.id}"`}>${label}</button></div>`;
+  }).join("");
+}
+function drawGallery() {
+  const cats = [["all", "Tümü"], ["media", "Medya"], ["system", "Sistem"], ["accounts", "Hesaplar"], ["tools", "Araçlar"]];
+  return `<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px">
+<label style="flex: none"><span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Widget ara</span><input type="search" placeholder="Widget ara" value="${esc(ui.query)}" data-gallery-search style="width: 220px; font-size: 13px; background: #26262B; border: 1px solid #3A3A41; border-radius: 10px; padding: 9px 12px"></label>
+<div role="group" aria-label="Kategori" style="display: flex; flex-wrap: wrap; gap: 6px">${cats.map(([id, label]) => `<button class="pillbtn" data-cat="${id}" aria-pressed="${ui.cat === id}">${label}</button>`).join("")}</div></div>
+<div class="ggrid" id="ggrid">${galleryCards()}</div>
+<p class="muted">Aynı galeri dock'a sağ tıklayıp "Widget'lar…" deyince de açılır. Eklenen widget'ın ayarları Dock'takiler'de.</p>`;
+}
+
 // ---------------------------------------------------------------- what the user does
 
 document.addEventListener("click", (event) => {
@@ -348,6 +487,27 @@ document.addEventListener("click", (event) => {
     return;
   }
   if ((el = on("[data-screen]"))) { ui.screen = Number(el.dataset.screen); return draw(); }
+  if ((el = on("[data-hover]"))) {
+    const [id, part, value] = el.dataset.hover.split(":");
+    const h = hoverOf(id);
+    h[part] = part === "on" ? !h.on : Number(value);
+    return set(`widgets.hover.${id}`, h);
+  }
+  if ((el = on("[data-remove-widget]"))) {
+    const list = onDock().filter((id) => id !== el.dataset.removeWidget);
+    ui.widget = list[0] || "media";
+    return setDock(list);
+  }
+  if ((el = on("[data-add-widget]"))) {
+    ui.widget = el.dataset.addWidget;
+    return setDock(onDock().concat([el.dataset.addWidget]));
+  }
+  if ((el = on("[data-cat]"))) { ui.cat = el.dataset.cat; return draw(); }
+  if ((el = on("[data-widget]"))) {
+    if (dragged) return;
+    ui.widget = el.dataset.widget;
+    return draw();
+  }
   if ((el = on("[data-app-remove]"))) {
     const list = (S["apps.list"] || []).slice();
     list.splice(Number(el.dataset.appRemove), 1);
@@ -381,6 +541,22 @@ document.addEventListener("click", (event) => {
   }
 });
 // Colours are taken when the colour picker closes (redrawing under it would close it).
+// Sliders show their value while moving and are kept when let go.
+document.addEventListener("input", (event) => {
+  const t = event.target;
+  if (t.matches("[data-range]")) {
+    const key = t.dataset.range;
+    S[key] = Number(t.value);
+    const shown = document.querySelector(`[data-shown="${key}"]`);
+    if (shown) shown.textContent = key === "dock.corner" ? t.value : "%" + t.value;
+    const bar = document.getElementById("dockbar");
+    if (bar && key === "dock.glass") bar.style.background = `rgba(28,28,32,${(S[key] / 100).toFixed(2)})`;
+  }
+  if (t.matches("[data-gallery-search]")) {
+    ui.query = t.value;
+    document.getElementById("ggrid").innerHTML = galleryCards();
+  }
+});
 document.addEventListener("change", (event) => {
   const t = event.target;
   if (t.matches("[data-custom-accent]")) {
@@ -388,6 +564,7 @@ document.addEventListener("change", (event) => {
     send("set", { key: "themes.custom", value: t.value });
     return set("themes.accent", 4);
   }
+  if (t.matches("[data-range]")) return set(t.dataset.range, Number(t.value));
   if (t.matches("[data-colour]")) { ui.app = -1; return set(t.dataset.colour, t.value); }
   if (t.matches("[data-app-colour]")) {
     const [i, part] = t.dataset.appColour.split(":");
@@ -397,6 +574,41 @@ document.addEventListener("change", (event) => {
   }
 });
 
+let dragged = false;
+document.addEventListener("pointerdown", (event) => {
+  const row = event.target.closest(".wrow");
+  if (!row || event.button !== 0) return;
+  const startY = event.clientY;
+  const rows = [...document.querySelectorAll(".wrow")];
+  const from = rows.indexOf(row);
+  let to = from;
+  dragged = false;
+  const move = (e) => {
+    const dy = e.clientY - startY;
+    if (!dragged && Math.abs(dy) < 4) return;
+    dragged = true;
+    row.classList.add("dragging");
+    row.style.transform = `translateY(${dy}px)`;
+    const centre = row.getBoundingClientRect().top + row.offsetHeight / 2;
+    to = rows.filter((r) => r !== row).filter((r) => r.getBoundingClientRect().top + r.offsetHeight / 2 < centre).length;
+  };
+  const up = () => {
+    document.removeEventListener("pointermove", move);
+    document.removeEventListener("pointerup", up);
+    if (dragged && to !== from) {
+      const list = onDock();
+      const [id] = list.splice(from, 1);
+      list.splice(to, 0, id);
+      set("widgets.dock", list);
+    } else if (dragged) {
+      draw();
+    }
+    setTimeout(() => { dragged = false; }, 0);
+  };
+  document.addEventListener("pointermove", move);
+  document.addEventListener("pointerup", up);
+});
+
 window.addEventListener("hashchange", () => { ui.adding = false; draw(); send("shown", { page: current() }); });
 if (host) {
   host.addEventListener("message", (event) => {
@@ -404,6 +616,7 @@ if (host) {
     if (message.kind === "state") {
       S = Object.assign({}, DEFAULTS, message.prefs || {});
       F = Object.assign(F, message.facts || {});
+      syncClaude();
       draw();
     } else if (message.kind === "page" && PAGES[message.page]) {
       location.hash = message.page;
