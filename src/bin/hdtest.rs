@@ -680,10 +680,31 @@ fn media(run: &mut Run, dock: [i32; 4]) {
             let _ = SetCursorPos(before.x, before.y);
         }
     }
+    // With more than one app playing, the arrow beside the cover lists them. Only opened
+    // and closed here: choosing would change what Burak sees.
+    let sessions = hotdock::media::session_count();
+    let tile_now = shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("media")).unwrap_or(Value::Null);
+    let listed = tile_now["sources"].as_u64().unwrap_or(0) as usize;
+    run.check("media", "the tile does not count the apps playing as Windows does", (sessions >= 2 && listed == sessions) || (sessions < 2 && listed == 0));
+    let mut picker = json!(null);
+    if let Some(arrow) = tile_now["sourcesX"].as_i64().filter(|_| listed >= 2) {
+        let y = (dock[1] + dock[3]) / 2;
+        click(dock[0] + arrow as i32, y);
+        let opened = wait_until(1500, || menu_rect().is_some());
+        run.check("media", "the arrow did not open the list of apps", opened.is_some());
+        if let Some(rect) = menu_rect() {
+            probe::capture(rect, &run.folder.join("media-sources.bmp"));
+        }
+        press_key(VK_ESCAPE);
+        let closed = wait_until(1500, || menu_rect().is_none());
+        run.check("media", "the list of apps did not close", closed.is_some());
+        picker = json!({ "openedAfterMs": opened, "closedAfterMs": closed });
+    }
     // Only whether something plays, not what (the report should not hold what Burak listens to).
     run.scenes.push(json!({
         "name": "media", "session": windows_says.is_some(), "playing": windows_says.as_ref().map(|now| now.2),
-        "cover": windows_says.as_ref().map(|now| now.3), "tileAgrees": shown == expected, "hover": hover
+        "cover": windows_says.as_ref().map(|now| now.3), "tileAgrees": shown == expected, "hover": hover,
+        "sessions": sessions, "listed": listed, "picker": picker
     }));
 }
 

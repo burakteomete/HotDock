@@ -176,3 +176,7 @@ pub fn system(gpu: Option<f32>, card: &str, cpu: f32, used: f64, total: f64) -> 
         format!("{card}: {temperature}  ·  Processor {cpu}%  ·  Memory {used:.1} / {total:.1} GB")
     }
 }
+
+pub fn media_sources() -> &'static str {
+    if turkish() { "Medya kaynakları" } else { "Media sources" }
+}

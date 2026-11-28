@@ -146,6 +146,8 @@ const TIP_CLASS: PCWSTR = w!("HotDockTip");
 static PANEL_AT_PRESS: AtomicU32 = AtomicU32::new(0);
 /// Whether the notification area's panel was open then (the press itself closes it).
 static TRAY_AT_PRESS: AtomicBool = AtomicBool::new(false);
+/// The same for the dock's menu (such as the media tile's list of apps).
+static MENU_AT_PRESS: AtomicBool = AtomicBool::new(false);
 
 /// Opens the notification area's panel above its tile, whose middle is at `centre`.
 fn open_tray(window: HWND, centre: i32) {
@@ -433,6 +435,8 @@ const MENU_UNPIN: usize = 3;
 const MENU_CLOSE: usize = 4;
 const MENU_TASK_MANAGER: usize = 90;
 const MENU_CLAUDE: usize = 91;
+/// The media tile's list of apps is numbered from here.
+const MENU_SOURCE: usize = 500;
 const MENU_QUIT: usize = 99;
 /// Entries of the app's jump list are numbered from here.
 const MENU_JUMP: usize = 1000;
@@ -442,6 +446,8 @@ thread_local! {
     static MENU_APP: RefCell<Option<Entry>> = const { RefCell::new(None) };
     /// The jump list entries of that menu, in the order of their numbers.
     static MENU_JUMPS: RefCell<Vec<crate::jumplist::Item>> = const { RefCell::new(Vec::new()) };
+    /// The apps on the media tile's list, by their numbers.
+    static MENU_SOURCES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The right-click menu. On an app it is about that app, as on the Windows taskbar; anywhere
@@ -560,6 +566,12 @@ fn menu_chosen(window: HWND, id: usize) {
                 let _ = PostMessageW(Some(HWND(*handle as _)), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
             }
         },
+        (id, None) if (MENU_SOURCE..MENU_JUMP).contains(&id) => {
+            let app = MENU_SOURCES.with(|kept| kept.borrow().get(id - MENU_SOURCE).cloned());
+            if let Some(app) = app {
+                crate::media::choose(&app);
+            }
+        }
         (MENU_TASK_MANAGER, _) => launch("taskmgr.exe"),
         (MENU_CLAUDE, _) => toggle_claude(window),
         (MENU_QUIT, _) => unsafe {
@@ -617,19 +629,63 @@ fn media_click(x: i32) {
         (MediaPart::Next, Some(now)) if now.can_next => crate::media::command(Command::Next),
         (MediaPart::Previous | MediaPart::Next, Some(_)) => {}
         // The app itself, as a click on it in the dock would: to the front, or minimized.
-        (MediaPart::Source, Some(now)) => {
-            let app = now.app.to_lowercase();
-            let found = entries.into_iter().find(|entry| {
-                entry.app_id.as_deref().is_some_and(|id| id.to_lowercase() == app)
-                    || entry.exe.to_lowercase().rsplit('\\').next() == Some(app.as_str())
-            });
-            match found {
-                Some(entry) => activate(&entry),
-                None => launch(&format!("shell:AppsFolder\\{}", now.app)),
+        (MediaPart::Source, Some(now)) => match media_entry(&now.app, &entries) {
+            Some(entry) => activate(&entry),
+            None => launch(&format!("shell:AppsFolder\\{}", now.app)),
+        },
+        // Which app the tile shows; a click while the list was up only closed it.
+        (MediaPart::Sources, Some(now)) => {
+            if !MENU_AT_PRESS.load(Ordering::SeqCst) {
+                open_sources(&now, &entries);
             }
         }
     }
     refresh_soon();
+}
+
+/// The dock's entry for the app behind a media session, if it has one.
+fn media_entry(app: &str, entries: &[Entry]) -> Option<Entry> {
+    let app = app.to_lowercase();
+    entries
+        .iter()
+        .find(|entry| {
+            entry.app_id.as_deref().is_some_and(|id| id.to_lowercase() == app) || entry.exe.to_lowercase().rsplit('\\').next() == Some(app.as_str())
+        })
+        .cloned()
+}
+
+/// Opens the list of apps with a media session above the media tile's arrow: each with
+/// its icon, its track and its name; the one the tile shows is checked.
+fn open_sources(now: &crate::media::Now, entries: &[Entry]) {
+    use crate::menu::{Icon, Row};
+    let mut rows = vec![Row::Heading(words::media_sources().into())];
+    for (index, source) in now.sources.iter().enumerate() {
+        let entry = media_entry(&source.app, entries);
+        let name = entry.as_ref().map(|entry| entry.name.clone()).unwrap_or_else(|| app_name(&source.app));
+        let text = if source.title.trim().is_empty() { name } else { format!("{}  ·  {}", source.title, name) };
+        let icon = match &entry {
+            Some(entry) => Icon::Of(entry.icon.clone()),
+            None => Icon::Of(format!("shell:AppsFolder\\{}", source.app)),
+        };
+        rows.push(Row::Choice { id: MENU_SOURCE + index, text, icon, chosen: source.app == now.app });
+    }
+    MENU_APP.with(|app| *app.borrow_mut() = None);
+    MENU_SOURCES.with(|kept| *kept.borrow_mut() = now.sources.iter().map(|source| source.app.clone()).collect());
+    let window = HWND(DOCK_WINDOW.load(Ordering::SeqCst) as _);
+    let mut dock = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(window, &mut dock);
+    }
+    let anchor = with_ui(|ui| ui.media_sources_at()).flatten().map_or(dock.left, |x| dock.left + x);
+    crate::menu::show(rows, anchor, dock.top, WINDOW_DPI.load(Ordering::SeqCst));
+}
+
+/// A readable name from a media session's app id, for an app the dock does not have:
+/// "Spotify.exe" → "Spotify", "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic" → "ZuneMusic".
+fn app_name(app: &str) -> String {
+    let last = app.rsplit('!').next().unwrap_or(app);
+    let last = last.strip_suffix(".exe").or_else(|| last.strip_suffix(".EXE")).unwrap_or(last);
+    last.rsplit('.').next().unwrap_or(last).to_owned()
 }
 
 /// Looks at the open windows and shows the apps accordingly.
@@ -708,7 +764,9 @@ fn dump() {
                     "playing": now.as_ref().map(|now| now.playing), "title": now.as_ref().map(|now| now.title.clone()),
                     "artist": now.as_ref().map(|now| now.artist.clone()), "app": now.as_ref().map(|now| now.app.clone()),
                     "cover": now.as_ref().map(|now| now.cover.is_some()), "length": now.as_ref().map(|now| now.length),
-                    "expanded": with_ui(|ui| ui.media_expanded()).unwrap_or(false)
+                    "expanded": with_ui(|ui| ui.media_expanded()).unwrap_or(false),
+                    "sources": now.as_ref().map_or(0, |now| now.sources.len()),
+                    "sourcesX": with_ui(|ui| ui.media_sources_at()).flatten()
                 })
             }
             Target::Claude => {
@@ -1284,6 +1342,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             let _ = KillTimer(Some(window), TIP_TIMER);
             dismiss();
             // The bar never comes to the front, so a click on it has to close the menu itself.
+            MENU_AT_PRESS.store(crate::menu::is_shown(), Ordering::SeqCst);
             crate::menu::hide();
             TRAY_AT_PRESS.store(crate::traypanel::is_shown(), Ordering::SeqCst);
             crate::traypanel::hide();

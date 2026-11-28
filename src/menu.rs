@@ -53,6 +53,8 @@ pub enum Row {
     /// A quiet heading over a group of entries.
     Heading(String),
     Entry { id: usize, text: String, icon: Icon },
+    /// An entry among others to choose from; the chosen one carries a check mark.
+    Choice { id: usize, text: String, icon: Icon, chosen: bool },
     Line,
 }
 
@@ -139,7 +141,7 @@ fn build(state: &mut State, rows: Vec<Row>, scale: f32) -> Result<i32> {
             .iter()
             .map(|row| match row {
                 Row::Heading(_) => px(HEADING_ROW),
-                Row::Entry { .. } => px(ROW),
+                Row::Entry { .. } | Row::Choice { .. } => px(ROW),
                 Row::Line => px(LINE_ROW),
             })
             .sum::<f32>();
@@ -155,6 +157,11 @@ fn build(state: &mut State, rows: Vec<Row>, scale: f32) -> Result<i32> {
     let text_left = left + px(ICON) + px(12.0);
     let mut top = px(EDGE);
     for row in rows {
+        // A plain entry is drawn as a choice that is not chosen.
+        let row = match row {
+            Row::Entry { id, text, icon } => Row::Choice { id, text, icon, chosen: false },
+            other => other,
+        };
         match row {
             Row::Heading(text) => {
                 let text = gfx.text_within(&text, gfx::UI_FONT, px(11.5), 600, gfx::QUIET_TEXT, Some(width - 2.0 * left))?;
@@ -171,7 +178,8 @@ fn build(state: &mut State, rows: Vec<Row>, scale: f32) -> Result<i32> {
                 state.rows.push(Placed { rect: RECT::default(), entry: None });
                 top += px(LINE_ROW);
             }
-            Row::Entry { id, text, icon } => {
+            Row::Entry { .. } => {}
+            Row::Choice { id, text, icon, chosen } => {
                 let size = px(ICON);
                 let icon_top = top + ((px(ROW) - size) / 2.0).round();
                 let pixels = match &icon {
@@ -189,7 +197,15 @@ fn build(state: &mut State, rows: Vec<Row>, scale: f32) -> Result<i32> {
                     label.SetOffset(v3(left + ((size - sign.width) / 2.0).round(), top + ((px(ROW) - sign.height) / 2.0).round()))?;
                     children.InsertAtTop(&label)?;
                 }
-                let text = gfx.text_within(&text, gfx::UI_FONT, px(13.0), 400, gfx::TEXT, Some(width - text_left - left))?;
+                // The chosen one of a choice: a check mark at the end, kept clear of the words.
+                let mark_room = if chosen { px(ICON) + px(8.0) } else { 0.0 };
+                if chosen {
+                    let sign = gfx.text("\u{E73E}", "Segoe Fluent Icons", px(12.0), 400, gfx::TEXT)?;
+                    let label = gfx.label(&sign)?;
+                    label.SetOffset(v3((width - left - sign.width).round(), top + ((px(ROW) - sign.height) / 2.0).round()))?;
+                    children.InsertAtTop(&label)?;
+                }
+                let text = gfx.text_within(&text, gfx::UI_FONT, px(13.0), 400, gfx::TEXT, Some(width - text_left - left - mark_room))?;
                 let label = gfx.label(&text)?;
                 label.SetOffset(v3(text_left, top + ((px(ROW) - text.height) / 2.0).round()))?;
                 children.InsertAtTop(&label)?;

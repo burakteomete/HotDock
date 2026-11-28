@@ -77,6 +77,14 @@ mod design {
     pub const MEDIA_END: f32 = 9.6;
     /// The progress line: 4 pixels at 125%.
     pub const MEDIA_BAR: f32 = 3.2;
+    /// With more than one app playing, a small upward arrow beside the cover (8 by 4
+    /// pixels at 125%, strokes 2 thick, 5 pixels from the cover and 6 from the words):
+    /// a click on it chooses which app the tile shows.
+    pub const MEDIA_SOURCES_WIDTH: f32 = 6.4;
+    pub const MEDIA_SOURCES_HEIGHT: f32 = 3.2;
+    pub const MEDIA_SOURCES_STROKE: f32 = 1.6;
+    pub const MEDIA_SOURCES_GAP: f32 = 4.0;
+    pub const MEDIA_SOURCES_TEXT_GAP: f32 = 4.8;
     /// The Claude usage tile, measured on the earlier one at 125%: 239 pixels wide, the
     /// icon 40 pixels square 11 from the left, the row names from 62, the bars 55 by 6
     /// from 127, the percentages ending 15 from the right, the rows 22 apart, the text
@@ -238,6 +246,8 @@ pub enum Target {
 pub enum MediaPart {
     /// The cover and the words: the app that plays.
     Source,
+    /// The arrow beside the cover: which app the tile shows.
+    Sources,
     Previous,
     PlayPause,
     Next,
@@ -331,6 +341,8 @@ pub struct Ui {
     media: Option<crate::media::Now>,
     media_parts: Option<ContainerVisual>,
     media_buttons: Vec<(MediaPart, f32, f32)>,
+    /// Where the arrow for choosing the app is (from the tile's left edge), when shown.
+    media_sources: Option<(f32, f32)>,
     /// The room the media tile takes between Search and the apps.
     lead: f32,
     /// The media tile widens under the pointer to show previous and next: whether it is
@@ -397,6 +409,7 @@ impl Ui {
             media: None,
             media_parts: None,
             media_buttons: Vec::new(),
+            media_sources: None,
             lead: 0.0,
             media_expanded: false,
             media_extra: 0.0,
@@ -1479,6 +1492,7 @@ impl Ui {
         children.RemoveAll()?;
         let compositor = self.gfx.compositor.clone();
         let now = self.media.clone();
+        self.media_sources = None;
 
         // The cover, round-cornered.
         let inset = px(design::MEDIA_INSET);
@@ -1547,8 +1561,21 @@ impl Ui {
             }
             let words_end = circle_left;
 
+            // With more than one app playing: the arrow for choosing, beside the cover.
+            let mut left = inset + side + px(design::MEDIA_TEXT_GAP);
+            self.media_sources = None;
+            if now.sources.len() >= 2 {
+                let stroke = px(design::MEDIA_SOURCES_STROKE).max(1.0);
+                let arrow = self.gfx.chevron_glyph(px(design::MEDIA_SOURCES_WIDTH), px(design::MEDIA_SOURCES_HEIGHT), stroke, color(0xCC, 0xFF, 0xFF, 0xFF))?;
+                let size = arrow.Size()?;
+                let x = inset + side + px(design::MEDIA_SOURCES_GAP);
+                arrow.SetOffset(v3(x, (inset + side / 2.0 - size.Y / 2.0).round()))?;
+                children.InsertAtTop(&arrow)?;
+                left = x + size.X + px(design::MEDIA_SOURCES_TEXT_GAP);
+                self.media_sources = Some((inset + side, left));
+            }
+
             // The title over the artist, side by side with the cover.
-            let left = inset + side + px(design::MEDIA_TEXT_GAP);
             let room = (words_end - left - px(4.0)).max(0.0);
             let title = self.gfx.text_within(&now.title, crate::gfx::UI_FONT, px(12.5), 600, white, Some(room))?;
             let artist = self.gfx.text_within(&now.artist, crate::gfx::UI_FONT, px(11.0), 400, crate::gfx::QUIET_TEXT, Some(room))?;
@@ -1717,10 +1744,22 @@ impl Ui {
         self.media.as_ref()
     }
 
+    /// The middle of the arrow for choosing the app, in window pixels, when it shows.
+    pub fn media_sources_at(&self) -> Option<i32> {
+        let cell = self.cells.iter().find(|cell| cell.target == Target::Media)?;
+        self.media_sources.map(|(from, to)| (cell.left + (from + to) / 2.0).round() as i32)
+    }
+
     /// Which part of the media tile is at `x` (window pixels from the left).
     pub fn media_part(&self, x: i32) -> MediaPart {
         let Some(cell) = self.cells.iter().find(|cell| cell.target == Target::Media) else { return MediaPart::Source };
         let x = x as f32 - cell.left;
+        // Widening moves the arrow left by half the growth, out from under a pointer that
+        // was on it: where it was still counts as the arrow.
+        let reach = if self.media_expanded { self.media_extra / 2.0 } else { 0.0 };
+        if self.media_sources.is_some_and(|(from, to)| x >= from && x < to + reach) {
+            return MediaPart::Sources;
+        }
         let mut buttons = self.media_buttons.clone();
         if self.media_expanded {
             // Widened: previous where the circle was, the circle one step over, next after it.

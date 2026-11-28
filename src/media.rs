@@ -44,6 +44,17 @@ pub struct Now {
     pub position: f64,
     pub length: f64,
     pub at: Instant,
+    /// Every app with a media session, in Windows' order, when there is more than one (the
+    /// tile then offers to choose which it shows).
+    pub sources: Vec<Source>,
+}
+
+/// An app with a media session, and what it has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub app: String,
+    pub title: String,
+    pub playing: bool,
 }
 
 pub enum Command {
@@ -55,6 +66,8 @@ pub enum Command {
 enum Work {
     Look,
     Do(Command),
+    /// Show this app's session (by its id) rather than the one Windows has in front.
+    Choose(String),
 }
 
 static DOCK: AtomicIsize = AtomicIsize::new(0);
@@ -85,6 +98,13 @@ pub fn now() -> Option<Now> {
 /// The dock has seen the latest news.
 pub fn acknowledge() {
     POSTED.store(false, Ordering::SeqCst);
+}
+
+/// Shows this app's session on the tile (until it goes, or Windows puts another in front).
+pub fn choose(app: &str) {
+    if let Some(work) = WORK.lock().ok().and_then(|work| work.clone()) {
+        let _ = work.send(Work::Choose(app.to_owned()));
+    }
 }
 
 /// Asks the playing app to play or pause, or to skip.
@@ -178,6 +198,9 @@ fn follow(work: Sender<Work>, receiver: Receiver<Work>) {
     }));
     let mut watched: Option<Watched> = None;
     let mut cover: Option<(String, Option<Vec<u8>>)> = None;
+    // The session the user chose, and the one Windows had in front then: the choice holds
+    // until that session goes or Windows puts another one in front.
+    let mut choice: Option<(String, String)> = None;
     let mut next = Some(Work::Look);
     // Looks still due (a moment after a button: apps, browsers above all, tell of the new
     // track late), and when the last look was. While something plays it is looked at every
@@ -210,12 +233,24 @@ fn follow(work: Sender<Work>, receiver: Receiver<Work>) {
                 // Events come in bunches: one look for all of them.
                 std::thread::sleep(Duration::from_millis(40));
                 while let Ok(more) = receiver.try_recv() {
-                    if let Work::Do(command) = more {
-                        next = Some(Work::Do(command));
+                    if let Work::Do(_) | Work::Choose(_) = more {
+                        next = Some(more);
                         break;
                     }
                 }
-                let session = manager.GetCurrentSession().ok();
+                let current = manager.GetCurrentSession().ok();
+                let current_app = current.as_ref().map(app_of).unwrap_or_default();
+                let sessions = all_sessions(&manager);
+                if choice
+                    .as_ref()
+                    .is_some_and(|(app, then)| *then != current_app || !sessions.iter().any(|session| app_of(session) == *app))
+                {
+                    choice = None;
+                }
+                let session = match &choice {
+                    Some((app, _)) => sessions.iter().find(|session| app_of(session) == *app).cloned(),
+                    None => current,
+                };
                 let same = match (&session, &watched) {
                     (Some(session), Some(watched)) => *session == watched.session,
                     (None, None) => true,
@@ -227,7 +262,12 @@ fn follow(work: Sender<Work>, receiver: Receiver<Work>) {
                     }
                     watched = session.as_ref().map(|session| watch(session, &work));
                 }
-                let found = session.as_ref().and_then(|session| read(session, &mut cover));
+                let mut found = session.as_ref().and_then(|session| read(session, &mut cover));
+                if let Some(found) = &mut found {
+                    if sessions.len() >= 2 {
+                        found.sources = sessions.iter().filter_map(source_of).collect();
+                    }
+                }
                 let changed = NOW.lock().map(|mut now| {
                     // A moment later is not news by itself.
                     let news = match (&*now, &found) {
@@ -240,6 +280,7 @@ fn follow(work: Sender<Work>, receiver: Receiver<Work>) {
                                 || old.can_previous != new.can_previous
                                 || old.cover != new.cover
                                 || (old.length - new.length).abs() > 0.5
+                                || old.sources != new.sources
                                 || (expected(old) - new.position).abs() > 1.5
                         }
                         (None, None) => false,
@@ -265,8 +306,48 @@ fn follow(work: Sender<Work>, receiver: Receiver<Work>) {
                 due.extend([now + Duration::from_millis(350), now + Duration::from_millis(1200)]);
                 next = Some(Work::Look);
             }
+            Work::Choose(app) => {
+                let current_app = manager.GetCurrentSession().ok().as_ref().map(app_of).unwrap_or_default();
+                log::info("Media: the user chose which session the tile shows.");
+                choice = Some((app, current_app));
+                next = Some(Work::Look);
+            }
         }
     }
+}
+
+/// The id of a session's app.
+fn app_of(session: &Session) -> String {
+    session.SourceAppUserModelId().map(|app| app.to_string()).unwrap_or_default()
+}
+
+/// Every media session Windows knows of, in its order.
+fn all_sessions(manager: &Manager) -> Vec<Session> {
+    let Ok(list) = manager.GetSessions() else { return Vec::new() };
+    (0..list.Size().unwrap_or(0)).filter_map(|index| list.GetAt(index).ok()).collect()
+}
+
+/// A session as a choice: its app, its track's title, and whether it plays.
+fn source_of(session: &Session) -> Option<Source> {
+    let app = app_of(session);
+    let title = session
+        .TryGetMediaPropertiesAsync()
+        .ok()
+        .and_then(|asked| asked.join().ok())
+        .and_then(|properties| properties.Title().ok())
+        .map(|title| title.to_string())
+        .unwrap_or_default();
+    let playing = session
+        .GetPlaybackInfo()
+        .ok()
+        .and_then(|info| info.PlaybackStatus().ok())
+        .is_some_and(|status| status == Status::Playing);
+    (!app.is_empty()).then_some(Source { app, title, playing })
+}
+
+/// How many media sessions Windows knows of (for the test program).
+pub fn session_count() -> usize {
+    Manager::RequestAsync().ok().and_then(|request| request.join().ok()).map_or(0, |manager| all_sessions(&manager).len())
 }
 
 /// Where the track would be now, had it gone on as `now` says.
@@ -326,7 +407,19 @@ fn read(session: &Session, cover: &mut Option<(String, Option<Vec<u8>>)>) -> Opt
             picture
         }
     };
-    Some(Now { app, title, artist, playing, can_previous, can_next, cover: picture, position, length, at: Instant::now() })
+    Some(Now {
+        app,
+        title,
+        artist,
+        playing,
+        can_previous,
+        can_next,
+        cover: picture,
+        position,
+        length,
+        at: Instant::now(),
+        sources: Vec::new(),
+    })
 }
 
 /// The cover as `COVER` pixels square: the shorter side fills it, the middle of the longer
