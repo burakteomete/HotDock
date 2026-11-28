@@ -35,14 +35,16 @@ mod design {
     pub const DOT_LIFT: f32 = 1.6;
     /// The search glyph is drawn smaller than an icon, as in the earlier HotDock.
     pub const SEARCH: f32 = 13.0;
-    /// The date and time tile, as measured on the earlier HotDock (at 125%: 50 pixels
-    /// high, 9 from the bar's top and bottom, 5 from its end).
-    pub const TILE: f32 = 40.0;
+    /// Widget tiles: close to the bar's top edge, as in the earlier HotDock (4 pixels at
+    /// 125%), with more room below (Burak's choice), 5 pixels from the bar's end.
+    pub const TILE_TOP: f32 = 3.0;
+    pub const TILE_BOTTOM: f32 = 7.0;
     pub const TILE_LEAD: f32 = 6.0;
     pub const TILE_END: f32 = 4.0;
-    pub const TILE_PAD_LEFT: f32 = 12.0;
-    pub const TILE_PAD_RIGHT: f32 = 13.0;
-    pub const TILE_COLUMN_GAP: f32 = 17.0;
+    /// Room around the words on the date tile, measured on the ink of the earlier one.
+    pub const TILE_PAD_LEFT: f32 = 11.2;
+    pub const TILE_PAD_RIGHT: f32 = 10.4;
+    pub const TILE_COLUMN_GAP: f32 = 14.0;
 }
 
 /// Widget tiles are a little darker than the bar.
@@ -358,7 +360,7 @@ impl Ui {
         // The date and time tile, after the apps.
         let tile_left = self.slot(cells.len()) - m.gap + (design::TILE_LEAD * m.scale).round();
         let (tile, tile_plate) = self.clock_tile(&face, tile_width)?;
-        tile.SetOffset(v3(tile_left, ((m.bar - (design::TILE * m.scale).round()) / 2.0).round()))?;
+        tile.SetOffset(v3(tile_left, self.tile_box().0))?;
         pill.Children()?.InsertAtTop(&tile)?;
         cells.push(Cell {
             target: Target::Clock,
@@ -518,6 +520,14 @@ impl Ui {
         Ok(())
     }
 
+    /// Where widget tiles sit on the bar: how far down from its top edge, and how high.
+    fn tile_box(&self) -> (f32, f32) {
+        let m = self.metrics;
+        let top = (design::TILE_TOP * m.scale).round();
+        let bottom = (design::TILE_BOTTOM * m.scale).round();
+        (top, m.bar - top - bottom)
+    }
+
     /// The date and time tile's texts, laid out: the day and date on the left, one under the
     /// other, the time on the right.
     fn clock_texts(&self, face: &crate::clock::Face) -> Result<[crate::gfx::Text; 3]> {
@@ -542,7 +552,7 @@ impl Ui {
     /// Where each of the tile's texts goes, inside a tile `width` wide.
     fn clock_places(&self, texts: &[crate::gfx::Text; 3], width: f32) -> [(f32, f32); 3] {
         let px = |units: f32| (units * self.metrics.scale).round();
-        let height = px(design::TILE);
+        let height = self.tile_box().1;
         let [day, date, time] = texts;
         // The day sits close on top of the date; the pair is centred, and so is the time.
         let step = day.height * 0.82 + px(3.2);
@@ -557,9 +567,9 @@ impl Ui {
     /// The date and time tile: its visual and the plate shown while the pointer is on it.
     fn clock_tile(&mut self, face: &crate::clock::Face, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
         let m = self.metrics;
-        let height = (design::TILE * m.scale).round();
+        let (top, height) = self.tile_box();
         // Concentric with the bar's corner.
-        let radius = (m.corner - (m.bar - height) / 2.0).max(4.0);
+        let radius = (m.corner - top).max(4.0);
         let tile = self.gfx.compositor.CreateContainerVisual()?;
         tile.SetSize(v2(width, height))?;
         let children = tile.Children()?;
