@@ -17,7 +17,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEINPUT, VIRTUAL_KEY, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
+    MOUSEINPUT, VIRTUAL_KEY, VK_BACK, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos,
@@ -1002,6 +1002,52 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         run.check("look", "the dots did not change colour from the Dock page", dots_changed.is_some());
         run.check("look", &format!("the dock's look could not be put back ({dot_was})"), look_back.is_some());
         scene["look"] = json!({ "dotWas": dot_was, "ownColour": own_colour, "dotsChangedAfterMs": dots_changed, "backAfterMs": look_back });
+        // HotDock's own colour picker (the "+"): a click in its square gives the dots a new
+        // colour of their own; typing the old code puts it back. Only when the user already
+        // has a colour of their own, since there is no taking one away.
+        if let Some(own_was) = saved_prefs()["dock.dotCustom"].as_str().map(str::to_string).filter(|_| own_colour) {
+            let own_now = || saved_prefs()["dock.dotCustom"].as_str().unwrap_or("").to_string();
+            let (x, y) = at(1060.0, 571.0);
+            click(x, y);
+            sleep(300);
+            let (x, y) = at(986.0, 340.0);
+            click(x, y);
+            let picked = wait_until(3000, || !own_now().eq_ignore_ascii_case(&own_was) && saved_prefs()["dock.dot"] == json!("custom"));
+            let shown = picked.and_then(|_| {
+                let hex = own_now();
+                let part = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
+                let (r, g, b) = (part(1)?, part(3)?, part(5)?);
+                wait_until(3000, || logged(&format!("dot: ({r}, {g}, {b})")).is_some())
+            });
+            // The code field: emptied, then the old code typed (no "#" needed) and Enter.
+            let (x, y) = at(964.0, 514.0);
+            click(x, y);
+            sleep(150);
+            press_key(VK_END);
+            for _ in 0..8 {
+                press_key(VK_BACK);
+            }
+            for c in own_was.trim_start_matches('#').chars() {
+                let key = match c.to_ascii_lowercase() {
+                    d @ '0'..='9' => 0x30 + (d as u16 - '0' as u16),
+                    l @ 'a'..='f' => 0x41 + (l as u16 - 'a' as u16),
+                    _ => continue,
+                };
+                press_key(VIRTUAL_KEY(key));
+                sleep(20);
+            }
+            press_key(VK_RETURN);
+            let own_back = wait_until(3000, || own_now().eq_ignore_ascii_case(&own_was));
+            if dot_was != "custom" {
+                let (x, y) = button(&dot_was);
+                click(x, y);
+            }
+            let dot_back = wait_until(3000, || saved_look().0 == dot_was);
+            run.check("look", "a click in the colour picker did not give the dots a colour of their own", picked.is_some());
+            run.check("look", "the colour from the picker did not reach the dock", shown.is_some());
+            run.check("look", &format!("the user's own colour could not be typed back ({own_was})"), own_back.is_some() && dot_back.is_some());
+            scene["picker"] = json!({ "pickedAfterMs": picked, "shownAfterMs": shown, "backAfterMs": own_back });
+        }
         // The sliders, from the keyboard (a click on a row's name puts the keys on its
         // slider): glass, tiles, corner and the dots' strength all the way up, then all but
         // tiles all the way down, each bar captured; then each is put back to what it was, a

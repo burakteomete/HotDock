@@ -248,7 +248,7 @@ function customColour(pickKey, pickValue, customKey) {
   const custom = S[customKey];
   const value = JSON.stringify(pickValue);
   const dot = custom ? `<button class="swatch-dot" data-set="${pickKey}" data-value="${esc(value)}" aria-label="Kendi rengin" aria-pressed="${JSON.stringify(S[pickKey]) === value}" style="background: ${esc(custom)}"></button>` : "";
-  return dot + `<label class="plus" title="Başka bir renk seç">${PLUS}<input type="color" value="${esc(custom || "#BF5AF2")}" data-custom="${esc(pickKey + "|" + value + "|" + customKey)}" aria-label="Başka bir renk seç"></label>`;
+  return dot + `<button class="plus" title="Başka bir renk seç" aria-label="Başka bir renk seç" aria-haspopup="dialog" data-pick="${esc(["custom", pickKey, value, customKey].join("|"))}">${PLUS}</button>`;
 }
 function drawThemes() {
   const presets = PRESETS.map(([name, text, glass, dot], i) =>
@@ -291,8 +291,8 @@ function drawAppColours() {
   }
   const rows = list.map((a, i) => `<div class="r app" data-app="${i}" aria-selected="${ui.app === i}">
 <span class="ico" style="background: ${esc(a.icon || badgeColour(a.name))}">${esc(initials(a.name))}</span><div class="t" style="min-width: 0">${esc(a.name)}</div>
-<label class="swatch" style="background: ${esc(a.bar)}"><input type="color" value="${esc(a.bar)}" data-app-colour="${i}:bar" aria-label="${esc(a.name)}: dock rengi"></label>
-<label class="swatch" style="background: ${esc(a.back)}"><input type="color" value="${esc(a.back)}" data-app-colour="${i}:back" aria-label="${esc(a.name)}: arka rengi"></label>
+<button class="swatch" style="background: ${esc(a.bar)}" data-pick="app|${i}|bar" aria-haspopup="dialog" aria-label="${esc(a.name)}: dock rengi"></button>
+<button class="swatch" style="background: ${esc(a.back)}" data-pick="app|${i}|back" aria-haspopup="dialog" aria-label="${esc(a.name)}: arka rengi"></button>
 <button class="x" data-app-remove="${i}" aria-label="${esc(a.name)} listeden çıkar">×</button></div>`).join("");
   const more = candidates();
   const pick = ui.adding ? `<div class="pick" role="menu" aria-label="Eklenecek uygulama">${more.length
@@ -307,7 +307,7 @@ ${locked ? `<div class="notice" role="status">Akıllı gizleme açıkken uygulam
 <div class="d" style="margin: -4px 0 12px">Önizleme: ${pv.caption}</div></div></section>
 <section>${heading("Listede olmayan uygulamalar")}<div class="card ${dim}">
 <div class="r"${S["apps.rest"] === 1 ? "" : ' style="border-bottom-color: transparent"'}><div class="t">Ekranı doldurunca<div class="d">${S["apps.rest"] === 0 ? "Dock her zamanki camıyla kalır." : "Dock aşağıdaki renklere bürünür."}</div></div>${segButtons("apps.rest", ["Normal görünüm", "Varsayılan renk"])}</div>
-${S["apps.rest"] === 1 ? `<div class="r"><div class="t">Varsayılan renkler</div><span class="colh">Dock</span><label class="swatch" style="background: ${esc(S["apps.restBar"])}"><input type="color" value="${esc(S["apps.restBar"])}" data-colour="apps.restBar" aria-label="Varsayılan dock rengi"></label><span class="colh">Arka</span><label class="swatch" style="background: ${esc(S["apps.restBack"])}"><input type="color" value="${esc(S["apps.restBack"])}" data-colour="apps.restBack" aria-label="Varsayılan arka rengi"></label></div>` : ""}
+${S["apps.rest"] === 1 ? `<div class="r"><div class="t">Varsayılan renkler</div><span class="colh">Dock</span><button class="swatch" style="background: ${esc(S["apps.restBar"])}" data-pick="colour|apps.restBar" aria-haspopup="dialog" aria-label="Varsayılan dock rengi"></button><span class="colh">Arka</span><button class="swatch" style="background: ${esc(S["apps.restBack"])}" data-pick="colour|apps.restBack" aria-haspopup="dialog" aria-label="Varsayılan arka rengi"></button></div>` : ""}
 </div></section></div>
 <section style="position: relative">${heading("Uygulamalar")}<div class="card ${dim}" style="padding-bottom: 8px">
 <div class="r" style="padding: 10px 0 6px; border-bottom: 1px solid #323238"><div class="d" style="flex: 1; margin: 0">Dock: barın boş yerleri · Arka: dock'un arkası</div><span class="colh">Dock</span><span class="colh">Arka</span><span style="width: 28px"></span></div>
@@ -535,6 +535,7 @@ function drawGallery() {
 document.addEventListener("click", (event) => {
   const on = (selector) => event.target.closest(selector);
   let el;
+  if ((el = on("[data-pick]"))) return openPicker(el);
   // Where Windows keeps it, not a setting: the dock answers with the new state.
   if ((el = on("[data-startup]"))) {
     F.startup = !F.startup;
@@ -637,21 +638,193 @@ document.addEventListener("input", (event) => {
 });
 document.addEventListener("change", (event) => {
   const t = event.target;
-  if (t.matches("[data-custom]")) {
-    const [pickKey, value, customKey] = t.dataset.custom.split("|");
-    S[customKey] = t.value;
-    send("set", { key: customKey, value: t.value });
-    return set(pickKey, JSON.parse(value));
-  }
   if (t.matches("[data-range]")) return set(t.dataset.range, Number(t.value));
-  if (t.matches("[data-colour]")) { ui.app = -1; return set(t.dataset.colour, t.value); }
-  if (t.matches("[data-app-colour]")) {
-    const [i, part] = t.dataset.appColour.split(":");
-    const list = (S["apps.list"] || []).map((a, k) => (k === Number(i) ? Object.assign({}, a, { [part]: t.value }) : a));
-    ui.app = Number(i);
-    return set("apps.list", list);
-  }
 });
+
+// ---------------------------------------------------------------- colour picker
+
+// Our own colour picker in place of Windows' colour window: there, a dark starting colour
+// left the brightness bar at the bottom, so every click on the rainbow gave the same
+// near-black. Here the square is brightness and saturation together, the bar the hue, and
+// the code can be typed. The page (and the dock) change when the pointer is let go, a key
+// rests, or a code is entered — not on every move.
+const picker = { el: null, h: 0, s: 0, v: 0, apply: null, from: null, timer: 0 };
+
+function hexToHsv(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16 & 255) / 255, g = (n >> 8 & 255) / 255, b = (n & 255) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  let h = 0;
+  if (d) h = max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return { h: h * 60, s: max ? d / max : 0, v: max };
+}
+function hsvToHex(h, s, v) {
+  const f = (n) => {
+    const k = (n + h / 60) % 6;
+    return Math.round(255 * (v - v * s * Math.max(0, Math.min(k, 4 - k, 1))));
+  };
+  return "#" + [f(5), f(3), f(1)].map((c) => c.toString(16).padStart(2, "0")).join("").toUpperCase();
+}
+
+function makePicker() {
+  const el = document.createElement("div");
+  el.id = "picker";
+  el.hidden = true;
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-label", "Renk seç");
+  el.innerHTML = `<div class="sv" tabindex="0" role="slider" aria-label="Doygunluk ve parlaklık (oklarla)"><i class="knob"></i></div>
+<div class="hue" tabindex="0" role="slider" aria-label="Ton" aria-valuemin="0" aria-valuemax="360"><i class="knob"></i></div>
+<div class="prow"><span class="pv"></span><input class="hex" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Renk kodu"><button class="btn" data-picker-done>Tamam</button></div>`;
+  document.body.appendChild(el);
+  picker.el = el;
+
+  const sv = el.querySelector(".sv"), hue = el.querySelector(".hue"), hex = el.querySelector(".hex");
+  const follow = (area, move) => (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    area.setPointerCapture(event.pointerId);
+    area.focus();
+    move(event);
+    const moving = (e) => move(e);
+    const done = () => {
+      area.removeEventListener("pointermove", moving);
+      area.removeEventListener("pointerup", done);
+      area.removeEventListener("pointercancel", done);
+      commitPicker();
+    };
+    area.addEventListener("pointermove", moving);
+    area.addEventListener("pointerup", done);
+    area.addEventListener("pointercancel", done);
+  };
+  sv.addEventListener("pointerdown", follow(sv, (e) => {
+    const r = sv.getBoundingClientRect();
+    picker.s = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    picker.v = 1 - Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+    showPicker();
+  }));
+  hue.addEventListener("pointerdown", follow(hue, (e) => {
+    const r = hue.getBoundingClientRect();
+    picker.h = 360 * Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    showPicker();
+  }));
+  // Arrow keys move in small steps (Shift: bigger); the colour is taken a moment after
+  // the last key.
+  const keys = (area) => (event) => {
+    const step = event.shiftKey ? 0.1 : 0.02;
+    const k = event.key;
+    if (area === sv) {
+      if (k === "ArrowLeft") picker.s = Math.max(0, picker.s - step);
+      else if (k === "ArrowRight") picker.s = Math.min(1, picker.s + step);
+      else if (k === "ArrowUp") picker.v = Math.min(1, picker.v + step);
+      else if (k === "ArrowDown") picker.v = Math.max(0, picker.v - step);
+      else return;
+    } else {
+      if (k === "ArrowLeft" || k === "ArrowDown") picker.h = Math.max(0, picker.h - step * 180);
+      else if (k === "ArrowRight" || k === "ArrowUp") picker.h = Math.min(360, picker.h + step * 180);
+      else return;
+    }
+    event.preventDefault();
+    showPicker();
+    clearTimeout(picker.timer);
+    picker.timer = setTimeout(commitPicker, 350);
+  };
+  sv.addEventListener("keydown", keys(sv));
+  hue.addEventListener("keydown", keys(hue));
+  hex.addEventListener("input", () => {
+    const hsv = hexToHsv(hex.value);
+    if (hsv) { Object.assign(picker, hsv); showPicker(true); }
+  });
+  hex.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      const hsv = hexToHsv(hex.value);
+      if (hsv) { Object.assign(picker, hsv); showPicker(); commitPicker(); closePicker(false); }
+    }
+  });
+  hex.addEventListener("focus", () => hex.select());
+  el.querySelector("[data-picker-done]").addEventListener("click", () => { commitPicker(); closePicker(false); });
+  // A press anywhere else closes it (what was let go is already taken).
+  document.addEventListener("pointerdown", (event) => {
+    if (!el.hidden && !el.contains(event.target) && !event.target.closest("[data-pick]")) closePicker(false);
+  }, true);
+}
+
+function showPicker(typing) {
+  const el = picker.el, colour = hsvToHex(picker.h, picker.s, picker.v);
+  el.style.setProperty("--h", String(Math.round(picker.h)));
+  const sv = el.querySelector(".sv .knob"), hue = el.querySelector(".hue .knob");
+  sv.style.left = `${picker.s * 100}%`;
+  sv.style.top = `${(1 - picker.v) * 100}%`;
+  sv.style.background = colour;
+  hue.style.left = `${picker.h / 3.6}%`;
+  el.querySelector(".hue").setAttribute("aria-valuenow", String(Math.round(picker.h)));
+  el.querySelector(".sv").setAttribute("aria-valuetext", colour);
+  el.querySelector(".pv").style.background = colour;
+  if (!typing) el.querySelector(".hex").value = colour;
+}
+
+function commitPicker() {
+  clearTimeout(picker.timer);
+  if (picker.apply) picker.apply(hsvToHex(picker.h, picker.s, picker.v));
+}
+
+function closePicker(back) {
+  if (!picker.el || picker.el.hidden) return;
+  picker.el.hidden = true;
+  picker.apply = null;
+  // Back to the button it opened from (it may have been drawn anew).
+  if (back && picker.from) {
+    const again = document.querySelector(`[data-pick="${CSS.escape(picker.from)}"]`);
+    if (again) again.focus({ preventScroll: true });
+  }
+}
+
+// What a picker button changes: a colour of its own next to a row of colours (and it is
+// chosen), a single colour setting, or one of an app's two colours.
+function openPicker(button) {
+  if (!picker.el) makePicker();
+  const pick = button.dataset.pick;
+  const [mode, a, b, c] = pick.split("|");
+  let start, apply;
+  if (mode === "custom") {
+    const chosen = button.parentElement.querySelector('[aria-pressed="true"]');
+    start = S[c] || (chosen && getComputedStyle(chosen).backgroundColor) || "#FF9F0A";
+    apply = (hex) => {
+      if (S[c] === hex && JSON.stringify(S[a]) === b) return;
+      S[c] = hex;
+      send("set", { key: c, value: hex });
+      set(a, JSON.parse(b));
+    };
+  } else if (mode === "colour") {
+    start = S[a];
+    apply = (hex) => { if (S[a] !== hex) { ui.app = -1; set(a, hex); } };
+  } else {
+    const i = Number(a);
+    start = ((S["apps.list"] || [])[i] || {})[b];
+    apply = (hex) => {
+      const list = S["apps.list"] || [];
+      if (!list[i] || list[i][b] === hex) return;
+      ui.app = i;
+      set("apps.list", list.map((app, k) => (k === i ? Object.assign({}, app, { [b]: hex }) : app)));
+    };
+  }
+  // A colour the page shows as rgb(...) becomes its code.
+  const rgb = /^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/.exec(start || "");
+  if (rgb) start = "#" + rgb.slice(1).map((n) => Number(n).toString(16).padStart(2, "0")).join("");
+  Object.assign(picker, hexToHsv(start) || { h: 30, s: 0.95, v: 1 }, { apply, from: pick });
+  const el = picker.el;
+  el.hidden = false;
+  showPicker();
+  // Below the button, or above it if there is no room; always inside the window.
+  const r = button.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight;
+  const left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8);
+  const top = r.bottom + 8 + h <= innerHeight - 8 ? r.bottom + 8 : Math.max(8, r.top - 8 - h);
+  el.style.left = `${Math.round(left)}px`;
+  el.style.top = `${Math.round(top)}px`;
+  el.querySelector(".sv").focus({ preventScroll: true });
+}
 
 let dragged = false;
 document.addEventListener("pointerdown", (event) => {
@@ -713,6 +886,7 @@ document.getElementById("header").addEventListener("mousedown", (event) => {
 document.getElementById("close").addEventListener("click", () => send("close"));
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
+    if (!picker.el.hidden) { closePicker(true); return; }
     if (ui.adding) { ui.adding = false; return draw(); }
     send("close");
   }

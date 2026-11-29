@@ -106,11 +106,10 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 .notice a { color: #FFD08A; font-weight: 600; }
 .swatch-dot { width: 28px; height: 28px; border-radius: 14px; border: 2px solid #3A3A41; padding: 0; }
 .swatch-dot[aria-pressed="true"] { border-color: #F5F5F7; }
-.plus { position: relative; flex: none; width: 28px; height: 28px; border-radius: 14px; border: 2px dashed #5A5A63; display: flex; align-items: center; justify-content: center; color: #C7C7CC; cursor: pointer; }
+.plus { position: relative; flex: none; width: 28px; height: 28px; border-radius: 14px; border: 2px dashed #5A5A63; background: none; padding: 0; display: flex; align-items: center; justify-content: center; color: #C7C7CC; cursor: pointer; }
 .plus svg { display: block; }
 .plus:hover { border-color: #8E8E96; color: #FFFFFF; }
-.plus input, .swatch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
-.plus:focus-within, .swatch:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; }
+.plus:focus-visible, .swatch:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 
 /* Davranış: the little scene that shows what auto-hide does. */
 .scene { position: relative; height: 118px; border-radius: 12px; overflow: hidden; background: linear-gradient(160deg, #F0A060 0%, #D9774A 55%, #8A5A78 100%); margin: 12px 0 2px; }
@@ -154,7 +153,7 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 .app[aria-selected="true"] { background: #34343B; }
 .ico { flex: none; width: 28px; height: 28px; border-radius: 7px; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; color: #FFFFFF; }
 .colh { width: 36px; text-align: center; font-size: 11px; font-weight: 600; color: #A1A1A6; }
-.swatch { position: relative; flex: none; width: 36px; height: 26px; border-radius: 7px; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22); cursor: pointer; }
+.swatch { position: relative; flex: none; width: 36px; height: 26px; border-radius: 7px; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22); border: 0; padding: 0; cursor: pointer; }
 .x { flex: none; width: 28px; height: 28px; border-radius: 8px; border: 0; background: transparent; color: #8E8E96; font-size: 16px; line-height: 1; }
 .x:hover { background: #3A3A41; color: #FFFFFF; }
 .pick { position: absolute; left: 0; right: 0; bottom: 46px; background: #2E2E34; border-radius: 12px; padding: 6px; box-shadow: 0 10px 30px rgba(0,0,0,0.45), inset 0 0 0 1px rgba(255,255,255,0.08); z-index: 2; }
@@ -197,3 +196,16 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 .gstage .wico { border-radius: 8px; font-size: 10px; }
 .gadd { min-height: 36px; border-radius: 10px; border: 0; background: var(--blue-strong); color: #FFFFFF; font-size: 13px; font-weight: 600; }
 .gadd[aria-disabled="true"] { background: #2E2E34; color: #A1A1A6; cursor: default; }
+
+/* Colour picker */
+#picker { position: fixed; z-index: 50; width: 252px; padding: 12px; border-radius: 16px; background: #2A2A30; box-shadow: 0 14px 36px rgba(0,0,0,0.5), inset 0 0 0 1px rgba(255,255,255,0.1); }
+#picker[hidden] { display: none; }
+#picker .sv { position: relative; height: 148px; border-radius: 10px; cursor: crosshair; touch-action: none; background: linear-gradient(to top, #000, rgba(0,0,0,0)), linear-gradient(to right, #FFF, hsl(calc(var(--h) * 1deg) 100% 50%)); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12); }
+#picker .hue { position: relative; height: 14px; margin-top: 12px; border-radius: 7px; cursor: pointer; touch-action: none; background: linear-gradient(to right, #F00, #FF0, #0F0, #0FF, #00F, #F0F, #F00); }
+#picker .knob { position: absolute; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; border: 2px solid #FFF; box-shadow: 0 0 0 1px rgba(0,0,0,0.45), 0 1px 4px rgba(0,0,0,0.45); pointer-events: none; box-sizing: border-box; }
+#picker .hue .knob { top: 50%; background: hsl(calc(var(--h) * 1deg) 100% 50%); }
+#picker .prow { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+#picker .pv { flex: none; width: 30px; height: 30px; border-radius: 8px; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22); }
+#picker .hex { flex: 1; min-width: 0; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid #3A3A41; background: #1C1C20; color: #F5F5F7; font: 500 13px Inter, "Segoe UI", sans-serif; letter-spacing: 0.02em; text-transform: uppercase; }
+#picker .btn { flex: none; height: 30px; }
+#picker .sv:focus-visible, #picker .hue:focus-visible, #picker .hex:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
