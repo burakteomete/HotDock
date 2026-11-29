@@ -576,6 +576,12 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
     if key == "behaviour.hide" {
         apply_hiding(window);
     }
+    if key == "behaviour.motion" || key == "behaviour.reduce" {
+        apply_look(window);
+    }
+    if key.starts_with("behaviour.") && key != "behaviour.hide" {
+        log::info(&format!("Behaviour: {:?}.", behaviour()));
+    }
     if key == "behaviour.hide" || key.starts_with("apps.") {
         watch_paint(window);
     }
@@ -603,6 +609,56 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
 
 /// The dock's look as the Dock page set it: what is not set (or not understood) stays as
 /// it was before the page existed.
+/// Whether Windows' own "Animation effects" setting is on.
+fn windows_animates() -> bool {
+    let mut on = windows::core::BOOL(1);
+    unsafe {
+        let _ = SystemParametersInfoW(
+            windows::Win32::UI::WindowsAndMessaging::SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut on as *mut windows::core::BOOL as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    on.as_bool()
+}
+
+/// The Behaviour page's clicking and hovering settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Behaviour {
+    /// Step behind full-screen apps (games, videos).
+    fullscreen: bool,
+    /// A click on the app in front minimizes it.
+    minimize: bool,
+    /// The middle button: 0 a new window, 1 closes the app's windows, 2 nothing.
+    middle: u8,
+    /// Pins cannot be dragged to another place.
+    lock: bool,
+    /// Window previews over running apps (else their name, as for the others).
+    previews: bool,
+    /// How long the pointer rests before a preview or a name shows.
+    delay_ms: u32,
+    /// The name label over apps.
+    labels: bool,
+}
+
+fn behaviour() -> Behaviour {
+    PREFS.with(|prefs| {
+        let prefs = prefs.borrow();
+        let switch = |key: &str, default: bool| prefs.get(key).and_then(|value| value.as_bool()).unwrap_or(default);
+        let number = |key: &str| prefs.get(key).and_then(|value| value.as_u64());
+        Behaviour {
+            fullscreen: switch("behaviour.fullscreen", true),
+            minimize: switch("behaviour.minimize", true),
+            middle: number("behaviour.middle").unwrap_or(0).min(2) as u8,
+            lock: switch("behaviour.lock", false),
+            previews: switch("behaviour.previews", true),
+            delay_ms: [0, 250, TIP_DELAY_MS, 700][number("behaviour.delay").unwrap_or(2).min(3) as usize],
+            labels: switch("behaviour.labels", true),
+        }
+    })
+}
+
 fn look() -> Look {
     let mut look = Look::default();
     PREFS.with(|prefs| {
@@ -646,6 +702,15 @@ fn look() -> Look {
             look.media_line = (0xFF, r, g, b);
         }
         look.media_idle_hide = text("widgets.media.idle") == Some("hide");
+        // Animations off on the Behaviour page: none. Windows asking for less motion (its
+        // "Animation effects" off) while the page says to follow it: short.
+        look.motion = if switch("behaviour.motion") == Some(false) {
+            2
+        } else if switch("behaviour.reduce") != Some(false) && !windows_animates() {
+            1
+        } else {
+            0
+        };
         if let Some(size) = number("dock.size") {
             look.size = (size.clamp(0.0, 2.0)) as usize;
         }
@@ -1022,14 +1087,21 @@ fn present(window: HWND, index: usize) {
     }
     let found = with_ui(|ui| Some((ui.target(index)?.clone(), ui.cell_centre(index)?))).flatten();
     let Some((target, centre)) = found else { return };
+    let wanted = behaviour();
     match target {
-        Target::App(entry) if !entry.windows.is_empty() => {
+        Target::App(entry) if !entry.windows.is_empty() && wanted.previews => {
             with_ui(|ui| ui.hide_tip());
             let mut dock = RECT::default();
             unsafe {
                 let _ = GetWindowRect(window, &mut dock);
             }
             crate::preview::show(&entry.windows, dock.left + centre, dock.top, dpi_of(window));
+        }
+        // Names over apps (and Start, Search) only if the page wants them; the tiles'
+        // labels say what they show and always come.
+        Target::App(_) | Target::Start | Target::Search if !wanted.labels => {
+            crate::preview::hide();
+            with_ui(|ui| ui.hide_tip());
         }
         _ => {
             crate::preview::hide();
@@ -1484,7 +1556,10 @@ fn activate(entry: &Entry) {
         };
         let front = GetForegroundWindow();
         if entry.windows.contains(&(front.0 as isize)) {
-            let _ = PostMessageW(Some(front), WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0));
+            // Already in front: minimized, unless the Behaviour page says to leave it.
+            if behaviour().minimize {
+                let _ = PostMessageW(Some(front), WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0));
+            }
         } else {
             let window = HWND(first as _);
             if IsIconic(window).as_bool() {
@@ -1994,7 +2069,7 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
             if wparam.0 & 0x0001 != 0 && pressed >= 0 && !DRAGGING.load(Ordering::SeqCst) {
                 let from = PRESSED_AT.load(Ordering::SeqCst);
                 let slack = 6 * dpi_of(window) as i32 / 96;
-                if (x - from).abs() > slack && with_ui(|ui| ui.drag_begin(pressed as usize, from)) == Some(true) {
+                if (x - from).abs() > slack && !behaviour().lock && with_ui(|ui| ui.drag_begin(pressed as usize, from)) == Some(true) {
                     DRAGGING.store(true, Ordering::SeqCst);
                     let _ = KillTimer(Some(window), TIP_TIMER);
                 }
@@ -2033,7 +2108,7 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
                     present(window, index);
                 }
                 Some((Some(_), _)) => {
-                    SetTimer(Some(window), TIP_TIMER, TIP_DELAY_MS, None);
+                    SetTimer(Some(window), TIP_TIMER, behaviour().delay_ms.max(1), None);
                 }
                 Some((None, _)) => {
                     let _ = KillTimer(Some(window), TIP_TIMER);
@@ -2167,8 +2242,22 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
             let target = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.target(index).cloned())).flatten();
             if let Some(Target::App(entry)) = target {
                 dismiss();
-                launch(&entry.launch);
+                match behaviour().middle {
+                    0 => launch(&entry.launch),
+                    // What each window's own close button does.
+                    1 => {
+                        for handle in &entry.windows {
+                            let _ = PostMessageW(Some(HWND(*handle as _)), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
+                        }
+                    }
+                    _ => {}
+                }
             }
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE if wparam.0 as u32 == windows::Win32::UI::WindowsAndMessaging::SPI_SETCLIENTAREAANIMATION.0 => {
+            // Windows' "Animation effects" changed: so may the dock's motion.
+            apply_look(window);
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -2350,6 +2439,9 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
             match wparam.0 as u32 {
                 ABN_POSCHANGED => position(window),
                 // A full-screen app (a game, a video) opened or closed: step behind it, or come back.
+                ABN_FULLSCREENAPP if !behaviour().fullscreen => {
+                    log::info("A full-screen window opened or closed; the bar stays where it is (turned off on the Behaviour page).");
+                }
                 ABN_FULLSCREENAPP => {
                     let full = lparam.0 != 0;
                     let order = if full { HWND_BOTTOM } else { HWND_TOPMOST };

@@ -1332,12 +1332,26 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         let lock = (rect.left + (1050.0 * scale) as i32, rect.top + (278.0 * scale) as i32);
         click(lock.0, lock.1);
         let saved = wait_until(3000, || saved_lock() == Some(!was));
+        let lock_reached = wait_until(1000, || logged(&format!("lock: {},", !was)).is_some());
         probe::capture([rect.left, rect.top, rect.right, rect.bottom], &run.folder.join("settings-behaviour.bmp"));
         click(lock.0, lock.1);
         let restored = wait_until(3000, || saved_lock() == Some(was));
         run.check("settings", "a setting changed on a page was not saved", behaviour.is_some() && saved.is_some());
+        run.check("settings", "\"Dock'u kilitle\" did not reach the dock", lock_reached.is_some());
         run.check("settings", "the setting could not be put back", restored.is_some());
         scene["savedAfterMs"] = json!(saved);
+        // "Animasyonlar" off: the dock moves at once (motion 2); then as it was.
+        let saved_motion = || saved_prefs()["behaviour.motion"].as_bool();
+        let motion_was = saved_motion().unwrap_or(true);
+        let motion_switch = (rect.left + (626.0 * scale) as i32, rect.top + (485.0 * scale) as i32);
+        click(motion_switch.0, motion_switch.1);
+        let still = if motion_was { wait_until(3000, || logged("motion: 2,").is_some()) } else { wait_until(3000, || saved_motion() == Some(true)) };
+        sleep(300);
+        click(motion_switch.0, motion_switch.1);
+        let motion_back = wait_until(3000, || saved_motion() == Some(motion_was));
+        run.check("settings", "\"Animasyonlar\" did not reach the dock", still.is_some());
+        run.check("settings", "\"Animasyonlar\" could not be put back", motion_back.is_some());
+        scene["motion"] = json!({ "was": motion_was, "afterMs": still, "backAfterMs": motion_back });
         // Hiding. "Hep": the bar slides away, the window becomes the strip along the edge and
         // no strip of the screen is kept; the pointer on the edge brings the bar back and it
         // goes again once the pointer left. "Akıllı": a window over the bar sends it away.

@@ -137,6 +137,8 @@ function applyAccent() {
 
 function draw() {
   applyAccent();
+  // Animations off on the Behaviour page: the pages keep still too.
+  document.body.classList.toggle("still", S["behaviour.motion"] === false);
   const page = current();
   const info = PAGES[page];
   document.title = `HotDock ayarları: ${info.title}`;

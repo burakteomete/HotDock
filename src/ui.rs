@@ -208,6 +208,8 @@ pub struct Look {
     pub media_line: (u8, u8, u8, u8),
     /// The media tile leaves the bar while nothing plays.
     pub media_idle_hide: bool,
+    /// Animations: 0 as designed, 1 short (Windows asks for less motion), 2 none.
+    pub motion: u8,
     /// Compact (0), Medium (1) or Large (2).
     pub size: usize,
     /// On the screen's edge (only the top corners round), or floating a little above it.
@@ -254,7 +256,7 @@ pub fn window_height(dpi: u32, look: Look) -> i32 {
 
 impl Default for Look {
     fn default() -> Look {
-        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), dot_opacity: 0xFF, tint: (0x1C, 0x1C, 0x20), clear: false, media_line: (0xCC, 0xFF, 0xFF, 0xFF), media_idle_hide: false, size: 1, attached: true }
+        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), dot_opacity: 0xFF, tint: (0x1C, 0x1C, 0x20), clear: false, media_line: (0xCC, 0xFF, 0xFF, 0xFF), media_idle_hide: false, motion: 0, size: 1, attached: true }
     }
 }
 
@@ -698,6 +700,17 @@ impl Ui {
         self.look
     }
 
+    /// How long a movement takes with the user's motion setting: as designed, a third of
+    /// that, or at once.
+    fn timing(&self, designed: Duration) -> windows::Foundation::TimeSpan {
+        match self.look.motion {
+            2 => Duration::from_millis(1),
+            1 => designed / 3,
+            _ => designed,
+        }
+        .into()
+    }
+
     /// Puts the widgets in this order (the page's list, see `Widget::order`). The bar is
     /// drawn again if it is up and the order changed.
     pub fn set_widgets(&mut self, widgets: Vec<Widget>) -> Result<bool> {
@@ -747,12 +760,13 @@ impl Ui {
         }
         let before = self.paint;
         self.paint = paint;
+        let (change_time, spread_time) = (self.timing(PAINT_CHANGE), self.timing(PAINT_SPREAD));
         let compositor = self.gfx.compositor.clone();
         let colour = |rgb: (u8, u8, u8)| color(0xFF, rgb.0, rgb.1, rgb.2);
         let change = |brush: &CompositionColorBrush, to: windows::UI::Color| -> Result<()> {
             let animation = compositor.CreateColorKeyFrameAnimation()?;
             animation.InsertKeyFrame(1.0, to)?;
-            animation.SetDuration(PAINT_CHANGE.into())?;
+            animation.SetDuration(change_time)?;
             brush.StartAnimation(&HSTRING::from("Color"), &animation)
         };
         if let Some(tint) = &self.tint {
@@ -773,7 +787,7 @@ impl Ui {
                 for (property, to) in [("StartPoint", start), ("EndPoint", end)] {
                     let animation = compositor.CreateVector2KeyFrameAnimation()?;
                     animation.InsertKeyFrameWithEasingFunction(1.0, to, &ease)?;
-                    animation.SetDuration(PAINT_SPREAD.into())?;
+                    animation.SetDuration(spread_time)?;
                     brush.StartAnimation(&HSTRING::from(property), &animation)?;
                 }
             }
@@ -786,7 +800,7 @@ impl Ui {
                     if animate {
                         let animation = compositor.CreateColorKeyFrameAnimation()?;
                         animation.InsertKeyFrame(1.0, to)?;
-                        animation.SetDuration(PAINT_CHANGE.into())?;
+                        animation.SetDuration(change_time)?;
                         stop.StartAnimation(&HSTRING::from("Color"), &animation)?;
                     } else {
                         stop.SetColor(to)?;
@@ -874,7 +888,7 @@ impl Ui {
         };
         let animation = compositor.CreateScalarKeyFrameAnimation()?;
         animation.InsertKeyFrameWithEasingFunction(1.0, to, &ease)?;
-        animation.SetDuration(SINK_MOTION.into())?;
+        animation.SetDuration(self.timing(SINK_MOTION))?;
         self.gfx.root.StartAnimation(&HSTRING::from("Offset.Y"), &animation)
     }
 
@@ -1322,7 +1336,10 @@ impl Ui {
             pulse.InsertKeyFrame(1.0, 0.4)?;
             pulse.SetDuration(Duration::from_millis(1400).into())?;
             pulse.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-            plate.StartAnimation(&HSTRING::from("Opacity"), &pulse)?;
+            // Without animations the plate stays lit instead of pulsing.
+            if self.look.motion < 2 {
+                plate.StartAnimation(&HSTRING::from("Opacity"), &pulse)?;
+            }
             children.InsertAtBottom(&plate)?;
             self.cells[index].attention = Some(plate);
         }
@@ -1343,12 +1360,12 @@ impl Ui {
                 for (property, value) in [("Size", size), ("Offset", offset)] {
                     let animation = compositor.CreateVector2KeyFrameAnimation()?;
                     animation.InsertKeyFrameWithEasingFunction(1.0, value, &ease)?;
-                    animation.SetDuration(DOT_MOTION.into())?;
+                    animation.SetDuration(self.timing(DOT_MOTION))?;
                     dot.geometry.StartAnimation(&HSTRING::from(property), &animation)?;
                 }
                 let tint = compositor.CreateColorKeyFrameAnimation()?;
                 tint.InsertKeyFrameWithEasingFunction(1.0, fill, &ease)?;
-                tint.SetDuration(DOT_MOTION.into())?;
+                tint.SetDuration(self.timing(DOT_MOTION))?;
                 dot.brush.StartAnimation(&HSTRING::from("Color"), &tint)?;
             }
             Some(dot) => {
@@ -1466,7 +1483,7 @@ impl Ui {
         let turn = compositor.CreateScalarKeyFrameAnimation().and_then(|turn| {
             let ease = compositor.CreateCubicBezierEasingFunction(v2(0.2, 0.8), v2(0.2, 1.0))?;
             turn.InsertKeyFrameWithEasingFunction(1.0, if open { 180.0 } else { 0.0 }, &ease)?;
-            turn.SetDuration(TRAY_TURN.into())?;
+            turn.SetDuration(self.timing(TRAY_TURN))?;
             Ok(turn)
         });
         if let Ok(turn) = turn {
@@ -1497,7 +1514,7 @@ impl Ui {
         let turn = compositor.CreateScalarKeyFrameAnimation().and_then(|turn| {
             let ease = compositor.CreateCubicBezierEasingFunction(v2(0.2, 0.8), v2(0.2, 1.0))?;
             turn.InsertKeyFrameWithEasingFunction(1.0, if open { 180.0 } else { 0.0 }, &ease)?;
-            turn.SetDuration(TRAY_TURN.into())?;
+            turn.SetDuration(self.timing(TRAY_TURN))?;
             Ok(turn)
         });
         if let Ok(turn) = turn {
@@ -2487,7 +2504,7 @@ impl Ui {
         let motion = compositor.CreateScalarKeyFrameAnimation().and_then(|motion| {
             let ease = compositor.CreateCubicBezierEasingFunction(v2(0.2, 0.8), v2(0.2, 1.0))?;
             motion.InsertKeyFrameWithEasingFunction(1.0, to, &ease)?;
-            motion.SetDuration(MEDIA_MOTION.into())?;
+            motion.SetDuration(self.timing(MEDIA_MOTION))?;
             Ok(motion)
         });
         if let Ok(motion) = motion {
@@ -2632,7 +2649,7 @@ impl Ui {
     fn slide(&self, visual: &ContainerVisual, left: f32, milliseconds: u64) -> Result<()> {
         let animation = self.gfx.compositor.CreateVector3KeyFrameAnimation()?;
         animation.InsertKeyFrame(1.0, v3(left, self.metrics.inset))?;
-        animation.SetDuration(Duration::from_millis(milliseconds).into())?;
+        animation.SetDuration(self.timing(Duration::from_millis(milliseconds)))?;
         visual.StartAnimation(&HSTRING::from("Offset"), &animation)
     }
 
@@ -2828,7 +2845,7 @@ impl Ui {
     fn fade(&self, visual: &ShapeVisual, opacity: f32, milliseconds: u64) -> Result<()> {
         let animation = self.gfx.compositor.CreateScalarKeyFrameAnimation()?;
         animation.InsertKeyFrame(1.0, opacity)?;
-        animation.SetDuration(Duration::from_millis(milliseconds).into())?;
+        animation.SetDuration(self.timing(Duration::from_millis(milliseconds)))?;
         visual.StartAnimation(&HSTRING::from("Opacity"), &animation)
     }
 }

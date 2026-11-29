@@ -216,3 +216,6 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.16); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.28); border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-corner { background: transparent; }
+
+/* Animations off (Behaviour page): nothing moves. */
+body.still *, body.still *::before, body.still *::after { animation: none !important; transition: none !important; }
