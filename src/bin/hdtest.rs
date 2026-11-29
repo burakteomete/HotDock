@@ -930,35 +930,56 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         sleep(300);
         probe::capture([rect.left, rect.top, rect.right, rect.bottom], &run.folder.join("settings-dock.bmp"));
         run.check("settings", "a click in the side menu did not reach the page", dock_page.is_some());
-        // The Dock page's look reaches the dock: the dots turn blue and the separator before
-        // the notification area's arrow goes (the arrow moves), then both are put back.
+        // The Dock page's look reaches the dock: the dots change colour and the separator
+        // before the notification area's arrow is switched (the arrow moves), then both are
+        // put back as they were. The colour buttons sit further left when the user has a
+        // colour of their own (its button comes before the "+").
         let tray_x = |run: &Run| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("tray")).and_then(|cell| cell["x"].as_i64());
-        let saved_look = || -> Option<(String, bool)> {
-            let text = std::fs::read_to_string(paths::data_dir().join("settings.json")).ok()?;
-            let value: Value = serde_json::from_str(&text).ok()?;
-            Some((value["prefs"]["dock.dot"].as_str()?.to_string(), value["prefs"]["dock.sepRight"].as_bool()?))
+        let saved_prefs = || -> Value {
+            let text = std::fs::read_to_string(paths::data_dir().join("settings.json")).unwrap_or_default();
+            serde_json::from_str::<Value>(&text).map(|value| value["prefs"].clone()).unwrap_or(Value::Null)
+        };
+        let saved_look = || -> (String, bool) {
+            let prefs = saved_prefs();
+            (prefs["dock.dot"].as_str().unwrap_or("orange").to_string(), prefs["dock.sepRight"].as_bool().unwrap_or(true))
         };
         let at = |x: f32, y: f32| (rect.left + (x * scale) as i32, rect.top + (y * scale) as i32);
-        let (blue, orange, separator) = (at(988.0, 571.0), at(952.0, 571.0), at(1050.0, 696.0));
+        let (dot_was, separator_was) = saved_look();
+        let own_colour = saved_prefs()["dock.dotCustom"].as_str().is_some_and(|colour| !colour.is_empty());
+        let shift = if own_colour { 36.0 } else { 0.0 };
+        let button = |id: &str| -> (i32, i32) {
+            let x = match id {
+                "blue" => 988.0,
+                "white" => 1024.0,
+                "custom" => 1060.0,
+                _ => 952.0,
+            };
+            at(x - shift, 571.0)
+        };
+        let (other, other_rgb) = if dot_was == "blue" { ("white", "dot: (245, 245, 247)") } else { ("blue", "dot: (10, 132, 255)") };
+        let separator = at(1050.0, 696.0);
         let tray_before = tray_x(run);
-        click(blue.0, blue.1);
-        let dots_blue = wait_until(3000, || logged("dot: (10, 132, 255)").is_some());
+        let (x, y) = button(other);
+        click(x, y);
+        let dots_changed = wait_until(3000, || logged(other_rgb).is_some());
         click(separator.0, separator.1);
-        let separator_gone = wait_until(3000, || logged("separator_right: false").is_some());
+        let switched = format!("separator_right: {}", !separator_was);
+        let separator_switched = wait_until(3000, || logged(&switched).is_some());
         sleep(300);
         let tray_after = tray_x(run);
         if let Some(state) = probe::take().dock_rect {
             probe::capture(state, &run.folder.join("look-changed.bmp"));
         }
         click(separator.0, separator.1);
-        sleep(200);
-        click(orange.0, orange.1);
-        let look_back = wait_until(3000, || saved_look() == Some(("orange".into(), true)) && tray_x(run) == tray_before);
-        run.check("look", "the dots did not change colour from the Dock page", dots_blue.is_some());
-        run.check("look", "the separator could not be turned off from the Dock page", separator_gone.is_some());
-        run.check("look", &format!("the arrow did not move without the separator ({tray_before:?} -> {tray_after:?})"), tray_before.is_some() && tray_after != tray_before);
-        run.check("look", "the dock's look could not be put back", look_back.is_some());
-        scene["look"] = json!({ "dotsBlueAfterMs": dots_blue, "separatorGoneAfterMs": separator_gone, "trayBefore": tray_before, "trayAfter": tray_after, "backAfterMs": look_back });
+        sleep(300);
+        let (x, y) = button(&dot_was);
+        click(x, y);
+        let look_back = wait_until(3000, || saved_look() == (dot_was.clone(), separator_was) && tray_x(run) == tray_before);
+        run.check("look", "the dots did not change colour from the Dock page", dots_changed.is_some());
+        run.check("look", "the separator could not be switched from the Dock page", separator_switched.is_some());
+        run.check("look", &format!("the arrow did not move with the separator ({tray_before:?} -> {tray_after:?})"), tray_before.is_some() && tray_after != tray_before);
+        run.check("look", &format!("the dock's look could not be put back ({dot_was}, {separator_was})"), look_back.is_some());
+        scene["look"] = json!({ "dotWas": dot_was, "ownColour": own_colour, "dotsChangedAfterMs": dots_changed, "separatorSwitchedAfterMs": separator_switched, "trayBefore": tray_before, "trayAfter": tray_after, "backAfterMs": look_back });
         // The sliders, from the keyboard (a click on a row's name puts the keys on its
         // slider): glass, tiles and corner all the way up, then glass and corner all the way
         // down, each bar captured; then each is put back to what it was, a step at a time.
@@ -1150,6 +1171,78 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         run.check("settings", "a setting changed on a page was not saved", behaviour.is_some() && saved.is_some());
         run.check("settings", "the setting could not be put back", restored.is_some());
         scene["savedAfterMs"] = json!(saved);
+        // Hiding. "Hep": the bar slides away, the window becomes the strip along the edge and
+        // no strip of the screen is kept; the pointer on the edge brings the bar back and it
+        // goes again once the pointer left. "Akıllı": a window over the bar sends it away.
+        // Then back to what it was (with the same work area if that was "Kapalı").
+        let saved_hide = || -> Option<u64> {
+            let text = std::fs::read_to_string(paths::data_dir().join("settings.json")).ok()?;
+            let value: Value = serde_json::from_str(&text).ok()?;
+            value["prefs"]["behaviour.hide"].as_u64()
+        };
+        let hide_was = saved_hide().unwrap_or(0).min(2) as usize;
+        let shown_state = probe::take();
+        let full = height(&shown_state);
+        let hidden_now = |state: &probe::Probe| state.dock_rect.is_some_and(|rect| rect[3] - rect[1] <= 4);
+        let mut hiding = json!({ "was": hide_was });
+        if let (0, Some(bar)) = (hide_was, shown_state.dock_rect) {
+            let modes = [at(518.0, 136.0), at(574.0, 136.0), at(624.0, 136.0)];
+            let middle = ((bar[0] + bar[2]) / 2, bar[3]);
+            let inside = ((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+            click(modes[2].0, modes[2].1);
+            let always_hid = wait_until(4000, || {
+                let now = probe::take();
+                hidden_now(&now) && now.dock_rect.is_some_and(|rect| now.work_area[3] == rect[3])
+            });
+            let gone = probe::take();
+            unsafe {
+                let _ = SetCursorPos(middle.0, middle.1 - 1);
+            }
+            let came = wait_until(2000, || height(&probe::take()) == full);
+            sleep(300);
+            if let Some(rect) = probe::take().dock_rect {
+                probe::capture([rect[0], rect[1] - 20, rect[2], rect[3]], &run.folder.join("hiding-revealed.bmp"));
+            }
+            unsafe {
+                let _ = SetCursorPos(inside.0, inside.1);
+            }
+            let went_again = wait_until(3000, || hidden_now(&probe::take()));
+            // Smart, with a window over the bar: the pointer brings the bar up, and once it
+            // left the bar goes again because the window is still there.
+            click(modes[1].0, modes[1].1);
+            let cover = open_test_window_at(middle.0 - 300, middle.1 - 250, 600, 400);
+            unsafe {
+                let _ = SetCursorPos(middle.0, middle.1 - 1);
+            }
+            let smart_came = wait_until(2000, || height(&probe::take()) == full);
+            unsafe {
+                let _ = SetCursorPos(inside.0, inside.1);
+            }
+            let smart_hid = wait_until(4000, || hidden_now(&probe::take()));
+            if let Some(cover) = cover {
+                unsafe {
+                    let _ = DestroyWindow(cover);
+                }
+            }
+            click(modes[0].0, modes[0].1);
+            let back = wait_until(3000, || {
+                let now = probe::take();
+                height(&now) == full && now.work_area == shown_state.work_area
+            });
+            run.check("hiding", "the bar did not hide with \"Hep\" (or the screen strip stayed)", always_hid.is_some());
+            run.check("hiding", "the pointer on the screen's edge did not bring the bar back", came.is_some());
+            run.check("hiding", "the bar did not hide again after the pointer left", went_again.is_some());
+            run.check("hiding", "\"Akıllı\": the pointer on the edge did not bring the bar back", smart_came.is_some());
+            run.check("hiding", "\"Akıllı\" did not hide the bar under a window", smart_hid.is_some());
+            run.check("hiding", "the bar did not come back with \"Kapalı\" and the same work area", back.is_some());
+            hiding = json!({
+                "was": hide_was, "hidAfterMs": always_hid, "hiddenRect": gone.dock_rect, "hiddenWorkArea": gone.work_area,
+                "cameAfterMs": came, "wentAgainAfterMs": went_again, "smartCameAfterMs": smart_came, "smartHidAfterMs": smart_hid, "backAfterMs": back
+            });
+        } else {
+            run.errors.push(format!("hiding: not tried (hiding was {hide_was} before the test, or no dock)"));
+        }
+        scene["hiding"] = hiding;
         // So do the keys: Esc closes the window.
         press_escape();
         let mut closed = wait_until(3000, || find().is_none());

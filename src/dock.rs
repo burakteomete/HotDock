@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64
 
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_USE_HOSTBACKDROPBRUSH};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
@@ -41,7 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE,
     WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, HTTRANSPARENT, WS_EX_LAYERED, WS_EX_TRANSPARENT, WM_QUERYENDSESSION,
     WM_MOUSEWHEEL, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, SystemParametersInfoW, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WM_MOUSEFIRST, WM_MOUSELAST, SystemParametersInfoW, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 use crate::apps::{self, Entry, Pin};
@@ -469,6 +469,9 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
     if key.starts_with("dock.") {
         apply_look(window);
     }
+    if key == "behaviour.hide" {
+        apply_hiding(window);
+    }
     // Widening turned off for a tile that is wide just now: it narrows at once.
     for (which, _, timer) in GROWING {
         if key.starts_with("widgets.hover.") && !hover_of(which).0 && with_ui(|ui| ui.expanded(which)) == Some(true) {
@@ -549,6 +552,158 @@ fn apply_look(window: HWND) {
             SetTimer(Some(window), LOOK_TIMER, 60, None);
         },
     }
+}
+
+/// Hiding, as the Behaviour page set it: 0 never, 1 smart (while a window touches the
+/// bar), 2 always. Hidden, the bar slides below the screen's edge and the window becomes a
+/// strip a couple of pixels high along it; the pointer on that strip brings the bar back.
+/// In either hiding mode no strip of the screen is kept for the dock, so windows that fill
+/// the screen reach its bottom.
+fn hide_mode() -> u64 {
+    PREFS.with(|prefs| prefs.borrow().get("behaviour.hide").and_then(|mode| mode.as_u64()).unwrap_or(0).min(2))
+}
+
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+/// Since when (milliseconds since start-up) nothing has kept the bar up; 0 while something does.
+static UNNEEDED_SINCE: AtomicU64 = AtomicU64::new(0);
+static REVEAL_PENDING: AtomicBool = AtomicBool::new(false);
+/// While a hiding mode is on: looks every quarter second whether the bar should go or come.
+const HIDE_TIMER: usize = 14;
+const HIDE_CHECK_MS: u32 = 250;
+/// How long nothing must keep the bar up before it goes.
+const HIDE_AFTER_MS: u64 = 600;
+/// One-shot: the pointer reached the strip; the bar comes if it is still there.
+const REVEAL_TIMER: usize = 15;
+const REVEAL_AFTER_MS: u32 = 100;
+/// One-shot: the bar has slid away; the window becomes the strip.
+const SHRINK_TIMER: usize = 16;
+/// The strip's height at 100%.
+const STRIP_DIP: i32 = 2;
+
+/// The hiding mode changed (or the dock started): start or stop looking, bring the bar back
+/// if hiding is off, and keep the strip of the screen that goes with the mode.
+fn apply_hiding(window: HWND) {
+    let mode = hide_mode();
+    unsafe {
+        if mode == 0 {
+            let _ = KillTimer(Some(window), HIDE_TIMER);
+        } else {
+            SetTimer(Some(window), HIDE_TIMER, HIDE_CHECK_MS, None);
+        }
+    }
+    UNNEEDED_SINCE.store(0, Ordering::SeqCst);
+    if mode == 0 && HIDDEN.load(Ordering::SeqCst) {
+        reveal(window);
+    } else {
+        position(window);
+    }
+    log::info(&format!("Hiding: {}.", ["off", "smart", "always"][mode as usize]));
+}
+
+/// Whether something keeps the bar up just now, apart from the pointer on the strip.
+fn bar_needed(window: HWND, mode: u64) -> bool {
+    if DRAGGING.load(Ordering::SeqCst) || crate::menu::is_shown() || crate::traypanel::is_shown() || crate::preview::is_shown() {
+        return true;
+    }
+    // Start, Search, the calendar or the quick settings: Windows shows its own taskbar
+    // with them too.
+    if panels::open().is_some() {
+        return true;
+    }
+    if !HIDDEN.load(Ordering::SeqCst) && pointer_on_dock(window) {
+        return true;
+    }
+    mode == 1 && !window_on_bar()
+}
+
+fn pointer_on_dock(window: HWND) -> bool {
+    let (mut at, mut dock) = (POINT::default(), RECT::default());
+    unsafe {
+        let _ = GetCursorPos(&mut at);
+        let _ = GetWindowRect(window, &mut dock);
+    }
+    at.x >= dock.left && at.x < dock.right && at.y >= dock.top && at.y < dock.bottom
+}
+
+/// Whether an app's window (one the dock would show) reaches into the bar's place. Its
+/// visible frame counts, not the invisible border Windows puts round it for resizing.
+fn window_on_bar() -> bool {
+    let Some((left, right)) = with_ui(|ui| ui.pill_span()) else { return false };
+    let (full, _) = bar_rect();
+    let bar = RECT { left: full.left + left as i32, top: full.top, right: full.left + right as i32, bottom: full.bottom };
+    tracker::snapshot().iter().any(|app| unsafe {
+        let shown = HWND(app.hwnd as _);
+        if IsIconic(shown).as_bool() {
+            return false;
+        }
+        let mut frame = RECT::default();
+        if DwmGetWindowAttribute(shown, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
+            return false;
+        }
+        frame.left < bar.right && frame.right > bar.left && frame.top < bar.bottom && frame.bottom > bar.top
+    })
+}
+
+/// Every quarter second while a hiding mode is on.
+fn hide_check(window: HWND) {
+    let mode = hide_mode();
+    if mode == 0 {
+        return;
+    }
+    let needed = bar_needed(window, mode);
+    if HIDDEN.load(Ordering::SeqCst) {
+        if needed {
+            reveal(window);
+        }
+        return;
+    }
+    let now = unsafe { GetTickCount64() };
+    if needed {
+        UNNEEDED_SINCE.store(0, Ordering::SeqCst);
+        return;
+    }
+    let since = UNNEEDED_SINCE.load(Ordering::SeqCst);
+    if since == 0 {
+        UNNEEDED_SINCE.store(now, Ordering::SeqCst);
+    } else if now.saturating_sub(since) >= HIDE_AFTER_MS {
+        hide(window);
+    }
+}
+
+fn hide(window: HWND) {
+    if HIDDEN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    UNNEEDED_SINCE.store(0, Ordering::SeqCst);
+    dismiss();
+    if let Some(Err(e)) = with_ui(|ui| {
+        ui.hover(None);
+        ui.sink(true)
+    }) {
+        log::error(&format!("the bar could not slide away: {e}"));
+    }
+    unsafe {
+        SetTimer(Some(window), SHRINK_TIMER, crate::ui::SINK_MOTION.as_millis() as u32 + 30, None);
+    }
+    log::info("Dock hidden.");
+}
+
+fn reveal(window: HWND) {
+    if !HIDDEN.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    unsafe {
+        let _ = KillTimer(Some(window), SHRINK_TIMER);
+        let _ = KillTimer(Some(window), REVEAL_TIMER);
+    }
+    REVEAL_PENDING.store(false, Ordering::SeqCst);
+    UNNEEDED_SINCE.store(0, Ordering::SeqCst);
+    // The window first (its contents are still below its edge), then they slide up.
+    position(window);
+    if let Some(Err(e)) = with_ui(|ui| ui.sink(false)) {
+        log::error(&format!("the bar could not slide back: {e}"));
+    }
+    log::info("Dock shown.");
 }
 
 fn save_if_pending(window: HWND) {
@@ -1242,6 +1397,13 @@ pub fn run() -> i32 {
     taskbar_unsettled();
     register_appbar(window);
     position(window);
+    // A hiding mode starts looking now; the strip of the screen above already went with it.
+    if hide_mode() != 0 {
+        unsafe {
+            SetTimer(Some(window), HIDE_TIMER, HIDE_CHECK_MS, None);
+        }
+        log::info(&format!("Hiding: {}.", ["off", "smart", "always"][hide_mode() as usize]));
+    }
     // The notification area: from here on apps hand their icons to the dock.
     let mut place = RECT::default();
     unsafe {
@@ -1378,24 +1540,34 @@ fn position(window: HWND) {
     }
     let (mut rect, dpi_y) = bar_rect();
     let height = rect.bottom - rect.top;
+    // Hiding, the dock keeps no strip of the screen.
+    let reserved = if hide_mode() == 0 { height } else { 0 };
     if APPBAR_REGISTERED.load(Ordering::SeqCst) {
         let mut data = appbar_data(window);
         data.rc = rect;
+        data.rc.top = data.rc.bottom - reserved;
         tray::aside(|| unsafe {
             SHAppBarMessage(ABM_QUERYPOS, &mut data);
             // Windows may move the strip up past another bar; keep our own height.
-            data.rc.top = data.rc.bottom - height;
+            data.rc.top = data.rc.bottom - reserved;
             SHAppBarMessage(ABM_SETPOS, &mut data);
         });
-        rect = data.rc;
-        let kept = LAST_STRIP.swap(height, Ordering::SeqCst);
-        if kept != 0 && kept != height {
+        rect.bottom = data.rc.bottom;
+        rect.top = rect.bottom - height;
+        let kept = LAST_STRIP.swap(reserved + 1, Ordering::SeqCst);
+        if kept != 0 && kept != reserved + 1 {
             let mut work = RECT::default();
             unsafe {
                 let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut RECT as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
             }
-            log::info(&format!("Screen strip for the dock: {height} pixels; the work area now ends at {}.", work.bottom));
+            log::info(&format!("Screen strip for the dock: {reserved} pixels; the work area now ends at {}.", work.bottom));
         }
+    }
+    // The hidden notification area window stays over the whole bar; the dock's own window
+    // is the strip along the edge while the bar is away.
+    let bar_place = rect;
+    if HIDDEN.load(Ordering::SeqCst) {
+        rect.top = rect.bottom - (STRIP_DIP * dpi_y as i32 + 48) / 96;
     }
     // The place only: the bar was made topmost when it was created, and a full-screen window
     // (a game, the snipping tool) may have sent it behind, where it has to stay; Windows
@@ -1411,7 +1583,7 @@ fn position(window: HWND) {
             SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER,
         );
     }
-    tray::place(rect);
+    tray::place(bar_place);
     POSITIONING.store(false, Ordering::SeqCst);
     let (width, old_width) = (rect.right - rect.left, WINDOW_WIDTH.load(Ordering::SeqCst));
     let old_dpi = WINDOW_DPI.swap(dpi_y, Ordering::SeqCst);
@@ -1454,6 +1626,14 @@ fn clean_up(window: HWND) {
 }
 
 unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // While the bar is away the window is the strip along the screen's edge: the pointer
+    // resting on it brings the bar back, and nothing else the mouse does counts.
+    if HIDDEN.load(Ordering::SeqCst) && (WM_MOUSEFIRST..=WM_MOUSELAST).contains(&message) {
+        if message == WM_MOUSEMOVE && !REVEAL_PENDING.swap(true, Ordering::SeqCst) {
+            SetTimer(Some(window), REVEAL_TIMER, REVEAL_AFTER_MS, None);
+        }
+        return LRESULT(0);
+    }
     match message {
         WM_MOUSEMOVE => {
             if !TRACKING_POINTER.swap(true, Ordering::SeqCst) {
@@ -1522,6 +1702,25 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_TIMER if wparam.0 == SAVE_TIMER => {
             save_if_pending(window);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == HIDE_TIMER => {
+            hide_check(window);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == REVEAL_TIMER => {
+            let _ = KillTimer(Some(window), REVEAL_TIMER);
+            REVEAL_PENDING.store(false, Ordering::SeqCst);
+            if HIDDEN.load(Ordering::SeqCst) && pointer_on_dock(window) {
+                reveal(window);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == SHRINK_TIMER => {
+            let _ = KillTimer(Some(window), SHRINK_TIMER);
+            if HIDDEN.load(Ordering::SeqCst) {
+                position(window);
+            }
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == LOOK_TIMER => {

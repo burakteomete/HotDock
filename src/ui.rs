@@ -343,6 +343,9 @@ const MEDIA_MOTION: Duration = Duration::from_millis(200);
 /// How long the notification area's arrow takes to turn.
 const TRAY_TURN: Duration = Duration::from_millis(220);
 
+/// How long the bar takes to slide out of sight or back.
+pub const SINK_MOTION: Duration = Duration::from_millis(220);
+
 /// How long the dot takes to widen, narrow or change colour.
 const DOT_MOTION: Duration = Duration::from_millis(240);
 
@@ -373,6 +376,8 @@ pub struct Ui {
     tip_shown: bool,
     pill: Option<ContainerVisual>,
     pill_left: f32,
+    /// The bar's width before any tile widens.
+    pill_width: f32,
     drag: Option<Drag>,
     gfx: Gfx,
     metrics: Metrics,
@@ -453,6 +458,7 @@ impl Ui {
             tip_shown: false,
             pill: None,
             pill_left: 0.0,
+            pill_width: 0.0,
             drag: None,
             gfx,
             metrics: Metrics::at(dpi, Look::default()),
@@ -533,6 +539,31 @@ impl Ui {
 
     pub fn look(&self) -> Look {
         self.look
+    }
+
+    /// Where the bar is across the window just now (left and right edge, in pixels), tiles
+    /// that are wide included. The bar stays centred as they widen.
+    pub fn pill_span(&self) -> (f32, f32) {
+        let width = self.pill_width + self.extra;
+        let left = ((self.window_width - width) / 2.0).round();
+        (left, left + width)
+    }
+
+    /// Slides everything below the window's bottom edge (`down`), out of sight, or back up
+    /// to its place.
+    pub fn sink(&self, down: bool) -> Result<()> {
+        let compositor = &self.gfx.compositor;
+        let to = if down { window_height(self.dpi, self.look) as f32 + 4.0 } else { 0.0 };
+        // Leaving speeds up as it goes; coming back slows down as it arrives.
+        let ease = if down {
+            compositor.CreateCubicBezierEasingFunction(v2(0.4, 0.0), v2(1.0, 1.0))?
+        } else {
+            compositor.CreateCubicBezierEasingFunction(v2(0.2, 0.8), v2(0.2, 1.0))?
+        };
+        let animation = compositor.CreateScalarKeyFrameAnimation()?;
+        animation.InsertKeyFrameWithEasingFunction(1.0, to, &ease)?;
+        animation.SetDuration(SINK_MOTION.into())?;
+        self.gfx.root.StartAnimation(&HSTRING::from("Offset.Y"), &animation)
     }
 
     /// The round corner of a widget tile: concentric with the bar's, but never more than
@@ -844,6 +875,7 @@ impl Ui {
         self.pill = Some(pill);
         self.right = Some(right);
         self.pill_left = left_origin;
+        self.pill_width = pill_width;
         self.drag = None;
         self.cells = cells;
         // A rebuilt bar shows its marks as they are, without motion.
