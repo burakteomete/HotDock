@@ -41,7 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE,
     WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, HTTRANSPARENT, WS_EX_LAYERED, WS_EX_TRANSPARENT, WM_QUERYENDSESSION,
     WM_MOUSEWHEEL, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, SystemParametersInfoW, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 use crate::apps::{self, Entry, Pin};
@@ -51,8 +51,6 @@ use crate::{instance, journal, log, taskbar, tracker, tray, watchdog, wide, word
 
 pub const WINDOW_CLASS: PCWSTR = w!("HotDockBar");
 
-/// Bar height at 100% scale ("Medium" in the design: 54).
-const BAR_HEIGHT_DIP: i32 = 54;
 const KEEP_HIDDEN_TIMER: usize = 1;
 /// A fast timer that runs for a few seconds whenever the taskbar is unsettled.
 const UNSETTLED_TIMER: usize = 2;
@@ -446,6 +444,10 @@ fn look() -> Look {
         };
         look.separator_left = switch("dock.sepLeft").unwrap_or(true);
         look.separator_right = switch("dock.sepRight").unwrap_or(true);
+        if let Some(size) = number("dock.size") {
+            look.size = (size.clamp(0.0, 2.0)) as usize;
+        }
+        look.attached = switch("dock.attached").unwrap_or(true);
     });
     look
 }
@@ -467,6 +469,16 @@ fn apply_look(window: HWND) {
     match with_ui(|ui| ui.set_look(look)) {
         Some(Ok(true)) => {
             log::info(&format!("Dock look changed: {look:?}."));
+            // A new size, or floating: the window and the strip of the screen it keeps.
+            let mut now = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(window, &mut now);
+            }
+            let (wanted, _) = bar_rect();
+            if now.bottom - now.top != wanted.bottom - wanted.top {
+                position(window);
+                log::info(&format!("Dock window is now {} pixels tall.", wanted.bottom - wanted.top));
+            }
             dump();
         }
         Some(Ok(false)) => {}
@@ -1284,7 +1296,7 @@ fn bar_rect() -> (RECT, u32) {
     unsafe {
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
     }
-    let height = (BAR_HEIGHT_DIP * dpi_y as i32 + 48) / 96;
+    let height = crate::ui::window_height(dpi_y, look());
     let rect = RECT {
         left: screen.left,
         top: screen.bottom - height,
@@ -1293,6 +1305,9 @@ fn bar_rect() -> (RECT, u32) {
     };
     (rect, dpi_y)
 }
+
+/// The height of the strip of the screen last asked for.
+static LAST_STRIP: AtomicI32 = AtomicI32::new(0);
 
 /// Puts the bar in its place and reserves that strip of the screen.
 fn position(window: HWND) {
@@ -1304,13 +1319,21 @@ fn position(window: HWND) {
     if APPBAR_REGISTERED.load(Ordering::SeqCst) {
         let mut data = appbar_data(window);
         data.rc = rect;
-        unsafe {
+        tray::aside(|| unsafe {
             SHAppBarMessage(ABM_QUERYPOS, &mut data);
             // Windows may move the strip up past another bar; keep our own height.
             data.rc.top = data.rc.bottom - height;
             SHAppBarMessage(ABM_SETPOS, &mut data);
-        }
+        });
         rect = data.rc;
+        let kept = LAST_STRIP.swap(height, Ordering::SeqCst);
+        if kept != 0 && kept != height {
+            let mut work = RECT::default();
+            unsafe {
+                let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut RECT as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+            }
+            log::info(&format!("Screen strip for the dock: {height} pixels; the work area now ends at {}.", work.bottom));
+        }
     }
     // The place only: the bar was made topmost when it was created, and a full-screen window
     // (a game, the snipping tool) may have sent it behind, where it has to stay; Windows
@@ -1353,7 +1376,7 @@ fn clean_up(window: HWND) {
         let _ = KillTimer(Some(window), TRAY_TIMER);
         if APPBAR_REGISTERED.swap(false, Ordering::SeqCst) {
             let mut data = appbar_data(window);
-            SHAppBarMessage(ABM_REMOVE, &mut data);
+            tray::aside(|| SHAppBarMessage(ABM_REMOVE, &mut data));
         }
     }
     save_if_pending(window);

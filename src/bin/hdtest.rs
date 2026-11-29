@@ -1011,6 +1011,60 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         run.check("look", "the dock could not be drawn with a look from the sliders", drawn);
         run.check("look", "the sliders could not be put back", sliders_back.is_some());
         scene["sliders"] = json!({ "was": was, "strongAfterMs": strong, "lightAfterMs": light, "backAfterMs": sliders_back });
+        // Size and floating: the dock's window and the strip of the screen it keeps follow
+        // (the work area ends at the dock's top), then Medium and on the edge again. Windows
+        // filling the screen move with the work area while this runs.
+        let before = probe::take();
+        let height = |state: &probe::Probe| state.dock_rect.map(|rect| rect[3] - rect[1]);
+        let keeps_strip = |state: &probe::Probe| state.dock_rect.is_some_and(|rect| state.work_area[3] == rect[1]);
+        let h0 = height(&before);
+        let mut sizes = serde_json::Map::new();
+        let mut size_ok = h0.is_some();
+        for (name, x, bigger) in [("large", 1042.0, Some(true)), ("compact", 924.0, Some(false)), ("medium", 987.0, None)] {
+            let (x, y) = at(x, 256.0);
+            click(x, y);
+            let changed = wait_until(3000, || {
+                let now = probe::take();
+                let h = height(&now);
+                keeps_strip(&now) && match bigger {
+                    Some(true) => h > h0,
+                    Some(false) => h < h0,
+                    None => h == h0,
+                }
+            });
+            sleep(300);
+            let now = probe::take();
+            if bigger.is_some() {
+                if let Some(rect) = now.dock_rect {
+                    probe::capture([rect[0], rect[1] - 20, rect[2], rect[3]], &run.folder.join(format!("size-{name}.bmp")));
+                }
+            }
+            size_ok &= changed.is_some();
+            sizes.insert(name.into(), json!({ "afterMs": changed, "height": height(&now), "workArea": now.work_area }));
+        }
+        let attached = at(1050.0, 318.0);
+        click(attached.0, attached.1);
+        let floating = wait_until(3000, || {
+            let now = probe::take();
+            keeps_strip(&now) && height(&now) > h0
+        });
+        sleep(300);
+        let now = probe::take();
+        if let Some(rect) = now.dock_rect {
+            probe::capture([rect[0], rect[1] - 20, rect[2], rect[3]], &run.folder.join("size-floating.bmp"));
+        }
+        sizes.insert("floating".into(), json!({ "afterMs": floating, "height": height(&now) }));
+        click(attached.0, attached.1);
+        let edge_again = wait_until(3000, || {
+            let now = probe::take();
+            height(&now) == h0 && now.work_area == before.work_area
+        });
+        run.check("look", &format!("the dock's size did not follow the Dock page ({sizes:?})"), size_ok);
+        run.check("look", "the dock did not float when \"Ekrana yapışık\" was turned off", floating.is_some());
+        run.check("look", "the dock did not come back to the screen's edge with the same work area", edge_again.is_some());
+        sizes.insert("before".into(), json!({ "height": h0, "workArea": before.work_area }));
+        sizes.insert("edgeAgainAfterMs".into(), json!(edge_again));
+        scene["sizes"] = Value::Object(sizes);
         // A setting goes to the dock and into settings.json (half a second later): on the
         // Davranış page, "Dock'u kilitle" is turned on, checked, and turned off again.
         let saved_lock = || -> Option<bool> {

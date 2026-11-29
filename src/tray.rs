@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CopyIcon, EnumWindows, EVENT_OBJECT_REORDER, EVENT_SYSTEM_FOREGROUND, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
     FindWindowW, InSendMessage, IsWindow, PostMessageW, RegisterClassExW,
     RegisterWindowMessageW, SendMessageTimeoutW, SendNotifyMessageW, SetPropW, SetWindowPos, HICON,
-    HWND_TOPMOST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    HWND_BOTTOM, HWND_TOPMOST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WNDCLASSEXW,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -232,6 +232,29 @@ pub fn announce() {
 unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> windows::core::BOOL {
     (*(list.0 as *mut Vec<HWND>)).push(window);
     windows::core::BOOL(1)
+}
+
+/// Runs `send` with the hidden window behind Explorer's. What the dock itself sends "to the
+/// taskbar" (its own app bar messages) is sent by Windows to the first window of the class,
+/// and has to reach Explorer itself: passed on by the hidden window, the strip of the
+/// screen the dock keeps did not change.
+pub fn aside<R>(send: impl FnOnce() -> R) -> R {
+    let ours = WINDOW.load(Ordering::SeqCst);
+    if ours == 0 {
+        return send();
+    }
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    unsafe {
+        let _ = SetWindowPos(HWND(ours as _), Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+        if FindWindowW(CLASS, PCWSTR::null()).ok().is_some_and(|first| first.0 as isize == ours) {
+            log::warn("The hidden taskbar window is still found first; the dock's message may not reach Explorer.");
+        }
+    }
+    let answer = send();
+    unsafe {
+        let _ = SetWindowPos(HWND(ours as _), Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+    }
+    answer
 }
 
 /// Puts the hidden window ahead of Explorer's again if it has fallen behind. Returns

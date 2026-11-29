@@ -29,6 +29,11 @@ mod design {
     pub const CELL_GAP: f32 = 0.0;
     pub const ICON: f32 = 27.0;
     pub const CORNER: f32 = 20.0;
+    /// The bar's height in each size: Compact, Medium (the one everything here is measured
+    /// on) and Large. Everything else grows or shrinks with it.
+    pub const SIZES: [f32; 3] = [44.0, 54.0, 72.0];
+    /// Air under the bar when it does not sit on the screen's edge.
+    pub const FLOAT_GAP: f32 = 8.0;
     pub const DOT: f32 = 4.0;
     /// From the bottom of a cell to the bottom of the dot under it. Measured on the earlier
     /// HotDock: 6 pixels of air between an icon and its dot at 125%.
@@ -174,11 +179,29 @@ pub struct Look {
     /// The separator after Search, and the one before the notification area's arrow.
     pub separator_left: bool,
     pub separator_right: bool,
+    /// Compact (0), Medium (1) or Large (2).
+    pub size: usize,
+    /// On the screen's edge (only the top corners round), or floating a little above it.
+    pub attached: bool,
+}
+
+impl Look {
+    /// How much bigger than Medium everything is.
+    fn factor(&self) -> f32 {
+        design::SIZES[self.size.min(2)] / design::BAR
+    }
+}
+
+/// How tall the dock's window is at this scale and look: the bar, and the air under it
+/// when it floats.
+pub fn window_height(dpi: u32, look: Look) -> i32 {
+    let gap = if look.attached { 0.0 } else { (design::FLOAT_GAP * dpi as f32 / 96.0).round() };
+    (Metrics::at(dpi, look).bar + gap) as i32
 }
 
 impl Default for Look {
     fn default() -> Look {
-        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), separator_left: true, separator_right: true }
+        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), separator_left: true, separator_right: true, size: 1, attached: true }
     }
 }
 
@@ -216,16 +239,22 @@ struct Metrics {
 }
 
 impl Metrics {
-    fn at(dpi: u32, corner: f32) -> Metrics {
-        let px = |dip: f32| (dip * dpi as f32 / 96.0).round();
+    /// The sizes at this scale for this look. The corner grows with the size too, as in the
+    /// design (16, 20 and 26 for the three sizes at the default); a floating bar's corner is
+    /// at most half its height.
+    fn at(dpi: u32, look: Look) -> Metrics {
+        let scale = dpi as f32 / 96.0 * look.factor();
+        let px = |dip: f32| (dip * scale).round();
+        let bar = px(design::BAR);
+        let corner = if look.attached { px(look.corner) } else { px(look.corner).min((bar / 2.0).floor()) };
         Metrics {
-            scale: dpi as f32 / 96.0,
-            bar: px(design::BAR),
+            scale,
+            bar,
             cell: px(design::CELL),
             inset: px(design::INSET),
             gap: px(design::CELL_GAP),
-            icon: icon_pixels(design::ICON * dpi as f32 / 96.0),
-            corner: px(corner),
+            icon: icon_pixels(design::ICON * scale),
+            corner,
             dot: px(design::DOT),
         }
     }
@@ -426,7 +455,7 @@ impl Ui {
             pill_left: 0.0,
             drag: None,
             gfx,
-            metrics: Metrics::at(dpi, design::CORNER),
+            metrics: Metrics::at(dpi, Look::default()),
             window_width: window_width as f32,
             cells: Vec::new(),
             hovered: None,
@@ -466,7 +495,7 @@ impl Ui {
     /// The window moved to a screen of another size or scale.
     pub fn resize(&mut self, dpi: u32, window_width: i32) -> Result<()> {
         self.dpi = dpi;
-        self.metrics = Metrics::at(dpi, self.look.corner);
+        self.metrics = Metrics::at(dpi, self.look);
         self.window_width = window_width as f32;
         self.icons.clear();
         let entries = self.entries();
@@ -489,7 +518,11 @@ impl Ui {
             return Ok(false);
         }
         self.look = look;
-        self.metrics = Metrics::at(self.dpi, look.corner);
+        let icon = self.metrics.icon;
+        self.metrics = Metrics::at(self.dpi, look);
+        if self.metrics.icon != icon {
+            self.icons.clear();
+        }
         if self.cells.is_empty() {
             return Ok(false);
         }
@@ -608,8 +641,8 @@ impl Ui {
         pill.SetSize(v2(pill_width + self.media_expand_width() + self.claude_expand_width() + self.system_expand_width(), m.bar))?;
         self.tie(&pill, "Offset", format!("Vector3({pill_left:.3} - {GROWN} / 2, 0, 0)"))?;
         // Attached to the screen edge: the shape runs past the bottom of the window, so only
-        // the top corners are round.
-        let tall = m.bar + m.corner;
+        // the top corners are round. Floating, it is a pill round all over.
+        let tall = if self.look.attached { m.bar + m.corner } else { m.bar };
         self.gfx.growing(Some((&growth, GROWN)));
         let background = (
             self.gfx.glass(pill_width, m.bar, tall, m.corner),
