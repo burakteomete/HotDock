@@ -8,7 +8,8 @@ use windows::core::{Interface, Result, HSTRING};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
     AnimationIterationBehavior, CompositionColorBrush, CompositionRoundedRectangleGeometry,
-    CompositionSpriteShape, CompositionSurfaceBrush, ContainerVisual, ShapeVisual, SpriteVisual,
+    CompositionColorGradientStop, CompositionLinearGradientBrush, CompositionMappingMode, CompositionSpriteShape,
+    CompositionSurfaceBrush, ContainerVisual, ShapeVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -16,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::apps::Entry;
-use crate::gfx::{color, v2, v3, Gfx};
+use crate::gfx::{color, v2, v3, Gfx, Text};
 use crate::{icons, words};
 
 /// The "Medium" size from the design, in pixels at 100% scale.
@@ -136,19 +137,18 @@ mod design {
     pub const CLAUDE_END: f32 = 12.0;
     pub const CLAUDE_ROWS: f32 = 17.6;
     pub const CLAUDE_FONT: f32 = 12.0;
-    /// The GitHub tile: a grid of the last weeks (a column a week, Monday on top), in
-    /// GitHub's greens, then the numbers. Narrow, ten weeks with this week and the streak;
-    /// widened, nineteen weeks with today as well.
-    pub const GITHUB_TILE: f32 = 148.0;
-    pub const GITHUB_WIDE: f32 = 204.0;
-    pub const GITHUB_CELL: f32 = 4.0;
-    pub const GITHUB_CELL_GAP: f32 = 1.2;
-    pub const GITHUB_PAD: f32 = 9.6;
-    pub const GITHUB_TEXT_GAP: f32 = 8.0;
-    pub const GITHUB_END: f32 = 12.0;
+    /// The GitHub tile, as in the earlier HotDock: a line of numbers (this week, the
+    /// streak after a small flame; widened, today first as well) over a grid of the last
+    /// days, three rows high, a day a square, as many columns as the line is wide.
+    pub const GITHUB_PAD: f32 = 11.2;
     pub const GITHUB_FONT: f32 = 11.0;
-    pub const GITHUB_ROWS: f32 = 13.6;
-    pub const GITHUB_NARROW_WEEKS: usize = 10;
+    pub const GITHUB_CELL: f32 = 6.0;
+    pub const GITHUB_CELL_GAP: f32 = 1.6;
+    pub const GITHUB_LINE_GAP: f32 = 4.8;
+    /// Between a number and its word, between the groups, and after the flame.
+    pub const GITHUB_WORD_GAP: f32 = 3.2;
+    pub const GITHUB_GROUP_GAP: f32 = 10.4;
+    pub const GITHUB_FLAME_GAP: f32 = 2.0;
 }
 
 /// How much wider the bar is just now, as a compositor expression over its growth: the
@@ -179,7 +179,7 @@ const GITHUB_GREENS: [windows::UI::Color; 4] = [
     windows::UI::Color { A: 0xFF, R: 0x26, G: 0xA6, B: 0x41 },
     windows::UI::Color { A: 0xFF, R: 0x39, G: 0xD3, B: 0x53 },
 ];
-const GITHUB_EMPTY: windows::UI::Color = windows::UI::Color { A: 0x17, R: 0xFF, G: 0xFF, B: 0xFF };
+const GITHUB_EMPTY: windows::UI::Color = windows::UI::Color { A: 0x1F, R: 0xFF, G: 0xFF, B: 0xFF };
 /// The day's name on the date tile.
 const DAY_RED: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xFF, G: 0x69, B: 0x61 };
 
@@ -197,9 +197,6 @@ pub struct Look {
     /// The dot under a running app: faint, and stronger under the app in front. Orange by
     /// default, as in the earlier HotDock.
     pub dot: (u8, u8, u8),
-    /// The separator after Search, and the one before the notification area's arrow.
-    pub separator_left: bool,
-    pub separator_right: bool,
     /// Compact (0), Medium (1) or Large (2).
     pub size: usize,
     /// On the screen's edge (only the top corners round), or floating a little above it.
@@ -221,6 +218,17 @@ pub struct Paint {
     pub back: (u8, u8, u8),
 }
 
+/// The strip behind the dock: two halves meeting in the middle, each a gradient from
+/// clear (towards its outer side) to the app's colour, so that the strip spreads from the
+/// middle and draws back with soft edges.
+struct Strip {
+    root: ContainerVisual,
+    halves: [(SpriteVisual, CompositionLinearGradientBrush, CompositionColorGradientStop, CompositionColorGradientStop); 2],
+}
+
+/// How wide the soft edge of the strip is, against half the window.
+const STRIP_FADE: f32 = 0.45;
+
 /// How long the strip behind the dock takes to spread from the middle, or to draw back.
 const PAINT_SPREAD: Duration = Duration::from_millis(220);
 /// How long the colours take to change from one app's to another's.
@@ -235,7 +243,7 @@ pub fn window_height(dpi: u32, look: Look) -> i32 {
 
 impl Default for Look {
     fn default() -> Look {
-        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), separator_left: true, separator_right: true, size: 1, attached: true }
+        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), size: 1, attached: true }
     }
 }
 
@@ -306,11 +314,23 @@ pub enum Widget {
     Clock,
     GitHub,
     Apps,
+    /// A thin line between two items; the number tells one from another.
+    Separator(u16),
 }
 
 impl Widget {
     /// The dock as it was before the page existed.
-    pub const DEFAULT: [Widget; 7] = [Widget::Media, Widget::Claude, Widget::Apps, Widget::System, Widget::Tray, Widget::Status, Widget::Clock];
+    pub const DEFAULT: [Widget; 9] = [
+        Widget::Separator(1),
+        Widget::Media,
+        Widget::Claude,
+        Widget::Apps,
+        Widget::System,
+        Widget::Separator(2),
+        Widget::Tray,
+        Widget::Status,
+        Widget::Clock,
+    ];
 
     /// The name the page uses.
     pub fn from_id(id: &str) -> Option<Widget> {
@@ -323,7 +343,7 @@ impl Widget {
             "clock" => Widget::Clock,
             "github" => Widget::GitHub,
             "apps" => Widget::Apps,
-            _ => return None,
+            _ => Widget::Separator(id.strip_prefix("sep:")?.parse().ok()?),
         })
     }
 
@@ -465,7 +485,7 @@ pub struct Ui {
     /// the dock with its brush.
     paint: Option<Paint>,
     tint: Option<CompositionColorBrush>,
-    back: Option<(SpriteVisual, CompositionColorBrush)>,
+    back: Option<Strip>,
     /// The widgets in their order, and those of the tiles that widen that sit left of the
     /// apps (the apps move with them).
     widgets: Vec<Widget>,
@@ -537,6 +557,8 @@ pub struct Ui {
     github_parts: Option<ContainerVisual>,
     github_expanded: bool,
     github_extra: f32,
+    /// The tile's width narrow and widened, from its line of numbers.
+    github_size: (f32, f32),
 }
 
 struct ClockParts {
@@ -616,6 +638,7 @@ impl Ui {
             github_parts: None,
             github_expanded: false,
             github_extra: 0.0,
+            github_size: (0.0, 0.0),
         })
     }
 
@@ -723,33 +746,101 @@ impl Ui {
             change(tint, paint.map_or(color(self.look.glass, 0x1C, 0x1C, 0x20), |paint| colour(paint.bar)))?;
         }
         if self.back.is_none() {
-            let brush = compositor.CreateColorBrush()?;
-            let back = compositor.CreateSpriteVisual()?;
-            back.SetBrush(&brush)?;
-            back.SetScale(windows_numerics::Vector3 { X: 0.0, Y: 1.0, Z: 1.0 })?;
-            let (width, height) = (self.window_width, window_height(self.dpi, self.look) as f32);
-            back.SetSize(v2(width, height))?;
-            back.SetCenterPoint(v3(width / 2.0, 0.0))?;
-            self.gfx.root.Children()?.InsertAtBottom(&back)?;
-            self.back = Some((back, brush));
+            let strip = self.make_strip()?;
+            self.gfx.root.Children()?.InsertAtBottom(&strip.root)?;
+            self.back = Some(strip);
+            self.place_strip(false)?;
         }
-        let Some((back, brush)) = &self.back else { return Ok(true) };
-        let spread = |to: f32, ease: windows::UI::Composition::CompositionEasingFunction| -> Result<()> {
-            let animation = compositor.CreateScalarKeyFrameAnimation()?;
-            animation.InsertKeyFrameWithEasingFunction(1.0, to, &ease)?;
-            animation.SetDuration(PAINT_SPREAD.into())?;
-            back.StartAnimation(&HSTRING::from("Scale.X"), &animation)
+        let Some(strip) = &self.back else { return Ok(true) };
+        let points = |out: bool| self.strip_points(out);
+        let spread = |out: bool, ease: windows::UI::Composition::CompositionEasingFunction| -> Result<()> {
+            for (index, (_, brush, _, _)) in strip.halves.iter().enumerate() {
+                let (start, end) = points(out)[index];
+                for (property, to) in [("StartPoint", start), ("EndPoint", end)] {
+                    let animation = compositor.CreateVector2KeyFrameAnimation()?;
+                    animation.InsertKeyFrameWithEasingFunction(1.0, to, &ease)?;
+                    animation.SetDuration(PAINT_SPREAD.into())?;
+                    brush.StartAnimation(&HSTRING::from(property), &animation)?;
+                }
+            }
+            Ok(())
+        };
+        let recolour = |rgb: (u8, u8, u8), animate: bool| -> Result<()> {
+            for (_, _, clear, full) in &strip.halves {
+                for (stop, alpha) in [(clear, 0x00), (full, 0xFF)] {
+                    let to = color(alpha, rgb.0, rgb.1, rgb.2);
+                    if animate {
+                        let animation = compositor.CreateColorKeyFrameAnimation()?;
+                        animation.InsertKeyFrame(1.0, to)?;
+                        animation.SetDuration(PAINT_CHANGE.into())?;
+                        stop.StartAnimation(&HSTRING::from("Color"), &animation)?;
+                    } else {
+                        stop.SetColor(to)?;
+                    }
+                }
+            }
+            Ok(())
         };
         match (before, paint) {
             (None, Some(paint)) => {
-                brush.SetColor(colour(paint.back))?;
-                spread(1.0, compositor.CreateCubicBezierEasingFunction(v2(0.2, 0.8), v2(0.2, 1.0))?.cast()?)?;
+                recolour(paint.back, false)?;
+                spread(true, compositor.CreateCubicBezierEasingFunction(v2(0.2, 0.8), v2(0.2, 1.0))?.cast()?)?;
             }
-            (Some(_), Some(paint)) => change(brush, colour(paint.back))?,
-            (Some(_), None) => spread(0.0, compositor.CreateCubicBezierEasingFunction(v2(0.4, 0.0), v2(1.0, 1.0))?.cast()?)?,
+            (Some(_), Some(paint)) => recolour(paint.back, true)?,
+            (Some(_), None) => spread(false, compositor.CreateCubicBezierEasingFunction(v2(0.4, 0.0), v2(1.0, 1.0))?.cast()?)?,
             (None, None) => {}
         }
         Ok(true)
+    }
+
+    fn make_strip(&self) -> Result<Strip> {
+        let compositor = &self.gfx.compositor;
+        let root = compositor.CreateContainerVisual()?;
+        let half = || -> Result<(SpriteVisual, CompositionLinearGradientBrush, CompositionColorGradientStop, CompositionColorGradientStop)> {
+            let brush = compositor.CreateLinearGradientBrush()?;
+            brush.SetMappingMode(CompositionMappingMode::Absolute)?;
+            let clear = compositor.CreateColorGradientStopWithOffsetAndColor(0.0, color(0, 0x1C, 0x1C, 0x20))?;
+            let full = compositor.CreateColorGradientStopWithOffsetAndColor(1.0, color(0xFF, 0x1C, 0x1C, 0x20))?;
+            brush.ColorStops()?.Append(&clear)?;
+            brush.ColorStops()?.Append(&full)?;
+            let visual = compositor.CreateSpriteVisual()?;
+            visual.SetBrush(&brush)?;
+            root.Children()?.InsertAtTop(&visual)?;
+            Ok((visual, brush, clear, full))
+        };
+        let halves = [half()?, half()?];
+        Ok(Strip { root, halves })
+    }
+
+    /// Where each half's gradient runs (from clear to full colour), spread out or drawn
+    /// back. Spread, the clear end lies beyond the half's outer side; drawn back, the full
+    /// end lies beyond the middle.
+    fn strip_points(&self, out: bool) -> [(windows_numerics::Vector2, windows_numerics::Vector2); 2] {
+        let half = (self.window_width / 2.0).ceil();
+        let fade = (half * STRIP_FADE).round().max(1.0);
+        if out {
+            [(v2(-fade, 0.0), v2(0.0, 0.0)), (v2(half + fade, 0.0), v2(half, 0.0))]
+        } else {
+            [(v2(half, 0.0), v2(half + fade, 0.0)), (v2(0.0, 0.0), v2(-fade, 0.0))]
+        }
+    }
+
+    /// Sizes the strip to the window and sets it spread or drawn back, without moving.
+    fn place_strip(&self, out: bool) -> Result<()> {
+        let Some(strip) = &self.back else { return Ok(()) };
+        let height = window_height(self.dpi, self.look) as f32;
+        let half = (self.window_width / 2.0).ceil();
+        let points = self.strip_points(out);
+        for (index, (visual, brush, _, _)) in strip.halves.iter().enumerate() {
+            visual.SetSize(v2(half, height))?;
+            visual.SetOffset(v3(if index == 0 { 0.0 } else { self.window_width - half }, 0.0))?;
+            for property in ["StartPoint", "EndPoint"] {
+                brush.StopAnimation(&HSTRING::from(property))?;
+            }
+            brush.SetStartPoint(points[index].0)?;
+            brush.SetEndPoint(points[index].1)?;
+        }
+        Ok(())
     }
 
     pub fn paint(&self) -> Option<Paint> {
@@ -835,7 +926,8 @@ impl Ui {
             .filter(|widget| (*widget != Widget::Claude || self.claude.is_some()) && (*widget != Widget::GitHub || self.github.is_some()))
             .collect();
         let apps_at = order.iter().position(|widget| *widget == Widget::Apps).unwrap_or(order.len());
-        let (before, after) = (&order[..apps_at], order.get(apps_at + 1..).unwrap_or(&[]));
+        let before = &order[..apps_at];
+        self.github_size = self.github_sizes()?;
         let mut widths = HashMap::new();
         for widget in order.iter().copied() {
             let width = match widget {
@@ -847,6 +939,7 @@ impl Ui {
                 Widget::Clock => self.clock_width(&face)?,
                 Widget::GitHub => self.github_width(),
                 Widget::Apps => 0.0,
+                Widget::Separator(_) => (design::SEPARATOR_WIDTH * m.scale).round(),
             };
             widths.insert(widget, width);
         }
@@ -856,44 +949,40 @@ impl Ui {
             _ => None,
         });
 
-        // Where everything goes, from the bar's left edge, as if no tile were wide. Between
-        // Search and the first widget a separator (or the room between the apps and a tile).
+        // Where everything goes, from the bar's left edge, as if no tile were wide. The room
+        // before an item depends on what comes before it: Search, a separator, the apps or
+        // another tile.
         let search_end = m.inset + 2.0 * m.cell + m.gap;
         let mut places: Vec<(Widget, f32)> = Vec::new();
-        let mut separators: Vec<(f32, Option<Widget>)> = Vec::new();
         let mut x = search_end;
-        if self.look.separator_left {
-            separators.push((x + separator_lead, None));
-            x += separator_lead + separator + separator_gap;
-        } else if !before.is_empty() {
-            x += tile_lead;
-        }
-        for (index, widget) in before.iter().copied().enumerate() {
-            if index > 0 {
-                x += tile_gap;
-            }
-            places.push((widget, x));
-            x += widths[&widget];
-        }
-        if !before.is_empty() {
-            x += tile_lead;
-        }
-        self.lead = x - search_end;
-        let apps_end = search_end + self.lead + (count - 2.0) * (m.cell + m.gap);
-        // After the apps; the separator before the notification area's arrow stays with it.
-        let mut x = apps_end;
-        for (index, widget) in after.iter().copied().enumerate() {
-            if widget == Widget::Tray && self.look.separator_right {
-                x += separator_gap;
-                separators.push((x, Some(widget)));
-                x += separator + separator_gap;
+        let mut previous: Option<Widget> = None;
+        let mut apps_end = search_end + (count - 2.0) * (m.cell + m.gap);
+        self.lead = 0.0;
+        for widget in order.iter().copied() {
+            let before = match (previous, widget) {
+                (None, Widget::Separator(_)) => separator_lead,
+                (None, Widget::Apps) => 0.0,
+                (None, _) => tile_lead,
+                (Some(Widget::Separator(_)), _) | (Some(_), Widget::Separator(_)) => separator_gap,
+                (Some(Widget::Apps), _) | (Some(_), Widget::Apps) => tile_lead,
+                (Some(_), _) => tile_gap,
+            };
+            x += before;
+            if widget == Widget::Apps {
+                // The apps' own cells: the first one `lead` after Search's place.
+                self.lead = x - search_end;
+                apps_end = x + (count - 2.0) * (m.cell + m.gap);
+                x = apps_end;
             } else {
-                x += if index == 0 { tile_lead } else { tile_gap };
+                places.push((widget, x));
+                x += widths[&widget];
             }
-            places.push((widget, x));
-            x += widths[&widget];
+            previous = Some(widget);
         }
-        let pill_width = if after.is_empty() { apps_end + m.inset } else { x + tile_end };
+        let pill_width = match previous {
+            None | Some(Widget::Apps) => apps_end + m.inset,
+            Some(_) => x + tile_end,
+        };
         let pill_left = ((self.window_width - pill_width) / 2.0).round();
 
         // The bar grows with the tiles that widen: "Media", "Claude" and "System" are how
@@ -1049,21 +1138,17 @@ impl Ui {
         // The widgets and the separators, each in the layer for the tiles before it.
         let separator_height = (design::SEPARATOR_HEIGHT * m.scale).round();
         let separator_top = ((m.bar - separator_height) / 2.0).round();
-        for (left, next) in &separators {
-            let earlier: Vec<Widget> = match next {
-                None => Vec::new(),
-                Some(next) => order.iter().copied().take_while(|widget| widget != next).collect(),
-            };
-            let (layer, _) = layer_for(&earlier)?;
-            let line = self.gfx.separator(separator, separator_height, SEPARATOR_COLOUR)?;
-            line.SetOffset(v3(*left, separator_top))?;
-            layer.Children()?.InsertAtTop(&line)?;
-        }
         let top = self.tile_box().0;
         for (widget, left) in places {
             let earlier: Vec<Widget> = order.iter().copied().take_while(|other| *other != widget).collect();
             let (layer, growth_before) = layer_for(&earlier)?;
             let width = widths[&widget];
+            if let Widget::Separator(_) = widget {
+                let line = self.gfx.separator(separator, separator_height, SEPARATOR_COLOUR)?;
+                line.SetOffset(v3(left, separator_top))?;
+                layer.Children()?.InsertAtTop(&line)?;
+                continue;
+            }
             let (tile, plate, target, extra_now) = match widget {
                 Widget::Media => {
                     let (tile, plate) = self.media_tile(width)?;
@@ -1093,7 +1178,7 @@ impl Ui {
                     let (tile, plate) = self.github_tile(width)?;
                     (tile, plate, Target::GitHub, github_extra)
                 }
-                Widget::Apps => continue,
+                Widget::Apps | Widget::Separator(_) => continue,
             };
             tile.SetOffset(v3(left, top))?;
             layer.Children()?.InsertAtTop(&tile)?;
@@ -1113,11 +1198,11 @@ impl Ui {
         let root = self.gfx.root.Children()?;
         root.RemoveAll()?;
         // The strip behind the dock, under everything, as wide and tall as the window.
-        if let Some((back, _)) = &self.back {
-            let (width, height) = (self.window_width, window_height(self.dpi, self.look) as f32);
-            back.SetSize(v2(width, height))?;
-            back.SetCenterPoint(v3(width / 2.0, 0.0))?;
-            root.InsertAtTop(back)?;
+        if self.back.is_some() {
+            self.place_strip(self.paint.is_some())?;
+        }
+        if let Some(strip) = &self.back {
+            root.InsertAtTop(&strip.root)?;
         }
         root.InsertAtTop(&pill)?;
         self.pill = Some(pill);
@@ -1526,11 +1611,11 @@ impl Ui {
     }
 
     fn github_width(&self) -> f32 {
-        (design::GITHUB_TILE * self.metrics.scale).round()
+        self.github_size.0
     }
 
     fn github_expand_width(&self) -> f32 {
-        (design::GITHUB_WIDE * self.metrics.scale).round() - self.github_width()
+        (self.github_size.1 - self.github_size.0).max(0.0)
     }
 
     /// The GitHub tile widens only while it has a calendar to show.
@@ -1552,8 +1637,12 @@ impl Ui {
             return Ok(());
         }
         let was_on = self.github.is_some();
+        let size = self.github_size;
         self.github = state;
-        if was_on != self.github.is_some() {
+        let new_size = self.github_sizes()?;
+        if was_on != self.github.is_some() || new_size != size {
+            // A tile more or less, or one of another width.
+            self.github_size = new_size;
             let entries = self.entries();
             return self.build(entries);
         }
@@ -1561,6 +1650,56 @@ impl Ui {
             self.expand(Grow::GitHub, false);
         }
         self.draw_github()
+    }
+
+    /// The pieces of the tile's line, left to right: a number (bright), a word (grey) or the
+    /// flame, each with the room before it. Narrow, this week and the streak; widened,
+    /// today first. Without a calendar, a short note.
+    fn github_line(&self, wide: bool) -> Result<Vec<(f32, Text, bool)>> {
+        use crate::github::State;
+        let m = self.metrics;
+        let font = design::GITHUB_FONT * m.scale;
+        let gap = |units: f32| (units * m.scale).round();
+        let white = color(0xFF, 0xF5, 0xF5, 0xF7);
+        let number = |value: &str| self.gfx.text(value, crate::gfx::UI_FONT, font, 700, white);
+        let word = |value: &str| self.gfx.text(value, crate::gfx::UI_FONT, font, 400, SECONDARY_TEXT);
+        let mut line = Vec::new();
+        match &self.github {
+            Some(State::Shown(activity)) => {
+                if wide {
+                    line.push((0.0, number(&activity.today.to_string())?, false));
+                    line.push((gap(design::GITHUB_WORD_GAP), word(words::github_today())?, false));
+                }
+                line.push((if wide { gap(design::GITHUB_GROUP_GAP) } else { 0.0 }, number(&activity.week.to_string())?, false));
+                line.push((gap(design::GITHUB_WORD_GAP), word(words::github_week())?, false));
+                let flame = self.gfx.text("\u{1F525}", "Segoe UI Emoji", font * 0.92, 400, white)?;
+                line.push((gap(design::GITHUB_GROUP_GAP), flame, true));
+                line.push((gap(design::GITHUB_FLAME_GAP), number(&activity.streak.to_string())?, false));
+                line.push((gap(design::GITHUB_WORD_GAP), word(words::github_streak())?, false));
+            }
+            Some(State::Failed(_)) => {
+                line.push((0.0, number("—")?, false));
+                line.push((gap(design::GITHUB_WORD_GAP), word(words::github_week())?, false));
+                line.push((gap(design::GITHUB_GROUP_GAP), number("—")?, false));
+                line.push((gap(design::GITHUB_WORD_GAP), word(words::github_streak())?, false));
+            }
+            Some(State::NoKey) => line.push((0.0, word(words::github_key_needed())?, false)),
+            Some(State::Rejected) => line.push((0.0, word(words::github_key_refused())?, false)),
+            _ => line.push((0.0, word(words::connecting())?, false)),
+        }
+        Ok(line)
+    }
+
+    /// The tile's width narrow and widened: its line of numbers and the room either side.
+    fn github_sizes(&self) -> Result<(f32, f32)> {
+        if self.github.is_none() {
+            return Ok((0.0, 0.0));
+        }
+        let pad = (design::GITHUB_PAD * self.metrics.scale).round();
+        let width = |line: Vec<(f32, Text, bool)>| (line.iter().map(|(before, text, _)| before + text.width).sum::<f32>() + 2.0 * pad).ceil();
+        let narrow = width(self.github_line(false)?);
+        let wide = if self.github_expandable() { width(self.github_line(true)?).max(narrow) } else { narrow };
+        Ok((narrow, wide))
     }
 
     fn github_tile(&mut self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
@@ -1583,124 +1722,87 @@ impl Ui {
         Ok((tile, plate))
     }
 
-    /// Draws the GitHub calendar into its tile. Narrow: the last ten weeks and, beside
-    /// them, this week's contributions and the streak. Widened under the pointer: nineteen
-    /// weeks, and today as well; the wide contents fade in at the end of the widening as the
-    /// narrow ones fade out. Without a key (or with one GitHub refused) a short note takes
-    /// the numbers' place.
+    /// Draws the GitHub tile: the line of numbers, and under it the last days, three to a
+    /// column (the oldest top left, today bottom right) in GitHub's greens, as many columns
+    /// as fit under the line. Widened under the pointer the line has today too and the grid
+    /// more days; the wide contents fade in at the end of the widening as the narrow ones
+    /// fade out.
     fn draw_github(&mut self) -> Result<()> {
         use crate::github::State;
         let (Some(container), Some(state)) = (self.github_parts.clone(), self.github.clone()) else { return Ok(()) };
         let m = self.metrics;
         let px = |units: f32| (units * m.scale).round();
         let height = self.tile_box().1;
-        let width = self.github_width();
         let full = self.github_expand_width().max(1.0);
         let children = container.Children()?;
         children.RemoveAll()?;
         let compositor = self.gfx.compositor.clone();
         let font = design::GITHUB_FONT * m.scale;
-        let white = color(0xFF, 0xF5, 0xF5, 0xF7);
-        let activity = match &state {
-            State::Shown(activity) => Some(activity.clone()),
-            _ => None,
+        let days: Vec<u32> = match &state {
+            State::Shown(activity) => activity.weeks.iter().flat_map(|week| week.iter().flatten().copied()).collect(),
+            _ => Vec::new(),
         };
-
-        // The grid: a column a week, Monday on top; the last `weeks` of them.
-        let cell = px(design::GITHUB_CELL).max(2.0);
+        let pad = px(design::GITHUB_PAD);
+        let cell = px(design::GITHUB_CELL).max(3.0);
         let gap = (design::GITHUB_CELL_GAP * m.scale).max(1.0).round();
-        let grid_height = 7.0 * cell + 6.0 * gap;
-        let top = ((height - grid_height) / 2.0).round();
-        let left = px(design::GITHUB_PAD);
-        let grid = |weeks: usize| -> Result<ShapeVisual> {
+        let grid_height = 3.0 * cell + 2.0 * gap;
+        // The line's capitals and the grid, together in the middle of the tile.
+        let cap = (font * 0.727).round();
+        let block = cap + px(design::GITHUB_LINE_GAP) + grid_height;
+        let line_top = ((height - block) / 2.0).round();
+        let grid_top = line_top + cap + px(design::GITHUB_LINE_GAP);
+        let draw = |into: &ContainerVisual, wide: bool| -> Result<()> {
+            // The line.
+            let mut x = pad;
+            let middle = line_top + cap / 2.0;
+            for (before, text, flame) in self.github_line(wide)? {
+                x += before;
+                let label = self.gfx.label(&text)?;
+                let top = if flame { (middle - text.height / 2.0).round() } else { cap_top(middle, font) };
+                label.SetOffset(v3(x.round(), top))?;
+                into.Children()?.InsertAtTop(&label)?;
+                x += text.width;
+            }
+            // The grid, as wide as the line.
+            let room = x - pad;
+            let columns = (((room + gap) / (cell + gap)).floor() as usize).max(1);
             let visual = compositor.CreateShapeVisual()?;
-            visual.SetSize(v2(weeks as f32 * (cell + gap), grid_height))?;
-            visual.SetOffset(v3(left, top))?;
+            visual.SetSize(v2(columns as f32 * (cell + gap), grid_height))?;
+            visual.SetOffset(v3(pad, grid_top))?;
             let shapes = visual.Shapes()?;
-            let all = activity.as_ref().map(|activity| activity.weeks.clone()).unwrap_or_else(|| vec![[Some(0); 7]; crate::github::WEEKS]);
-            let shown = &all[all.len().saturating_sub(weeks)..];
-            let most = shown.iter().flat_map(|week| week.iter().flatten()).copied().max().unwrap_or(0).max(1);
+            let shown = &days[days.len().saturating_sub(columns * 3)..];
+            let most = shown.iter().copied().max().unwrap_or(0).max(1);
             let brushes: Vec<CompositionColorBrush> = std::iter::once(GITHUB_EMPTY).chain(GITHUB_GREENS).map(|colour| compositor.CreateColorBrushWithColor(colour)).collect::<Result<_>>()?;
-            for (column, week) in shown.iter().enumerate() {
-                for (row, day) in week.iter().enumerate() {
-                    let Some(count) = day else { continue };
-                    // As GitHub does it: a quarter of the busiest day for each step up.
-                    let level = if *count == 0 { 0 } else { ((*count as f32 / most as f32 * 4.0).ceil() as usize).clamp(1, 4) };
-                    let geometry = compositor.CreateRoundedRectangleGeometry()?;
-                    geometry.SetSize(v2(cell, cell))?;
-                    geometry.SetCornerRadius(v2(cell * 0.25, cell * 0.25))?;
-                    geometry.SetOffset(v2(column as f32 * (cell + gap), row as f32 * (cell + gap)))?;
-                    let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
-                    shape.SetFillBrush(&brushes[level])?;
-                    shapes.Append(&shape)?;
-                }
+            // Today in the last square: a short calendar starts its first column lower down.
+            let missing = columns * 3 - shown.len();
+            for index in 0..columns * 3 {
+                let level = match index.checked_sub(missing).and_then(|day| shown.get(day)) {
+                    // As GitHub does it: a quarter of the busiest day shown for each step up.
+                    Some(&count) if count > 0 => ((count as f32 / most as f32 * 4.0).ceil() as usize).clamp(1, 4),
+                    _ => 0,
+                };
+                let geometry = compositor.CreateRoundedRectangleGeometry()?;
+                geometry.SetSize(v2(cell, cell))?;
+                geometry.SetCornerRadius(v2(cell * 0.28, cell * 0.28))?;
+                geometry.SetOffset(v2((index / 3) as f32 * (cell + gap), (index % 3) as f32 * (cell + gap)))?;
+                let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
+                shape.SetFillBrush(&brushes[level])?;
+                shapes.Append(&shape)?;
             }
-            Ok(visual)
-        };
-        let line = |into: &ContainerVisual, text: &str, weight: i32, colour: windows::UI::Color, at: f32, middle: f32, ending: Option<f32>| -> Result<()> {
-            let text = self.gfx.text(text, crate::gfx::UI_FONT, font, weight, colour)?;
-            let label = self.gfx.label(&text)?;
-            let top = cap_top(middle, font);
-            match ending {
-                None => label.SetOffset(v3(at, top))?,
-                Some(width) => {
-                    let left = (width - px(design::GITHUB_END) - text.width).round();
-                    label.SetOffset(v3(left, top))?;
-                    self.tie(&label, "Offset", format!("Vector3({left:.3} + p.GitHub, {top:.3}, 0)"))?;
-                }
-            }
-            into.Children()?.InsertAtTop(&label)?;
+            into.Children()?.InsertAtTop(&visual)?;
             Ok(())
         };
-
-        // Narrow.
         let narrow = compositor.CreateContainerVisual()?;
-        narrow.SetSize(v2(width + full, height))?;
+        narrow.SetSize(v2(self.github_size.1.max(self.github_size.0), height))?;
         children.InsertAtTop(&narrow)?;
-        self.tie(&narrow, "Opacity", format!("1 - Clamp(p.GitHub / {full:.3} / 0.45, 0, 1)"))?;
-        let narrow_weeks = design::GITHUB_NARROW_WEEKS;
-        narrow.Children()?.InsertAtTop(&grid(narrow_weeks)?)?;
-        let text_at = left + narrow_weeks as f32 * (cell + gap) - gap + px(design::GITHUB_TEXT_GAP);
-        let note = match &state {
-            State::NoKey => Some(words::github_key_needed()),
-            State::Rejected => Some(words::github_key_refused()),
-            State::Waiting => Some(words::connecting()),
-            _ => None,
-        };
-        let step = px(design::GITHUB_ROWS);
-        if let Some(note) = note {
-            let room = width - text_at - px(design::GITHUB_END);
-            let small = design::CLAUDE_SMALL * m.scale;
-            let text = self.gfx.text_within(note, crate::gfx::UI_FONT, small, 400, SECONDARY_TEXT, Some(room))?;
-            let label = self.gfx.label(&text)?;
-            label.SetOffset(v3(text_at, cap_top(height / 2.0, small)))?;
-            narrow.Children()?.InsertAtTop(&label)?;
-            return Ok(());
-        }
-        let number = |value: Option<u32>| value.map_or("—".to_owned(), |value| value.to_string());
-        let (upper, lower) = (height / 2.0 - step / 2.0, height / 2.0 + step / 2.0);
-        line(&narrow, words::github_week(), 500, white, text_at, upper, None)?;
-        line(&narrow, &number(activity.as_ref().map(|activity| activity.week)), 600, white, 0.0, upper, Some(width))?;
-        line(&narrow, words::github_streak(), 500, SECONDARY_TEXT, text_at, lower, None)?;
-        line(&narrow, &number(activity.as_ref().map(|activity| activity.streak)), 600, SECONDARY_TEXT, 0.0, lower, Some(width))?;
-
-        // Widened: more weeks, and today too.
-        if let Some(activity) = &activity {
+        draw(&narrow, false)?;
+        if self.github_expandable() {
+            self.tie(&narrow, "Opacity", format!("1 - Clamp(p.GitHub / {full:.3} / 0.45, 0, 1)"))?;
             let wide = compositor.CreateContainerVisual()?;
-            wide.SetSize(v2(width + full, height))?;
+            wide.SetSize(v2(self.github_size.1, height))?;
             children.InsertAtTop(&wide)?;
             self.tie(&wide, "Opacity", format!("Clamp((p.GitHub / {full:.3} - 0.45) / 0.55, 0, 1)"))?;
-            let weeks = crate::github::WEEKS;
-            wide.Children()?.InsertAtTop(&grid(weeks)?)?;
-            let text_at = left + weeks as f32 * (cell + gap) - gap + px(design::GITHUB_TEXT_GAP);
-            for (name, value, middle, colour) in [
-                (words::github_today(), activity.today, height / 2.0 - step, white),
-                (words::github_week(), activity.week, height / 2.0, white),
-                (words::github_streak(), activity.streak, height / 2.0 + step, SECONDARY_TEXT),
-            ] {
-                line(&wide, name, 500, colour, text_at, middle, None)?;
-                line(&wide, &value.to_string(), 600, colour, 0.0, middle, Some(width))?;
-            }
+            draw(&wide, true)?;
         }
         Ok(())
     }

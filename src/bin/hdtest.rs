@@ -929,11 +929,9 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         sleep(300);
         probe::capture([rect.left, rect.top, rect.right, rect.bottom], &run.folder.join("settings-dock.bmp"));
         run.check("settings", "a click in the side menu did not reach the page", dock_page.is_some());
-        // The Dock page's look reaches the dock: the dots change colour and the separator
-        // before the notification area's arrow is switched (the arrow moves), then both are
-        // put back as they were. The colour buttons sit further left when the user has a
-        // colour of their own (its button comes before the "+").
-        let tray_x = |run: &Run| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("tray")).and_then(|cell| cell["x"].as_i64());
+        // The Dock page's look reaches the dock: the dots change colour, then go back to the
+        // user's own. The colour buttons sit further left when the user has a colour of their
+        // own (its button comes before the "+").
         let saved_prefs = || -> Value {
             let text = std::fs::read_to_string(paths::data_dir().join("settings.json")).unwrap_or_default();
             serde_json::from_str::<Value>(&text).map(|value| value["prefs"].clone()).unwrap_or(Value::Null)
@@ -943,7 +941,7 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             (prefs["dock.dot"].as_str().unwrap_or("orange").to_string(), prefs["dock.sepRight"].as_bool().unwrap_or(true))
         };
         let at = |x: f32, y: f32| (rect.left + (x * scale) as i32, rect.top + (y * scale) as i32);
-        let (dot_was, separator_was) = saved_look();
+        let (dot_was, _) = saved_look();
         let own_colour = saved_prefs()["dock.dotCustom"].as_str().is_some_and(|colour| !colour.is_empty());
         let shift = if own_colour { 36.0 } else { 0.0 };
         let button = |id: &str| -> (i32, i32) {
@@ -956,29 +954,19 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             at(x - shift, 571.0)
         };
         let (other, other_rgb) = if dot_was == "blue" { ("white", "dot: (245, 245, 247)") } else { ("blue", "dot: (10, 132, 255)") };
-        let separator = at(1050.0, 696.0);
-        let tray_before = tray_x(run);
         let (x, y) = button(other);
         click(x, y);
         let dots_changed = wait_until(3000, || logged(other_rgb).is_some());
-        click(separator.0, separator.1);
-        let switched = format!("separator_right: {}", !separator_was);
-        let separator_switched = wait_until(3000, || logged(&switched).is_some());
         sleep(300);
-        let tray_after = tray_x(run);
         if let Some(state) = probe::take().dock_rect {
             probe::capture(state, &run.folder.join("look-changed.bmp"));
         }
-        click(separator.0, separator.1);
-        sleep(300);
         let (x, y) = button(&dot_was);
         click(x, y);
-        let look_back = wait_until(3000, || saved_look() == (dot_was.clone(), separator_was) && tray_x(run) == tray_before);
+        let look_back = wait_until(3000, || saved_look().0 == dot_was);
         run.check("look", "the dots did not change colour from the Dock page", dots_changed.is_some());
-        run.check("look", "the separator could not be switched from the Dock page", separator_switched.is_some());
-        run.check("look", &format!("the arrow did not move with the separator ({tray_before:?} -> {tray_after:?})"), tray_before.is_some() && tray_after != tray_before);
-        run.check("look", &format!("the dock's look could not be put back ({dot_was}, {separator_was})"), look_back.is_some());
-        scene["look"] = json!({ "dotWas": dot_was, "ownColour": own_colour, "dotsChangedAfterMs": dots_changed, "separatorSwitchedAfterMs": separator_switched, "trayBefore": tray_before, "trayAfter": tray_after, "backAfterMs": look_back });
+        run.check("look", &format!("the dock's look could not be put back ({dot_was})"), look_back.is_some());
+        scene["look"] = json!({ "dotWas": dot_was, "ownColour": own_colour, "dotsChangedAfterMs": dots_changed, "backAfterMs": look_back });
         // The sliders, from the keyboard (a click on a row's name puts the keys on its
         // slider): glass, tiles and corner all the way up, then glass and corner all the way
         // down, each bar captured; then each is put back to what it was, a step at a time.
@@ -1097,7 +1085,7 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             let text = std::fs::read_to_string(paths::data_dir().join("settings.json")).unwrap_or_default();
             let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             let claude = value["claude_usage"].as_bool().unwrap_or(false);
-            let order = page_order(&value["prefs"]["widgets.dock"]);
+            let order = page_order(&value["prefs"]);
             order.iter().filter(|id| claude || id.as_str() != "claude").position(|id| id == "system")
         };
         let system_cell = |run: &Run| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("system"));
@@ -1116,7 +1104,7 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             // The order reaches the dock: the last widget in the list is dragged above the one
             // before it (on the dock it then comes first of the two), and back again.
             let claude_on = saved_prefs_root()["claude_usage"].as_bool().unwrap_or(false);
-            let shown: Vec<String> = page_order(&saved_prefs()["widgets.dock"]).into_iter().filter(|id| claude_on || id != "claude").collect();
+            let shown: Vec<String> = page_order(&saved_prefs()).into_iter().filter(|id| claude_on || id != "claude").collect();
             let kind = |id: &str| match id {
                 "apps" => "app",
                 other => other,
@@ -1124,31 +1112,50 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             .to_string();
             let x_of = |run: &Run, id: &str| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!(kind(id))).and_then(|cell| cell["x"].as_i64());
             let mut order_test = json!({ "shown": shown });
-            if shown.len() >= 2 {
-                let (last, previous) = (shown[shown.len() - 1].clone(), shown[shown.len() - 2].clone());
+            // The last two neighbours that are not separators.
+            let pair = (1..shown.len()).rev().find(|&index| !shown[index].starts_with("sep:") && !shown[index - 1].starts_with("sep:"));
+            if let Some(index) = pair {
+                let (last, previous) = (shown[index].clone(), shown[index - 1].clone());
                 let row_y = |index: usize| 126.0 + 52.0 * index as f32;
-                let (row_x, last_y) = at(382.0, row_y(shown.len() - 1));
-                let swapped_saved = |list: &Value| {
-                    let now: Vec<String> = page_order(list).into_iter().filter(|id| claude_on || id != "claude").collect();
-                    now.len() == shown.len() && now[shown.len() - 2] == last && now[shown.len() - 1] == previous
-                };
+                let (row_x, last_y) = at(382.0, row_y(index));
+                let current = || -> Vec<String> { page_order(&saved_prefs()).into_iter().filter(|id| claude_on || id != "claude").collect() };
                 drag((row_x, last_y), (row_x, last_y - (60.0 * scale) as i32));
                 let swapped = wait_until(3000, || {
-                    swapped_saved(&saved_prefs()["widgets.dock"]) && matches!((x_of(run, &last), x_of(run, &previous)), (Some(a), Some(b)) if a < b)
+                    let now = current();
+                    now.len() == shown.len() && now[index - 1] == last && now[index] == previous && matches!((x_of(run, &last), x_of(run, &previous)), (Some(a), Some(b)) if a < b)
                 });
                 sleep(300);
                 if let Some(bar) = probe::take().dock_rect {
                     probe::capture([bar[0], bar[1] - 20, bar[2], bar[3]], &run.folder.join("widgets-reordered.bmp"));
                 }
-                let (_, moved_y) = at(382.0, row_y(shown.len() - 2));
+                let (_, moved_y) = at(382.0, row_y(index - 1));
                 drag((row_x, moved_y), (row_x, moved_y + (60.0 * scale) as i32));
-                let back = wait_until(3000, || {
-                    let now: Vec<String> = page_order(&saved_prefs()["widgets.dock"]).into_iter().filter(|id| claude_on || id != "claude").collect();
-                    now == shown && matches!((x_of(run, &previous), x_of(run, &last)), (Some(a), Some(b)) if a < b)
-                });
+                let back = wait_until(3000, || current() == shown && matches!((x_of(run, &previous), x_of(run, &last)), (Some(a), Some(b)) if a < b));
                 run.check("widgets", &format!("dragging {last} above {previous} on the Widgets page did not reach the dock"), swapped.is_some());
                 run.check("widgets", "the widget order could not be put back", back.is_some());
-                order_test = json!({ "shown": shown, "swappedAfterMs": swapped, "backAfterMs": back });
+                // A separator added at the end widens the bar (the last tile moves), and goes
+                // again with "Kaldır". Only while the button is in sight.
+                let mut separator_test = Value::Null;
+                if shown.len() <= 10 {
+                    // What moves depends on where the dock is anchored, so the whole bar is
+                    // compared: its window and every cell in it.
+                    let layout = |run: &Run| (probe::take().dock_rect, shown_apps(run).iter().map(|cell| cell["x"].as_i64()).collect::<Vec<_>>());
+                    let before = layout(run);
+                    let (add_x, add_y) = at(447.0, 126.0 + 52.0 * (shown.len() - 1) as f32 + 58.0);
+                    click(add_x, add_y);
+                    let added = wait_until(3000, || current().len() == shown.len() + 1 && layout(run) != before);
+                    sleep(300);
+                    if let Some(bar) = probe::take().dock_rect {
+                        probe::capture([bar[0], bar[1] - 20, bar[2], bar[3]], &run.folder.join("separator-added.bmp"));
+                    }
+                    let (remove_x, remove_y) = at(1062.0, 99.0);
+                    click(remove_x, remove_y);
+                    let removed = wait_until(3000, || current() == shown && layout(run) == before);
+                    run.check("widgets", "a separator added on the Widgets page did not reach the dock", added.is_some());
+                    run.check("widgets", "the added separator could not be taken away again", removed.is_some());
+                    separator_test = json!({ "addedAfterMs": added, "removedAfterMs": removed });
+                }
+                order_test = json!({ "shown": shown, "swappedAfterMs": swapped, "backAfterMs": back, "separator": separator_test });
             }
             scene["widgetOrder"] = order_test;
             press(382.0, 126.0 + 52.0 * row as f32);
@@ -1511,15 +1518,27 @@ fn other_screen_docks(run: &mut Run, at: &dyn Fn(f32, f32) -> (i32, i32), logged
 }
 
 /// The Widgets page's list as the page shows it: the saved one (or the default), with the
-/// apps among the widgets where they always were if the list does not place them.
-fn page_order(list: &Value) -> Vec<String> {
-    let mut order: Vec<String> = list
+/// apps among the widgets where they always were if the list does not place them, and the
+/// separators where the Dock page's old switches had them if the list is from before they
+/// were items of their own.
+fn page_order(prefs: &Value) -> Vec<String> {
+    let mut order: Vec<String> = prefs["widgets.dock"]
         .as_array()
         .map(|list| list.iter().filter_map(|id| id.as_str().map(str::to_string)).collect())
-        .unwrap_or_else(|| ["media", "claude", "apps", "system", "tray", "status", "clock"].iter().map(|id| id.to_string()).collect());
+        .unwrap_or_else(|| ["sep:1", "media", "claude", "apps", "system", "sep:2", "tray", "status", "clock"].iter().map(|id| id.to_string()).collect());
     if !order.iter().any(|id| id == "apps") {
         let at = order.iter().position(|id| ["system", "tray", "status", "clock"].contains(&id.as_str())).unwrap_or(order.len());
         order.insert(at, "apps".to_string());
+    }
+    if prefs["widgets.sepModel"].as_bool() != Some(true) && !order.iter().any(|id| id.starts_with("sep:")) {
+        if prefs["dock.sepRight"].as_bool() != Some(false) {
+            if let Some(at) = order.iter().position(|id| id == "tray") {
+                order.insert(at, "sep:2".to_string());
+            }
+        }
+        if prefs["dock.sepLeft"].as_bool() != Some(false) {
+            order.insert(0, "sep:1".to_string());
+        }
     }
     order
 }

@@ -203,16 +203,17 @@ pub fn github_key_refused() -> &'static str {
     if turkish() { "Anahtar reddedildi" } else { "Key refused" }
 }
 
+/// The GitHub tile's words, after their numbers: "6 bugün  37 hafta  23 seri".
 pub fn github_today() -> &'static str {
-    if turkish() { "Bugün" } else { "Today" }
+    if turkish() { "bugün" } else { "today" }
 }
 
 pub fn github_week() -> &'static str {
-    if turkish() { "Bu hafta" } else { "This week" }
+    if turkish() { "hafta" } else { "week" }
 }
 
 pub fn github_streak() -> &'static str {
-    if turkish() { "Seri" } else { "Streak" }
+    if turkish() { "seri" } else { "streak" }
 }
 
 /// The GitHub tile's label: whose calendar it is, and today's contributions.

@@ -555,7 +555,7 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
     if key == "behaviour.hide" || key.starts_with("apps.") {
         watch_paint(window);
     }
-    if key == "widgets.dock" {
+    if key == "widgets.dock" || key == "widgets.sepModel" {
         apply_widgets();
         if github_on() != with_main(|ui| ui.github().is_some()).unwrap_or(false) {
             apply_github(window);
@@ -601,8 +601,6 @@ fn look() -> Look {
             Some("custom") => own.unwrap_or(look.dot),
             _ => look.dot,
         };
-        look.separator_left = switch("dock.sepLeft").unwrap_or(true);
-        look.separator_right = switch("dock.sepRight").unwrap_or(true);
         if let Some(size) = number("dock.size") {
             look.size = (size.clamp(0.0, 2.0)) as usize;
         }
@@ -821,6 +819,20 @@ fn widget_order() -> Vec<Widget> {
         prefs.borrow().get("widgets.dock").and_then(|list| list.as_array()).map(|list| list.iter().filter_map(|id| id.as_str().map(str::to_string)).collect::<Vec<_>>())
     });
     let mut order = ids.map_or_else(|| Widget::DEFAULT.to_vec(), |ids| Widget::order(&ids));
+    // A list from before separators were items of their own: they go where the Dock
+    // page's two switches had them (after Search, before the notification area's arrow).
+    let separated = PREFS.with(|prefs| prefs.borrow().get("widgets.sepModel").and_then(|on| on.as_bool()).unwrap_or(false));
+    if !separated && !order.iter().any(|widget| matches!(widget, Widget::Separator(_))) {
+        let switch = |key: &str| PREFS.with(|prefs| prefs.borrow().get(key).and_then(|on| on.as_bool()).unwrap_or(true));
+        if switch("dock.sepRight") {
+            if let Some(at) = order.iter().position(|widget| *widget == Widget::Tray) {
+                order.insert(at, Widget::Separator(2));
+            }
+        }
+        if switch("dock.sepLeft") {
+            order.insert(0, Widget::Separator(1));
+        }
+    }
     if GITHUB_SAMPLE.load(Ordering::SeqCst) && !order.contains(&Widget::GitHub) {
         order.push(Widget::GitHub);
     }

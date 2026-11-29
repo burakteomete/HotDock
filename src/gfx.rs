@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1RenderTarget,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -620,7 +620,8 @@ impl Gfx {
             )?;
             // Sub-pixel colouring needs an opaque background; this one is transparent.
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            target.DrawTextLayout(v2(offset.x as f32, offset.y as f32), &layout, &fill, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            // Colour glyphs (the GitHub tile's flame) in their own colours.
+            target.DrawTextLayout(v2(offset.x as f32, offset.y as f32), &layout, &fill, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             Ok(())
         })?;
         Ok(Text { brush, width, height })
