@@ -1065,6 +1065,71 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         sizes.insert("before".into(), json!({ "height": h0, "workArea": before.work_area }));
         sizes.insert("edgeAgainAfterMs".into(), json!(edge_again));
         scene["sizes"] = Value::Object(sizes);
+        // The Widgets page's hover settings reach the dock: with "500 ms" the system tile
+        // widens only after a moment; with widening turned off it stays narrow. Both are put
+        // back (on, at once).
+        let saved_hover = || -> Option<Value> {
+            let text = std::fs::read_to_string(paths::data_dir().join("settings.json")).ok()?;
+            let value: Value = serde_json::from_str(&text).ok()?;
+            Some(value["prefs"]["widgets.hover.system"].clone())
+        };
+        let row = {
+            let text = std::fs::read_to_string(paths::data_dir().join("settings.json")).unwrap_or_default();
+            let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let claude = value["claude_usage"].as_bool().unwrap_or(false);
+            let order: Vec<String> = value["prefs"]["widgets.dock"]
+                .as_array()
+                .map(|list| list.iter().filter_map(|id| id.as_str().map(str::to_string)).collect())
+                .unwrap_or_else(|| ["media", "claude", "system", "tray", "status", "clock"].iter().map(|id| id.to_string()).collect());
+            order.iter().filter(|id| claude || id.as_str() != "claude").position(|id| id == "system")
+        };
+        let system_cell = |run: &Run| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("system"));
+        let system_wide = |run: &Run| system_cell(run).is_some_and(|cell| cell["expanded"] == json!(true));
+        let mut hover = json!({ "row": row });
+        if let (Some(row), Some(cell), Some(bar)) = (row, system_cell(run), probe::take().dock_rect) {
+            let tile = (bar[0] + cell["x"].as_i64().unwrap_or(0) as i32, (bar[1] + bar[3]) / 2);
+            let away = (tile.0, tile.1 - 300);
+            let press = |x: f32, y: f32| {
+                let (x, y) = at(x, y);
+                click(x, y);
+                sleep(250);
+            };
+            press(73.0, 291.0);
+            let widgets_page = wait_until(3000, || logged("Settings page shown: widgets-dock").is_some());
+            press(382.0, 126.0 + 52.0 * row as f32);
+            press(1042.0, 386.0);
+            let slow_saved = wait_until(3000, || saved_hover().is_some_and(|set| set["open"] == json!(3)));
+            glide(away, tile);
+            sleep(200);
+            let early = system_wide(run);
+            let widened = wait_until(1500, || system_wide(run));
+            unsafe {
+                let _ = SetCursorPos(away.0, away.1);
+            }
+            let narrowed = wait_until(2000, || !system_wide(run));
+            press(1054.0, 324.0);
+            let off_saved = wait_until(3000, || saved_hover().is_some_and(|set| set["on"] == json!(false)));
+            glide(away, tile);
+            let stayed = wait_until(1000, || system_wide(run)).is_none();
+            unsafe {
+                let _ = SetCursorPos(away.0, away.1);
+            }
+            press(1054.0, 324.0);
+            press(843.0, 386.0);
+            let back = wait_until(3000, || saved_hover().is_some_and(|set| set["on"] == json!(true) && set["open"] == json!(0) && set["close"] == json!(1)));
+            run.check("hover", "the Widgets page did not open", widgets_page.is_some());
+            run.check("hover", "the slower widening was not saved", slow_saved.is_some());
+            run.check("hover", "the system tile widened before its 500 ms", !early);
+            run.check("hover", "the system tile did not widen after its delay", widened.is_some());
+            run.check("hover", "the system tile did not narrow", narrowed.is_some());
+            run.check("hover", "widening could not be turned off", off_saved.is_some());
+            run.check("hover", "the system tile widened though widening was off", stayed);
+            run.check("hover", "the hover settings could not be put back", back.is_some());
+            hover = json!({ "row": row, "early": early, "widenedAfterMs": widened, "narrowedAfterMs": narrowed, "stayedNarrow": stayed, "backAfterMs": back });
+        } else {
+            run.errors.push("hover: the system tile or its row on the Widgets page was not found".into());
+        }
+        scene["hover"] = hover;
         // A setting goes to the dock and into settings.json (half a second later): on the
         // Davranış page, "Dock'u kilitle" is turned on, checked, and turned off again.
         let saved_lock = || -> Option<bool> {

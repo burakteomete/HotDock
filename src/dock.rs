@@ -76,7 +76,8 @@ const PANEL_TIMER: usize = 6;
 const CLOCK_TIMER: usize = 7;
 /// Keeps the notification area's window ahead of Explorer's.
 const TRAY_TIMER: usize = 8;
-/// One-shot: the pointer left the media tile a moment ago; it narrows again.
+/// One-shot: the pointer came onto the media tile or left it a moment ago; the tile widens
+/// or narrows to match.
 const MEDIA_TIMER: usize = 9;
 /// The same for the Claude tile and the system tile.
 const CLAUDE_TIMER: usize = 10;
@@ -88,7 +89,59 @@ const GROWING: [(Grow, Target, usize); 3] = [
     (Grow::Claude, Target::Claude, CLAUDE_TIMER),
     (Grow::System, Target::System, SYSTEM_TIMER),
 ];
-const MEDIA_LINGER_MS: u32 = 120;
+/// The delays the Widgets page offers (by their place in its list): before a tile widens
+/// under the pointer, and before it narrows after the pointer left.
+const OPEN_MS: [u32; 4] = [0, 150, 300, 500];
+const CLOSE_MS: [u32; 4] = [0, 120, 300, 600];
+
+/// Whether a tile widens under the pointer, and after how long it widens and narrows. By
+/// default at once and 120 ms later, as before the page existed.
+fn hover_of(which: Grow) -> (bool, u32, u32) {
+    let key = match which {
+        Grow::Media => "widgets.hover.media",
+        Grow::Claude => "widgets.hover.claude",
+        Grow::System => "widgets.hover.system",
+    };
+    PREFS.with(|prefs| {
+        let prefs = prefs.borrow();
+        let set = prefs.get(key);
+        let on = set.and_then(|set| set.get("on")).and_then(|on| on.as_bool()).unwrap_or(true);
+        let pick = |part: &str, list: &[u32; 4], default: usize| {
+            let index = set.and_then(|set| set.get(part)).and_then(|index| index.as_u64()).map_or(default, |index| (index as usize).min(3));
+            list[index]
+        };
+        (on, pick("open", &OPEN_MS, 0), pick("close", &CLOSE_MS, 1))
+    })
+}
+
+/// The pointer came onto a tile that widens (`on_it`), or left it: it widens or narrows now,
+/// or once its delay has passed.
+fn hover_tile(window: HWND, which: Grow, timer: usize, on_it: bool) {
+    let (enabled, open, close) = hover_of(which);
+    let expanded = with_ui(|ui| ui.expanded(which)) == Some(true);
+    let wait = match (on_it && enabled, expanded) {
+        (true, true) | (false, false) => None,
+        (true, false) => Some(open),
+        (false, true) => Some(close),
+    };
+    unsafe {
+        let _ = KillTimer(Some(window), timer);
+        match wait {
+            None => {}
+            Some(0) => settle_tile(which, on_it && enabled),
+            Some(ms) => {
+                SetTimer(Some(window), timer, ms, None);
+            }
+        }
+    }
+}
+
+/// Widens or narrows a tile; the test program hears of it.
+fn settle_tile(which: Grow, wide: bool) {
+    if with_ui(|ui| ui.expand(which, wide)) == Some(true) {
+        dump();
+    }
+}
 /// The notification area's icons changed.
 const MESSAGE_TRAY_CHANGED: u32 = WM_APP + 6;
 /// The network or the sound changed.
@@ -415,6 +468,15 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
     }
     if key.starts_with("dock.") {
         apply_look(window);
+    }
+    // Widening turned off for a tile that is wide just now: it narrows at once.
+    for (which, _, timer) in GROWING {
+        if key.starts_with("widgets.hover.") && !hover_of(which).0 && with_ui(|ui| ui.expanded(which)) == Some(true) {
+            unsafe {
+                let _ = KillTimer(Some(window), timer);
+            }
+            settle_tile(which, false);
+        }
     }
 }
 
@@ -1432,19 +1494,12 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                     && ui.media_part(x) == MediaPart::Sources;
                 ui.sources_hot(on_arrow);
             });
-            // The media and Claude tiles widen under the pointer, and narrow a moment after
-            // it left.
+            // The media, Claude and system tiles widen under the pointer and narrow after it
+            // left, each after the delay set for it on the Widgets page.
             if moved.is_some() {
                 let over = with_ui(|ui| ui.hovered().and_then(|index| ui.target(index).cloned())).flatten();
                 for (which, target, timer) in GROWING {
-                    if over.as_ref() == Some(&target) {
-                        let _ = KillTimer(Some(window), timer);
-                        if with_ui(|ui| ui.expand(which, true)) == Some(true) {
-                            dump();
-                        }
-                    } else if with_ui(|ui| ui.expanded(which)) == Some(true) {
-                        SetTimer(Some(window), timer, MEDIA_LINGER_MS, None);
-                    }
+                    hover_tile(window, which, timer, over.as_ref() == Some(&target));
                 }
             }
             let _ = KillTimer(Some(window), PREVIEW_CLOSE_TIMER);
@@ -1484,9 +1539,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         WM_MOUSELEAVE => {
             TRACKING_POINTER.store(false, Ordering::SeqCst);
             for (which, _, timer) in GROWING {
-                if with_ui(|ui| ui.expanded(which)) == Some(true) {
-                    SetTimer(Some(window), timer, MEDIA_LINGER_MS, None);
-                }
+                hover_tile(window, which, timer, false);
             }
             let _ = KillTimer(Some(window), TIP_TIMER);
             with_ui(|ui| {
@@ -1618,13 +1671,9 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         WM_TIMER if wparam.0 == MEDIA_TIMER || wparam.0 == CLAUDE_TIMER || wparam.0 == SYSTEM_TIMER => {
             let _ = KillTimer(Some(window), wparam.0);
             let Some((which, target, _)) = GROWING.into_iter().find(|(_, _, timer)| *timer == wparam.0) else { return LRESULT(0) };
-            let narrowed = with_ui(|ui| {
-                let on_it = ui.hovered().and_then(|index| ui.target(index).cloned()) == Some(target);
-                !on_it && ui.expand(which, false)
-            });
-            if narrowed == Some(true) {
-                dump();
-            }
+            // As the pointer is now: on the tile it widens (if it may), off it it narrows.
+            let on_it = with_ui(|ui| ui.hovered().and_then(|index| ui.target(index).cloned()) == Some(target)) == Some(true);
+            settle_tile(which, on_it && hover_of(which).0);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TRAY_TIMER => {
