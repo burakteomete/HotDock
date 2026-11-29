@@ -45,6 +45,8 @@ The design, the decisions and the testing are mine. The code is written together
 Claude (Anthropic's AI), which is why it shows up as a co-author on the commits. Every
 change is built and tested on my own machine before it lands here.
 
+HotDock's logo and icons are hand-drawn by me.
+
 ## Building
 
 You need Rust (stable, MSVC toolchain) on Windows 10 or 11.
