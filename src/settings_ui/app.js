@@ -366,7 +366,7 @@ function drawDock() {
   const k = 0.62;
   const px = (v) => Math.round(v * k) + "px";
   const corner = S["dock.corner"];
-  const dotHex = { orange: "rgba(255,159,10,0.8)", blue: "#0A84FF", white: "#F5F5F7", custom: S["dock.dotCustom"] }[S["dock.dot"]] || "#FF9F0A";
+  const dotHex = { orange: "#FF9F0A", blue: "#0A84FF", white: "#F5F5F7", custom: S["dock.dotCustom"] }[S["dock.dot"]] || "#FF9F0A";
   const item = (w, h, r, bg, edge, dot) => `<span style="flex: none; width: ${w}; height: ${h}; border-radius: ${r}; background: ${bg}; box-shadow: ${edge}; position: relative"><span style="position: absolute; left: 50%; bottom: -${px(5)}; transform: translateX(-50%); width: 4px; height: 4px; border-radius: 2px; background: ${dot}"></span></span>`;
   const tile = (w) => item(px(w), px(fam.bar - 10), px(Math.max(corner - 4, 4)), `rgba(0,0,0,${S["dock.tiles"] / 100})`, "inset 0 0 0 1px rgba(255,255,255,0.18)", "transparent");
   const app = (bg, running) => item(px(fam.icon), px(fam.icon), px(fam.icon * 0.24), bg, "none", running ? dotHex : "transparent");

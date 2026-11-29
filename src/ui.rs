@@ -247,10 +247,6 @@ impl Default for Look {
     }
 }
 
-/// How strong the dot under a running app is, and under the app in front.
-const DOT_ALPHA: u8 = 0x50;
-const ACTIVE_DOT_ALPHA: u8 = 0xD0;
-
 /// Where a line of the dock's typeface goes so that its capitals' middle is at `middle`:
 /// Inter's capitals stand 0.73 of the size above the line, which is 0.97 below the top of
 /// its box, so their middle is 0.605 of the size down.
@@ -1275,10 +1271,12 @@ impl Ui {
         let wide = (m.dot * 3.5).round();
         let (r, g, b) = self.look.dot;
         match mark {
-            Mark::Active => (wide, color(ACTIVE_DOT_ALPHA, r, g, b)),
+            // Running and in front both in the full colour: the app in front stands out by
+            // its wider dot.
+            Mark::Active => (wide, color(0xFF, r, g, b)),
             // Asking for attention stays orange whatever the dots' colour, so it stands out.
             Mark::Attention => (wide, color(0xFF, 0xFF, 0x9F, 0x0A)),
-            _ => (m.dot, color(DOT_ALPHA, r, g, b)),
+            _ => (m.dot, color(0xFF, r, g, b)),
         }
     }
 
