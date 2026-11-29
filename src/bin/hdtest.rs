@@ -1135,15 +1135,22 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         run.check("look", "the sliders could not be put back", sliders_back.is_some());
         scene["sliders"] = json!({ "was": was, "strongAfterMs": strong, "lightAfterMs": light, "backAfterMs": sliders_back });
         // Size and floating: the dock's window and the strip of the screen it keeps follow
-        // (the work area ends at the dock's top), then Medium and on the edge again. Windows
-        // filling the screen move with the work area while this runs.
+        // (the work area ends at the dock's top); then the user's own size and edge setting
+        // come back. Windows filling the screen move with the work area while this runs.
         let before = probe::take();
         let height = |state: &probe::Probe| state.dock_rect.map(|rect| rect[3] - rect[1]);
         let keeps_strip = |state: &probe::Probe| state.dock_rect.is_some_and(|rect| state.work_area[3] == rect[1]);
         let h0 = height(&before);
         let mut sizes = serde_json::Map::new();
         let mut size_ok = h0.is_some();
-        for (name, x, bigger) in [("large", 1042.0, Some(true)), ("compact", 924.0, Some(false)), ("medium", 987.0, None)] {
+        let size_was = saved_prefs()["dock.size"].as_u64().unwrap_or(1).min(2) as usize;
+        let attached_was = saved_prefs()["dock.attached"].as_bool().unwrap_or(true);
+        let size_names = ["compact", "medium", "large"];
+        let size_x = [924.0, 987.0, 1042.0];
+        let steps: Vec<usize> = (0..3).filter(|size| *size != size_was).chain([size_was]).collect();
+        for size in steps {
+            let (name, x) = (size_names[size], size_x[size]);
+            let bigger = (size != size_was).then_some(size > size_was);
             let (x, y) = at(x, 256.0);
             click(x, y);
             let changed = wait_until(3000, || {
@@ -1165,11 +1172,12 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             size_ok &= changed.is_some();
             sizes.insert(name.into(), json!({ "afterMs": changed, "height": height(&now), "workArea": now.work_area }));
         }
+        // Off the edge the window is taller (the bar floats above a gap); onto it, shorter.
         let attached = at(1050.0, 318.0);
         click(attached.0, attached.1);
         let floating = wait_until(3000, || {
             let now = probe::take();
-            keeps_strip(&now) && height(&now) > h0
+            keeps_strip(&now) && if attached_was { height(&now) > h0 } else { height(&now) < h0 }
         });
         sleep(300);
         let now = probe::take();
@@ -1189,8 +1197,8 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         sizes.insert("edgeAgainAfterMs".into(), json!(edge_again));
         scene["sizes"] = Value::Object(sizes);
         // The Widgets page's hover settings reach the dock: with "500 ms" the system tile
-        // widens only after a moment; with widening turned off it stays narrow. Both are put
-        // back (on, at once).
+        // widens only after a moment; with widening turned off it stays narrow. Then the
+        // user's own settings come back, whatever they were.
         let saved_hover = || -> Option<Value> {
             let text = std::fs::read_to_string(paths::data_dir().join("settings.json")).ok()?;
             let value: Value = serde_json::from_str(&text).ok()?;
@@ -1287,14 +1295,19 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
                 let prefs_now = saved_prefs();
                 let colour_was = prefs_now["widgets.media.colour"].as_str().unwrap_or("white").to_string();
                 let idle_was = prefs_now["widgets.media.idle"].as_str().unwrap_or("keep").to_string();
-                // With the details' scrollbar showing (10 wide).
-                let colour_x = |id: &str| match id {
-                    "pink" => 910.0,
-                    "blue" => 946.0,
-                    "green" => 982.0,
-                    "orange" => 1018.0,
-                    "custom" => 1054.0,
-                    _ => 874.0,
+                // With the details' scrollbar showing (10 wide). A colour of one's own adds a
+                // dot before the "+", and the row, aligned right, moves one dot to the left.
+                let own_line = prefs_now["widgets.media.colourCustom"].as_str().is_some_and(|colour| !colour.is_empty());
+                let shift = if own_line { 36.0 } else { 0.0 };
+                let colour_x = |id: &str| {
+                    (match id {
+                        "pink" => 910.0,
+                        "blue" => 946.0,
+                        "green" => 982.0,
+                        "orange" => 1018.0,
+                        "custom" => 1054.0,
+                        _ => 874.0,
+                    }) - shift
                 };
                 let (other, other_line) = if colour_was == "pink" { ("blue", "media_line: (255, 10, 132, 255)") } else { ("pink", "media_line: (255, 235, 106, 124)") };
                 press(colour_x(other), 574.0);
@@ -1314,7 +1327,18 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
                 scene["mediaSettings"] = json!({ "colourWas": colour_was, "idleWas": idle_was, "lineAfterMs": line_changed, "lineBackAfterMs": line_back, "idleAfterMs": idle_changed, "idleBackAfterMs": idle_back });
             }
             press(382.0, 126.0 + 52.0 * row as f32);
-            press(1042.0, 386.0);
+            // The buttons for the widening and narrowing delays, by setting: anında / 150 /
+            // 300 / 500 ms and anında / 120 / 300 / 600 ms.
+            let open_x = [842.0, 908.0, 974.0, 1042.0];
+            let close_x = [841.0, 908.0, 974.0, 1042.0];
+            let hover_was = saved_hover().filter(Value::is_object).unwrap_or(json!({}));
+            let was_on = hover_was["on"].as_bool().unwrap_or(true);
+            let was_open = hover_was["open"].as_u64().unwrap_or(0).min(3) as usize;
+            let was_close = hover_was["close"].as_u64().unwrap_or(1).min(3) as usize;
+            if !was_on {
+                press(1054.0, 324.0);
+            }
+            press(open_x[3], 386.0);
             let slow_saved = wait_until(3000, || saved_hover().is_some_and(|set| set["open"] == json!(3)));
             glide(away, tile);
             sleep(200);
@@ -1332,8 +1356,14 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
                 let _ = SetCursorPos(away.0, away.1);
             }
             press(1054.0, 324.0);
-            press(843.0, 386.0);
-            let back = wait_until(3000, || saved_hover().is_some_and(|set| set["on"] == json!(true) && set["open"] == json!(0) && set["close"] == json!(1)));
+            press(open_x[was_open], 386.0);
+            press(close_x[was_close], 448.0);
+            if !was_on {
+                press(1054.0, 324.0);
+            }
+            let back = wait_until(3000, || {
+                saved_hover().is_some_and(|set| set["on"] == json!(was_on) && set["open"] == json!(was_open) && set["close"] == json!(was_close))
+            });
             run.check("hover", "the Widgets page did not open", widgets_page.is_some());
             run.check("hover", "the slower widening was not saved", slow_saved.is_some());
             run.check("hover", "the system tile widened before its 500 ms", !early);

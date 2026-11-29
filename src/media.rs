@@ -269,6 +269,20 @@ fn follow(work: Sender<Work>, receiver: Receiver<Work>) {
                     }
                 }
                 let changed = NOW.lock().map(|mut now| {
+                    // Each new track in the log, with whether its app tells how long it is:
+                    // without a length (a live stream, or an app that does not say) the tile
+                    // has no progress line to draw.
+                    if let Some(new) = &found {
+                        let told = |known: &Now| known.length > 0.0;
+                        let fresh = match &*now {
+                            Some(old) => old.title != new.title || old.app != new.app || told(old) != told(new),
+                            None => true,
+                        };
+                        if fresh {
+                            let length = if told(new) { format!("{:.0} s long", new.length) } else { "no length given (live, or the app does not say)".to_string() };
+                            log::info(&format!("Media: {} plays \"{}\", {length}.", new.app, new.title));
+                        }
+                    }
                     // A moment later is not news by itself.
                     let news = match (&*now, &found) {
                         (Some(old), Some(new)) => {
