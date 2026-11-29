@@ -526,6 +526,7 @@ fn clicks(run: &mut Run) {
     panel_toggle(run, dock, "status", hotdock::panels::Panel::Calendar);
     drag_reorder(run, dock);
     drag_unpinned(run, dock);
+    groups(run, dock);
 }
 
 /// Windows of unlike shapes side by side in the previews: a narrow one, a wide one and a
@@ -2320,6 +2321,159 @@ fn drag_unpinned(run: &mut Run, dock: [i32; 4]) {
     run.check("dragUnpinned", "the app was not back where it had been dragged after it opened again", gone.is_some() && remembered);
     run.check("dragUnpinned", "the app could not be dragged back to the end", at_end);
     run.scenes.push(json!({ "name": "dragUnpinned", "before": before.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(), "moved": moved, "remembered": remembered, "atEnd": at_end }));
+}
+
+/// Groups of apps: one made from a pinned app's menu, a second app dragged onto it and held
+/// there, its panel opened, renamed by typing, then broken up from its own menu. The user's
+/// apps, pins and groups must be just as they were afterwards.
+fn groups(run: &mut Run, dock: [i32; 4]) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_E, VK_S, VK_T};
+    let y = (dock[1] + dock[3]) / 2;
+    let sequence = |run: &Run| -> Vec<String> {
+        shown_apps(run)
+            .into_iter()
+            .filter(|cell| cell["kind"] == json!("app") || cell["kind"] == json!("group"))
+            .map(|cell| format!("{}:{}", cell["kind"].as_str().unwrap_or(""), cell["name"].as_str().unwrap_or("")))
+            .collect()
+    };
+    let settings = || saved_prefs_root();
+    // The test's own window, closed just before, is off the dock first.
+    wait_until(4000, || !shown_apps(run).iter().any(|cell| cell["name"] == json!("hdtest")));
+    let before = sequence(run);
+    let pins_before = settings()["pins"].clone();
+    let groups_before = settings()["groups"].clone();
+    let known: Vec<u64> = groups_before.as_array().into_iter().flatten().filter_map(|group| group["id"].as_u64()).collect();
+    let mut scene = json!({ "name": "groups", "before": before });
+    // A pinned app with no window, and (for the drag) the pinned app with no window just
+    // right of it.
+    let cells = shown_apps(run);
+    let quiet = |cell: &Value| cell["kind"] == json!("app") && cell["pinned"] == json!(true) && cell["windows"] == json!(0) && cell["name"] != json!("hdtest");
+    let Some(at) = cells.iter().position(|cell| quiet(cell)) else {
+        scene["skipped"] = json!("no pinned app without a window");
+        run.scenes.push(scene);
+        return;
+    };
+    let first = cells[at].clone();
+    let second = cells.get(at + 1).filter(|cell| quiet(cell)).cloned();
+    let ours = |run: &Run| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("group") && !known.contains(&cell["id"].as_u64().unwrap_or(0)));
+    let x_of = |cell: &Value| dock[0] + cell["x"].as_i64().unwrap_or(0) as i32;
+    let mut cursor = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut cursor);
+    }
+
+    // "New group" is the last entry of a pinned app's menu while it has no window.
+    right_click(x_of(&first), y);
+    let menu = wait_until(2000, || menu_rect().is_some());
+    scene["first"] = first["name"].clone();
+    scene["menuAfterMs"] = json!(menu);
+    wait_until(200, || false);
+    press_key(VK_UP);
+    wait_until(150, || false);
+    press_key(VK_RETURN);
+    let made = wait_until(3000, || ours(run).is_some_and(|group| group["apps"] == json!([first["name"]])));
+    run.check("groups", "\"New group\" in an app's menu did not make a group of it", menu.is_some() && made.is_some());
+    scene["madeAfterMs"] = json!(made);
+    if let Some(group) = ours(run) {
+        let gx = x_of(&group);
+        wait_until(300, || false);
+        probe::capture([gx - 60, dock[1] - 6, gx + 60, dock[3]], &run.folder.join("group-tile.bmp"));
+        // The app on its right, dragged half onto the group and held there, goes into it.
+        if let Some(second) = &second {
+            let sx = x_of(second);
+            drag_and_hold((sx, y), ((gx + sx) / 2, y), 800);
+            let added = wait_until(3000, || ours(run).is_some_and(|group| group["apps"] == json!([first["name"], second["name"]])));
+            run.check("groups", "an app dragged onto the group and held there did not go into it", added.is_some());
+            scene["addedAfterMs"] = json!(added);
+            wait_until(300, || false);
+            if let Some(group) = ours(run) {
+                let gx = x_of(&group);
+                probe::capture([gx - 60, dock[1] - 6, gx + 60, dock[3]], &run.folder.join("group-two.bmp"));
+            }
+        }
+    }
+    // A click opens its panel; Esc closes it.
+    if let Some(group) = ours(run) {
+        click(x_of(&group), y);
+        let opened = wait_until(2000, || ours(run).is_some_and(|group| group["open"] == json!(true) && group["panel"].is_array()));
+        run.check("groups", "a click on the group did not open its panel", opened.is_some());
+        scene["panelAfterMs"] = json!(opened);
+        wait_until(400, || false);
+        if let Some(panel) = ours(run).and_then(|group| group["panel"].as_array().cloned()) {
+            let number = |index: usize| panel.get(index).and_then(|value| value.as_i64()).unwrap_or(0) as i32;
+            probe::capture([number(0) - 40, number(1) - 40, number(2) + 40, dock[3]], &run.folder.join("group-panel.bmp"));
+            scene["panel"] = json!([number(2) - number(0), number(3) - number(1)]);
+            scene["cells"] = ours(run).map(|group| group["cells"].clone()).unwrap_or(Value::Null);
+        }
+        press_escape();
+        let closed = wait_until(2000, || ours(run).is_some_and(|group| group["open"] == json!(false)));
+        run.check("groups", "Esc did not close the group's panel", closed.is_some());
+    }
+    // "Rename" (first in the group's menu): the name is typed over.
+    if let Some(group) = ours(run) {
+        right_click(x_of(&group), y);
+        wait_until(2000, || menu_rect().is_some());
+        press_key(VK_DOWN);
+        wait_until(150, || false);
+        press_key(VK_RETURN);
+        let editing = wait_until(2000, || ours(run).is_some_and(|group| group["open"] == json!(true)));
+        wait_until(300, || false);
+        for key in [VK_T, VK_E, VK_S, VK_T] {
+            press_key(key);
+            wait_until(60, || false);
+        }
+        if let Some(group) = ours(run).filter(|group| group["panel"].is_array()) {
+            let panel = group["panel"].as_array().cloned().unwrap_or_default();
+            let number = |index: usize| panel.get(index).and_then(|value| value.as_i64()).unwrap_or(0) as i32;
+            probe::capture([number(0) - 40, number(1) - 40, number(2) + 40, dock[3]], &run.folder.join("group-rename.bmp"));
+        }
+        press_key(VK_RETURN);
+        let renamed = wait_until(3000, || ours(run).is_some_and(|group| group["name"] == json!("test")));
+        run.check("groups", "the group's name could not be typed over", editing.is_some() && renamed.is_some());
+        scene["renamedAfterMs"] = json!(renamed);
+        press_escape();
+        wait_until(1000, || ours(run).is_some_and(|group| group["open"] == json!(false)));
+    }
+    // "Ungroup" (last in the group's menu): its apps go back where it was.
+    if let Some(group) = ours(run) {
+        right_click(x_of(&group), y);
+        wait_until(2000, || menu_rect().is_some());
+        press_key(VK_UP);
+        wait_until(150, || false);
+        press_key(VK_RETURN);
+        let gone = wait_until(3000, || ours(run).is_none());
+        run.check("groups", "\"Ungroup\" did not break the group up", gone.is_some());
+    }
+    wait_until(500, || false);
+    let after = sequence(run);
+    run.check("groups", &format!("the apps are {after:?} afterwards, expected {before:?}"), after == before);
+    run.check("groups", "the pinned apps changed", settings()["pins"] == pins_before);
+    run.check("groups", "the user's groups changed", settings()["groups"] == groups_before || (groups_before.is_null() && settings()["groups"] == json!([])));
+    unsafe {
+        let _ = SetCursorPos(cursor.x, cursor.y);
+    }
+    scene["after"] = json!(after);
+    run.scenes.push(scene);
+}
+
+/// Drags from one point to another, rests there for `hold` milliseconds, then lets go.
+fn drag_and_hold(from: (i32, i32), to: (i32, i32), hold: u64) {
+    unsafe {
+        let _ = SetCursorPos(from.0, from.1);
+    }
+    wait_until(120, || false);
+    mouse(MOUSEEVENTF_LEFTDOWN);
+    wait_until(80, || false);
+    for step in 1..=16 {
+        let x = from.0 + (to.0 - from.0) * step / 16;
+        unsafe {
+            let _ = SetCursorPos(x, to.1);
+        }
+        wait_until(14, || false);
+    }
+    wait_until(hold, || false);
+    mouse(MOUSEEVENTF_LEFTUP);
+    wait_until(500, || false);
 }
 
 fn press_escape() {

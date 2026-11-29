@@ -49,6 +49,8 @@ use crate::ui::{Grow, Look, MediaPart, Paint, Target, Ui, Widget};
 use crate::panels::{self, Panel};
 use crate::{instance, journal, log, taskbar, tracker, tray, watchdog, wide, words};
 
+mod groups;
+mod grouppanel;
 mod mirrors;
 
 pub const WINDOW_CLASS: PCWSTR = w!("HotDockBar");
@@ -96,6 +98,10 @@ const GITHUB_TIMER: usize = 18;
 /// Nothing has played for this long: the media tile leaves the bar, if the user wants that.
 /// (Players drop their session for a moment between tracks; that does not count.)
 const MEDIA_AWAY_TIMER: usize = 19;
+/// While an app is dragged: how often the dock looks whether it has rested on another long
+/// enough to make a group.
+const DRAG_HOLD_TIMER: usize = 20;
+const DRAG_HOLD_MS: u32 = 100;
 const MEDIA_AWAY_AFTER_MS: u32 = 1500;
 
 /// Starts the wait before the media tile leaves the bar, or stops it: it runs only while
@@ -247,6 +253,8 @@ const TIP_CLASS: PCWSTR = w!("HotDockTip");
 static PANEL_AT_PRESS: AtomicU32 = AtomicU32::new(0);
 /// Whether the notification area's panel was open then (the press itself closes it).
 static TRAY_AT_PRESS: AtomicBool = AtomicBool::new(false);
+/// The group whose panel was open when the button went down on the bar (0 for none).
+static GROUP_AT_PRESS: AtomicU32 = AtomicU32::new(0);
 /// The same for the dock's menu (such as the media tile's list of apps).
 static MENU_AT_PRESS: AtomicBool = AtomicBool::new(false);
 
@@ -358,6 +366,8 @@ thread_local! {
     static PINS: RefCell<Vec<Pin>> = const { RefCell::new(Vec::new()) };
     /// Where the user dragged the apps, pinned or not (by `Entry::key`).
     static ORDER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The groups of pinned apps.
+    static GROUPS: RefCell<Vec<apps::Group>> = const { RefCell::new(Vec::new()) };
     /// What the settings window's pages set (see `settings::Settings::prefs`).
     static PREFS: RefCell<serde_json::Map<String, serde_json::Value>> = RefCell::new(serde_json::Map::new());
 }
@@ -370,6 +380,11 @@ static PRESSED_AT: AtomicI32 = AtomicI32::new(0);
 static DRAGGING: AtomicBool = AtomicBool::new(false);
 /// The windows the dock currently shows a running app for.
 static KNOWN_WINDOWS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+
+/// The dock's apps as they are now, with these windows open.
+fn dock_entries(windows: &[crate::tracker::AppWindow]) -> Vec<Entry> {
+    PINS.with(|pins| ORDER.with(|order| GROUPS.with(|groups| apps::entries(&pins.borrow(), windows, &order.borrow(), &groups.borrow()))))
+}
 
 /// Runs `action` on the dock's contents, unless they are busy (a message arrived in the
 /// middle of another one) or not there.
@@ -486,6 +501,7 @@ fn load_pins() -> Vec<Pin> {
     if let Some(saved) = &saved {
         PREFS.with(|prefs| *prefs.borrow_mut() = saved.prefs.clone());
         ORDER.with(|order| *order.borrow_mut() = saved.order.clone());
+        GROUPS.with(|groups| *groups.borrow_mut() = saved.groups.clone());
     }
     match saved {
         Some(saved) if saved.import_version >= crate::import::VERSION => saved.pins,
@@ -496,6 +512,7 @@ fn load_pins() -> Vec<Pin> {
                 import_version: crate::import::VERSION,
                 pins: pins.clone(),
                 order: Vec::new(),
+                groups: Vec::new(),
                 claude_usage: CLAUDE_SAVED.load(Ordering::SeqCst),
                 prefs: PREFS.with(|prefs| prefs.borrow().clone()),
             });
@@ -514,6 +531,7 @@ fn save_settings() {
         import_version: crate::import::VERSION,
         pins,
         order: ORDER.with(|order| order.borrow().clone()),
+        groups: GROUPS.with(|groups| groups.borrow().clone()),
         claude_usage: CLAUDE_SAVED.load(Ordering::SeqCst),
         prefs: PREFS.with(|prefs| prefs.borrow().clone()),
     });
@@ -890,7 +908,7 @@ fn apply_hiding(window: HWND) {
 
 /// Whether something keeps the bar up just now, apart from the pointer on the strip.
 fn bar_needed(window: HWND, mode: u64) -> bool {
-    if DRAGGING.load(Ordering::SeqCst) || crate::menu::is_shown() || crate::traypanel::is_shown() || crate::preview::is_shown() {
+    if DRAGGING.load(Ordering::SeqCst) || crate::menu::is_shown() || crate::traypanel::is_shown() || grouppanel::is_shown() || crate::preview::is_shown() {
         return true;
     }
     // Start, Search, the calendar or the quick settings: Windows shows its own taskbar
@@ -1164,7 +1182,15 @@ fn finish_drag() {
     if !DRAGGING.swap(false, Ordering::SeqCst) {
         return;
     }
-    if let Some((order, keys)) = with_ui(|ui| ui.drag_end()).flatten() {
+    let window = HWND(DOCK_WINDOW.load(Ordering::SeqCst) as _);
+    unsafe {
+        let _ = KillTimer(Some(window), DRAG_HOLD_TIMER);
+    }
+    let ended = with_ui(|ui| ui.drag_end()).flatten();
+    if let Some(crate::ui::DragEnd::Group { app, onto }) = &ended {
+        groups::drop_onto(app, onto);
+    }
+    if let Some(crate::ui::DragEnd::Order(order, keys)) = ended {
         PINS.with(|pins| {
             let mut pins = pins.borrow_mut();
             if order.len() == pins.len() && order.iter().all(|index| *index < pins.len()) {
@@ -1185,14 +1211,14 @@ fn finish_drag() {
 /// or the name of anything else.
 fn present(window: HWND, index: usize) {
     // Not while a menu or the notification area's panel is up.
-    if crate::menu::is_shown() || crate::traypanel::is_shown() {
+    if crate::menu::is_shown() || crate::traypanel::is_shown() || grouppanel::is_shown() {
         return;
     }
     let found = with_ui(|ui| Some((ui.target(index)?.clone(), ui.cell_centre(index)?))).flatten();
     let Some((target, centre)) = found else { return };
     let wanted = behaviour();
     match target {
-        Target::App(entry) if !entry.windows.is_empty() && wanted.previews => {
+        Target::App(entry) if entry.group.is_none() && !entry.windows.is_empty() && wanted.previews => {
             with_ui(|ui| ui.hide_tip());
             let mut dock = RECT::default();
             unsafe {
@@ -1225,6 +1251,12 @@ const MENU_OPEN: usize = 1;
 const MENU_PIN: usize = 2;
 const MENU_UNPIN: usize = 3;
 const MENU_CLOSE: usize = 4;
+const MENU_GROUP_NEW: usize = 5;
+const MENU_GROUP_TAKE_OUT: usize = 6;
+const MENU_GROUP_RENAME: usize = 7;
+const MENU_GROUP_UNGROUP: usize = 8;
+/// "Add to group …", one for each group, by its place in the list.
+const MENU_GROUP_ADD: usize = 300;
 const MENU_TASK_MANAGER: usize = 90;
 const MENU_CLAUDE: usize = 91;
 const MENU_SETTINGS: usize = 92;
@@ -1241,6 +1273,80 @@ thread_local! {
     static MENU_JUMPS: RefCell<Vec<crate::jumplist::Item>> = const { RefCell::new(Vec::new()) };
     /// The apps on the media tile's list, by their numbers.
     static MENU_SOURCES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The group the menu's app is in (its menu opened on the group's panel), and the
+    /// groups the "Add to" entries name, in their order.
+    static MENU_GROUP: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    static MENU_GROUPS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    /// Where the menu was opened: the middle of what it is about, and the top it sits above.
+    static MENU_PLACE: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// The rows of an app's menu: what the app offers itself (its jump list), then the app,
+/// pinning, groups and closing. `in_group` is the group its menu opened in, if any.
+fn app_rows(entry: &Entry, in_group: Option<u32>) -> (Vec<crate::menu::Row>, Vec<crate::jumplist::Item>, Vec<u32>) {
+    use crate::menu::{Icon, Row};
+    let mut rows = Vec::new();
+    let mut jumps = Vec::new();
+    let mut listed = Vec::new();
+    // First what the app offers itself: recent files, its own groups, its tasks.
+    use crate::jumplist::Heading;
+    let (lists, _) = crate::jumplist::read(entry.app_id.as_deref(), &entry.exe);
+    for group in lists {
+        rows.push(Row::Heading(match group.heading {
+            Heading::Pinned => words::pinned().into(),
+            Heading::Named(name) => name,
+            Heading::Recent => words::recent().into(),
+            Heading::Frequent => words::frequent().into(),
+            Heading::Tasks => words::tasks().into(),
+        }));
+        for item in group.items {
+            if item.separator {
+                rows.push(Row::Line);
+                continue;
+            }
+            // The icon it was given; else that of the file it opens; else the app's.
+            let there = |file: &str| !file.is_empty() && std::path::Path::new(file).exists();
+            let icon = if there(&item.icon.0) {
+                Icon::At(item.icon.0.clone(), item.icon.1)
+            } else if there(&item.target) && !item.target.to_lowercase().contains("\\windowsapps\\") {
+                Icon::Of(item.target.clone())
+            } else {
+                Icon::Of(entry.icon.clone())
+            };
+            rows.push(Row::Entry { id: MENU_JUMP + jumps.len(), text: item.title.clone(), icon });
+            jumps.push(item);
+        }
+    }
+    if !rows.is_empty() {
+        rows.push(Row::Line);
+    }
+    // The app itself: opens it, or one more window of it.
+    rows.push(Row::Entry { id: MENU_OPEN, text: entry.name.clone(), icon: Icon::Of(entry.icon.clone()) });
+    rows.push(if entry.pinned {
+        Row::Entry { id: MENU_UNPIN, text: words::unpin().into(), icon: Icon::Sign('\u{E77A}') }
+    } else {
+        Row::Entry { id: MENU_PIN, text: words::pin().into(), icon: Icon::Sign('\u{E718}') }
+    });
+    // Groups: out of the one it is in, or into a new one or one of those there are.
+    match in_group {
+        Some(_) => rows.push(Row::Entry { id: MENU_GROUP_TAKE_OUT, text: words::remove_from_group().into(), icon: Icon::Sign('\u{E738}') }),
+        None => {
+            for (id, name) in groups::list() {
+                rows.push(Row::Entry { id: MENU_GROUP_ADD + listed.len(), text: words::add_to_group(&name), icon: Icon::None });
+                listed.push(id);
+            }
+            rows.push(Row::Entry { id: MENU_GROUP_NEW, text: words::new_group().into(), icon: Icon::Sign('\u{E8F4}') });
+        }
+    }
+    let close = match entry.windows.len() {
+        0 => None,
+        1 => Some(words::close_window()),
+        _ => Some(words::close_all_windows()),
+    };
+    if let Some(close) = close {
+        rows.push(Row::Entry { id: MENU_CLOSE, text: close.into(), icon: Icon::Sign('\u{E8BB}') });
+    }
+    (rows, jumps, listed)
 }
 
 /// The right-click menu. On an app it is about that app, as on the Windows taskbar; anywhere
@@ -1253,54 +1359,13 @@ fn context_menu(window: HWND, target: Option<Target>, centre: Option<i32>) {
     };
     let mut rows = Vec::new();
     let mut jumps = Vec::new();
-    if let Some(entry) = &entry {
-        // First what the app offers itself: recent files, its own groups, its tasks.
-        use crate::jumplist::Heading;
-        let (groups, _) = crate::jumplist::read(entry.app_id.as_deref(), &entry.exe);
-        for group in groups {
-            rows.push(Row::Heading(match group.heading {
-                Heading::Pinned => words::pinned().into(),
-                Heading::Named(name) => name,
-                Heading::Recent => words::recent().into(),
-                Heading::Frequent => words::frequent().into(),
-                Heading::Tasks => words::tasks().into(),
-            }));
-            for item in group.items {
-                if item.separator {
-                    rows.push(Row::Line);
-                    continue;
-                }
-                // The icon it was given; else that of the file it opens; else the app's.
-                let there = |file: &str| !file.is_empty() && std::path::Path::new(file).exists();
-                let icon = if there(&item.icon.0) {
-                    Icon::At(item.icon.0.clone(), item.icon.1)
-                } else if there(&item.target) && !item.target.to_lowercase().contains("\\windowsapps\\") {
-                    Icon::Of(item.target.clone())
-                } else {
-                    Icon::Of(entry.icon.clone())
-                };
-                rows.push(Row::Entry { id: MENU_JUMP + jumps.len(), text: item.title.clone(), icon });
-                jumps.push(item);
-            }
-        }
-        if !rows.is_empty() {
-            rows.push(Row::Line);
-        }
-        // The app itself: opens it, or one more window of it.
-        rows.push(Row::Entry { id: MENU_OPEN, text: entry.name.clone(), icon: Icon::Of(entry.icon.clone()) });
-        rows.push(if entry.pinned {
-            Row::Entry { id: MENU_UNPIN, text: words::unpin().into(), icon: Icon::Sign('\u{E77A}') }
-        } else {
-            Row::Entry { id: MENU_PIN, text: words::pin().into(), icon: Icon::Sign('\u{E718}') }
-        });
-        let close = match entry.windows.len() {
-            0 => None,
-            1 => Some(words::close_window()),
-            _ => Some(words::close_all_windows()),
-        };
-        if let Some(close) = close {
-            rows.push(Row::Entry { id: MENU_CLOSE, text: close.into(), icon: Icon::Sign('\u{E8BB}') });
-        }
+    let mut listed = Vec::new();
+    if entry.as_ref().is_some_and(|entry| entry.group.is_some()) {
+        // A group's own menu: its name, and breaking it up.
+        rows.push(Row::Entry { id: MENU_GROUP_RENAME, text: words::rename_group().into(), icon: Icon::Sign('\u{E8AC}') });
+        rows.push(Row::Entry { id: MENU_GROUP_UNGROUP, text: words::ungroup().into(), icon: Icon::Sign('\u{E711}') });
+    } else if let Some(entry) = &entry {
+        (rows, jumps, listed) = app_rows(entry, None);
     } else {
         rows.push(Row::Entry { id: MENU_SETTINGS, text: words::settings().into(), icon: Icon::Sign('\u{E713}') });
         let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
@@ -1320,6 +1385,8 @@ fn context_menu(window: HWND, target: Option<Target>, centre: Option<i32>) {
     }
     MENU_APP.with(|app| *app.borrow_mut() = entry);
     MENU_JUMPS.with(|kept| *kept.borrow_mut() = jumps);
+    MENU_GROUPS.with(|kept| *kept.borrow_mut() = listed);
+    MENU_GROUP.with(|kept| kept.set(None));
 
     let (mut pointer, mut dock) = (POINT::default(), RECT::default());
     unsafe {
@@ -1327,14 +1394,60 @@ fn context_menu(window: HWND, target: Option<Target>, centre: Option<i32>) {
         let _ = GetWindowRect(window, &mut dock);
     }
     let anchor = centre.map_or(pointer.x, |centre| dock.left + centre);
+    MENU_PLACE.with(|place| place.set((anchor, dock.top)));
+    if std::env::var_os("HOTDOCK_DUMP").is_some() {
+        log::info(&format!("Menu opened: {} entries.", rows.iter().filter(|row| matches!(row, Row::Entry { .. })).count()));
+    }
     crate::menu::show(rows, anchor, dock.top, dpi_of(window));
+}
+
+/// The menu of an app on a group's panel: as on the bar, with "Remove from group".
+/// `centre` and `top` are where its cell is on the screen.
+fn member_menu(panel: HWND, entry: Entry, id: u32, centre: i32, top: i32) {
+    let (rows, jumps, _) = app_rows(&entry, Some(id));
+    MENU_APP.with(|app| *app.borrow_mut() = Some(entry));
+    MENU_JUMPS.with(|kept| *kept.borrow_mut() = jumps);
+    MENU_GROUPS.with(|kept| kept.borrow_mut().clear());
+    MENU_GROUP.with(|kept| kept.set(Some(id)));
+    MENU_PLACE.with(|place| place.set((centre, top)));
+    crate::menu::show(rows, centre, top, dpi_of(panel));
 }
 
 /// An entry of the menu was chosen.
 fn menu_chosen(window: HWND, id: usize) {
     let entry = MENU_APP.with(|app| app.borrow_mut().take());
     let jumps = MENU_JUMPS.with(|kept| std::mem::take(&mut *kept.borrow_mut()));
+    let listed = MENU_GROUPS.with(|kept| std::mem::take(&mut *kept.borrow_mut()));
+    let in_group = MENU_GROUP.with(|kept| kept.take());
+    if std::env::var_os("HOTDOCK_DUMP").is_some() {
+        log::info(&format!("Menu entry {id} chosen{}.", entry.as_ref().map_or(String::new(), |entry| format!(" for {}", entry.name))));
+    }
     match (id, entry) {
+        (MENU_GROUP_NEW, Some(entry)) => {
+            groups::make(&[entry]);
+        }
+        (id, Some(entry)) if (MENU_GROUP_ADD..MENU_SOURCE).contains(&id) => {
+            if let Some(group) = listed.get(id - MENU_GROUP_ADD) {
+                groups::add(*group, &entry);
+            }
+        }
+        (MENU_GROUP_TAKE_OUT, Some(entry)) => {
+            if let Some(group) = in_group {
+                groups::take_out(group, &entry.key());
+            }
+        }
+        (MENU_GROUP_UNGROUP, Some(entry)) => {
+            if let Some(folder) = &entry.group {
+                grouppanel::hide();
+                groups::ungroup(folder.id);
+            }
+        }
+        (MENU_GROUP_RENAME, Some(entry)) => {
+            if let Some(folder) = entry.group {
+                let (centre, top) = MENU_PLACE.with(|place| place.get());
+                grouppanel::show(folder, centre, top, dpi_of(window), true);
+            }
+        }
         (id, Some(entry)) if id >= MENU_JUMP => {
             if let Some(item) = jumps.get(id - MENU_JUMP) {
                 crate::jumplist::open(item, &entry.exe, entry.app_id.as_deref());
@@ -1352,6 +1465,8 @@ fn menu_chosen(window: HWND, id: usize) {
                     pins.remove(index);
                 }
             });
+            // Unpinned, it is in no group any more.
+            groups::forget(&entry.key());
             save_pins();
         }
         (MENU_CLOSE, Some(entry)) => unsafe {
@@ -1447,8 +1562,11 @@ fn media_click(x: i32) {
 /// The dock's entry for the app behind a media session, if it has one.
 fn media_entry(app: &str, entries: &[Entry]) -> Option<Entry> {
     let app = app.to_lowercase();
+    // The apps in groups count too.
     entries
         .iter()
+        .flat_map(|entry| std::iter::once(entry).chain(entry.group.iter().flat_map(|folder| folder.apps.iter())))
+        .filter(|entry| entry.group.is_none())
         .find(|entry| {
             entry.app_id.as_deref().is_some_and(|id| id.to_lowercase() == app) || entry.exe.to_lowercase().rsplit('\\').next() == Some(app.as_str())
         })
@@ -1509,7 +1627,8 @@ fn refresh() {
     if let Ok(mut known) = KNOWN_WINDOWS.lock() {
         *known = windows.iter().map(|window| window.hwnd).collect();
     }
-    let entries = PINS.with(|pins| ORDER.with(|order| apps::entries(&pins.borrow(), &windows, &order.borrow())));
+    let entries = dock_entries(&windows);
+    grouppanel::update(&entries);
     // Which window is in front, and which ask for attention. While one of the dock's own
     // panels is in front (its menu), the app that was in front before stays marked.
     let front = unsafe { GetForegroundWindow() };
@@ -1556,6 +1675,16 @@ fn dump() {
         .map(|(target, x, mark)| match target {
             Target::Start => serde_json::json!({ "kind": "start", "name": "Start", "pinned": false, "windows": 0, "x": x }),
             Target::Search => serde_json::json!({ "kind": "search", "name": "Search", "pinned": false, "windows": 0, "x": x }),
+            Target::App(Entry { group: Some(folder), windows, .. }) => {
+                let open = grouppanel::shown_id() == Some(folder.id);
+                let cells = if open { grouppanel::cells() } else { None };
+                serde_json::json!({
+                    "kind": "group", "id": folder.id, "name": folder.name, "pinned": true, "windows": windows.len(), "x": x, "mark": format!("{mark:?}"),
+                    "apps": folder.apps.iter().map(|app| app.name.clone()).collect::<Vec<_>>(), "open": open,
+                    "panel": cells.as_ref().map(|(place, _)| [place.left, place.top, place.right, place.bottom]),
+                    "cells": cells.map(|(_, list)| list.into_iter().map(|(name, rect)| serde_json::json!({ "name": name, "rect": rect })).collect::<Vec<_>>())
+                })
+            }
             Target::App(e) => serde_json::json!({ "kind": "app", "name": e.name, "pinned": e.pinned, "windows": e.windows.len(), "x": x, "exe": e.exe, "appId": e.app_id, "mark": format!("{mark:?}") }),
             Target::Clock => {
                 let face = with_main(|ui| ui.clock_face()).flatten().unwrap_or_default();
@@ -1829,6 +1958,7 @@ fn step_aside(window: HWND) {
     dismiss();
     crate::menu::hide();
     crate::traypanel::hide();
+    grouppanel::hide();
     unsafe {
         for timer in [KEEP_HIDDEN_TIMER, UNSETTLED_TIMER, PANEL_TIMER, TRAY_TIMER, HIDE_TIMER, REVEAL_TIMER, SHRINK_TIMER, PAINT_TIMER] {
             let _ = KillTimer(Some(window), timer);
@@ -1933,6 +2063,7 @@ pub fn run() -> i32 {
             crate::menu::create(window, MESSAGE_MENU_CHOSEN, ui.gfx());
             crate::preview::create(window, MESSAGE_PREVIEW_LEFT, ui.gfx());
             crate::traypanel::create(ui.gfx(), tray_tip, tray_opened);
+            grouppanel::create(ui.gfx());
             UI.with(|slot| *slot.borrow_mut() = Some(ui));
             // The network and the sound (COM is set up now, by the drawing).
             crate::status::start(window, MESSAGE_STATUS_CHANGED);
@@ -2183,6 +2314,7 @@ fn clean_up(window: HWND) {
     crate::github::stop();
     // Explorer's taskbar has every icon already; it simply gets them first again.
     crate::traypanel::hide();
+    grouppanel::hide();
     tray::close();
     taskbar::restore();
     watchdog::mark_clean_exit(CLEAN_EXIT_EVENT.load(Ordering::SeqCst));
@@ -2237,6 +2369,7 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
                 if (x - from).abs() > slack && !behaviour().lock && with_ui(|ui| ui.drag_begin(pressed as usize, from)) == Some(true) {
                     DRAGGING.store(true, Ordering::SeqCst);
                     let _ = KillTimer(Some(window), TIP_TIMER);
+                    SetTimer(Some(window), DRAG_HOLD_TIMER, DRAG_HOLD_MS, None);
                 }
             }
             if DRAGGING.load(Ordering::SeqCst) {
@@ -2385,6 +2518,8 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
             crate::menu::hide();
             TRAY_AT_PRESS.store(crate::traypanel::is_shown(), Ordering::SeqCst);
             crate::traypanel::hide();
+            GROUP_AT_PRESS.store(grouppanel::shown_id().unwrap_or(0), Ordering::SeqCst);
+            grouppanel::hide();
             PANEL_AT_PRESS.store(panels::open().map(|panel| panel as u32).unwrap_or(0), Ordering::SeqCst);
             let (x, y) = pointer(lparam);
             let cell = with_ui(|ui| ui.hit(x, y)).flatten();
@@ -2405,7 +2540,7 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
         WM_MBUTTONUP => {
             let (x, y) = pointer(lparam);
             let target = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.target(index).cloned())).flatten();
-            if let Some(Target::App(entry)) = target {
+            if let Some(Target::App(entry)) = target.filter(|target| !matches!(target, Target::App(entry) if entry.group.is_some())) {
                 dismiss();
                 match behaviour().middle {
                     0 => launch(&entry.launch),
@@ -2474,11 +2609,28 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
                         open_tray(window, centre);
                     }
                 }
+                // A group: its panel opens (a click while it was open only closed it).
+                Some(Target::App(Entry { group: Some(folder), .. })) => {
+                    let centre = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.cell_centre(index))).flatten();
+                    if let (Some(centre), true) = (centre, GROUP_AT_PRESS.load(Ordering::SeqCst) != folder.id) {
+                        let mut dock = RECT::default();
+                        let _ = GetWindowRect(window, &mut dock);
+                        grouppanel::show(folder, dock.left + centre, dock.top, dpi_of(window), false);
+                    }
+                }
                 Some(Target::App(entry)) => {
                     click_app(&entry);
                     refresh_soon();
                 }
                 None => {}
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == DRAG_HOLD_TIMER => {
+            if !DRAGGING.load(Ordering::SeqCst) {
+                let _ = KillTimer(Some(window), DRAG_HOLD_TIMER);
+            } else if with_ui(|ui| ui.drag_tick()) == Some(true) {
+                log::info("Drag: resting on an app; letting go here makes a group.");
             }
             LRESULT(0)
         }

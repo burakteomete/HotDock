@@ -214,7 +214,7 @@ fn create(monitor: HMONITOR, screen: RECT) -> Option<Mirror> {
             let _ = ui.set_github(Some(crate::github::state()));
         }
         // Filled at once, as the main dock is; `refresh` keeps it so.
-        let entries = PINS.with(|pins| ORDER.with(|order| apps::entries(&pins.borrow(), &tracker::snapshot(), &order.borrow())));
+        let entries = dock_entries(&tracker::snapshot());
         let entries = if own_apps_only() { on_screen(entries, monitor) } else { entries };
         let _ = ui.show(entries);
         if HIDDEN.load(Ordering::SeqCst) {

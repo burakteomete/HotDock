@@ -28,6 +28,24 @@ pub struct Pin {
     pub app_id: Option<String>,
 }
 
+/// A group of pinned apps, as the settings keep it: its number, its name and its apps
+/// (by `Entry::key`) in their order. The first four are what its button shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: u32,
+    pub name: String,
+    pub apps: Vec<String>,
+}
+
+/// What a group's button holds: the group, and its apps as the dock knows them now (with
+/// their windows).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folder {
+    pub id: u32,
+    pub name: String,
+    pub apps: Vec<Entry>,
+}
+
 /// One button on the dock.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -41,20 +59,30 @@ pub struct Entry {
     /// The program behind it and its application id, as far as known.
     pub exe: String,
     pub app_id: Option<String>,
-    /// Its open windows, front to back.
+    /// Its open windows, front to back. A group's: those of all its apps.
     pub windows: Vec<isize>,
+    /// Set when the button is a group of apps rather than one app.
+    pub group: Option<Folder>,
 }
 
 impl Entry {
     /// This app as a pin.
     /// What the dock remembers this app's place by: its application id, else its program.
     pub fn key(&self) -> String {
-        self.app_id.clone().unwrap_or_else(|| self.exe.clone()).to_lowercase()
+        match &self.group {
+            Some(folder) => group_key(folder.id),
+            None => self.app_id.clone().unwrap_or_else(|| self.exe.clone()).to_lowercase(),
+        }
     }
 
     pub fn to_pin(&self) -> Pin {
         Pin { name: self.name.clone(), launch: self.launch.clone(), exe: self.exe.clone(), app_id: self.app_id.clone() }
     }
+}
+
+/// What the dock remembers a group's place by.
+pub fn group_key(id: u32) -> String {
+    format!("group:{id}")
 }
 
 /// Where a shortcut points, and the application id it carries.
@@ -182,6 +210,7 @@ fn running_entry(window: &AppWindow) -> Entry {
             exe: window.exe.clone(),
             app_id: Some(id.clone()),
             windows: vec![window.hwnd],
+            group: None,
         };
     }
     let name = Path::new(&window.exe)
@@ -197,14 +226,14 @@ fn running_entry(window: &AppWindow) -> Entry {
         exe: window.exe.clone(),
         app_id: window.app_id.clone(),
         windows: vec![window.hwnd],
+        group: None,
     }
 }
 
-/// The dock's buttons: every pin, with its windows if it runs, then the running apps
-/// that are not pinned.
-/// The dock's apps: the pins, then the running apps that are not pinned; in the order the
-/// user dragged them into (`order`, by `Entry::key`), apps it has no place for at the end.
-pub fn entries(pins: &[Pin], windows: &[AppWindow], order: &[String]) -> Vec<Entry> {
+/// The dock's apps: the pins, then the running apps that are not pinned, with the apps of a
+/// group gathered into one button for it; in the order the user dragged them into (`order`,
+/// by `Entry::key`), apps it has no place for at the end.
+pub fn entries(pins: &[Pin], windows: &[AppWindow], order: &[String], groups: &[Group]) -> Vec<Entry> {
     let mut entries: Vec<Entry> = pins
         .iter()
         .enumerate()
@@ -217,6 +246,7 @@ pub fn entries(pins: &[Pin], windows: &[AppWindow], order: &[String]) -> Vec<Ent
             exe: pin.exe.clone(),
             app_id: pin.app_id.clone(),
             windows: Vec::new(),
+            group: None,
         })
         .collect();
     // Unpinned apps, each under the key that makes its windows one app.
@@ -235,6 +265,30 @@ pub fn entries(pins: &[Pin], windows: &[AppWindow], order: &[String]) -> Vec<Ent
     // A stable order: by name, not by which window happens to be in front.
     unpinned.sort_by_key(|(_, entry)| entry.name.to_lowercase());
     entries.extend(unpinned.into_iter().map(|(_, entry)| entry));
+    // A group's apps leave the bar for their group's button, in the group's order.
+    for group in groups {
+        let mut apps = Vec::new();
+        for key in &group.apps {
+            if let Some(at) = entries.iter().position(|entry| entry.group.is_none() && entry.key() == *key) {
+                apps.push(entries.remove(at));
+            }
+        }
+        if apps.is_empty() {
+            continue;
+        }
+        let windows = apps.iter().flat_map(|app| app.windows.iter().copied()).collect();
+        entries.push(Entry {
+            name: group.name.clone(),
+            launch: String::new(),
+            icon: String::new(),
+            pinned: true,
+            pin: None,
+            exe: String::new(),
+            app_id: None,
+            windows,
+            group: Some(Folder { id: group.id, name: group.name.clone(), apps }),
+        });
+    }
     // Where the user put them, as the Windows taskbar remembers it, pinned or not.
     if !order.is_empty() {
         entries.sort_by_key(|entry| order.iter().position(|key| *key == entry.key()).unwrap_or(usize::MAX));

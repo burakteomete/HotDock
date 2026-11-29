@@ -17,6 +17,9 @@ pub struct Settings {
     /// apps not running keep their places here for when they come back.
     #[serde(default)]
     pub order: Vec<String>,
+    /// The groups of pinned apps (their apps stay in `pins` too).
+    #[serde(default)]
+    pub groups: Vec<crate::apps::Group>,
     /// Whether the Claude usage tile is on (off unless the user turns it on).
     #[serde(default)]
     pub claude_usage: bool,

@@ -244,3 +244,38 @@ pub fn github_streak() -> &'static str {
 pub fn github_label(login: &str, today: u32) -> String {
     if turkish() { format!("@{login} · bugün {today} katkı") } else { format!("@{login} · {today} contributions today") }
 }
+
+pub fn new_group() -> &'static str {
+    if turkish() { "Yeni grup" } else { "New group" }
+}
+
+/// The menu entry that puts an app into the group called `name`.
+pub fn add_to_group(name: &str) -> String {
+    if turkish() { format!("\u{201C}{name}\u{201D} grubuna ekle") } else { format!("Add to \u{201C}{name}\u{201D}") }
+}
+
+pub fn remove_from_group() -> &'static str {
+    if turkish() { "Gruptan çıkar" } else { "Remove from group" }
+}
+
+pub fn rename_group() -> &'static str {
+    if turkish() { "Yeniden adlandır" } else { "Rename" }
+}
+
+pub fn ungroup() -> &'static str {
+    if turkish() { "Grubu dağıt" } else { "Ungroup" }
+}
+
+/// A new group's name until the user gives it one: "Grup 1", "Grup 2"…
+pub fn group_name(number: u32) -> String {
+    if turkish() { format!("Grup {number}") } else { format!("Group {number}") }
+}
+
+/// How many apps a group holds, as its panel says beside its name.
+pub fn app_count(count: usize) -> String {
+    match (turkish(), count) {
+        (true, count) => format!("{count} uygulama"),
+        (false, 1) => "1 app".to_string(),
+        (false, count) => format!("{count} apps"),
+    }
+}

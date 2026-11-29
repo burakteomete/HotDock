@@ -2,7 +2,7 @@
 //! lights up under the pointer and the dot under an app that is running.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::core::{Interface, Result, HSTRING};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
@@ -29,6 +29,11 @@ mod design {
     /// Cells sit side by side, as in the earlier HotDock (measured: 52 pixels apart at 125%).
     pub const CELL_GAP: f32 = 0.0;
     pub const ICON: f32 = 27.0;
+    /// A group's button: its square's corner, and the room round and between the four
+    /// small icons in it, all against an icon's size.
+    pub const FOLDER_CORNER: f32 = 0.26;
+    pub const FOLDER_PAD: f32 = 0.11;
+    pub const FOLDER_GAP: f32 = 0.07;
     pub const CORNER: f32 = 20.0;
     /// The bar's height in each size: Compact, Medium (the one everything here is measured
     /// on) and Large. Everything else grows or shrinks with it.
@@ -478,7 +483,26 @@ struct Drag {
     /// The first and last cell it may take (the pins).
     first: usize,
     last: usize,
+    /// The app or group it rests on, and since when. Held there long enough, it is armed:
+    /// let go, the two become a group (or it joins the group).
+    over: Option<(usize, Instant)>,
+    armed: bool,
 }
+
+/// How a drag on the dock ended.
+pub enum DragEnd {
+    /// The apps in their new order: the pins' former positions, and every app's key.
+    Order(Vec<usize>, Vec<String>),
+    /// An app was let go on another app, or on a group.
+    Group { app: Entry, onto: Entry },
+}
+
+/// How far an app has to be over its neighbour (in cells) to count as resting on it, and
+/// how far before the two change places instead.
+const OVER_FROM: f32 = 0.3;
+const PASS_AT: f32 = 0.72;
+/// How long it rests there before letting go makes a group.
+const GROUP_HOLD: Duration = Duration::from_millis(450);
 
 /// The small label with an app's name that appears above it. It lives in a window of its
 /// own, because it sits outside the dock's.
@@ -940,6 +964,41 @@ impl Ui {
         Some(brush)
     }
 
+    /// An app's icon at `size` pixels (the small ones in a group's button).
+    fn icon_brush_at(&mut self, path: &str, size: u32) -> Option<CompositionSurfaceBrush> {
+        let key = format!("{path}\u{1}{size}");
+        if let Some(brush) = self.icons.get(&key) {
+            return Some(brush.clone());
+        }
+        let pixels = icons::load(path, size)?;
+        let brush = self.gfx.bitmap_brush(&pixels, size, size).ok()?;
+        self.icons.insert(key, brush.clone());
+        Some(brush)
+    }
+
+    /// A group's button: a light square as large as an app's icon, with the first four of
+    /// its apps in a grid of two by two.
+    fn draw_folder(&mut self, cell: &ContainerVisual, apps: &[Entry]) -> Result<()> {
+        let m = self.metrics;
+        let margin = ((m.cell - m.icon) / 2.0).floor();
+        let back = self.gfx.rounded_rect(m.icon, m.icon, (m.icon * design::FOLDER_CORNER).round(), color(0x2E, 0xFF, 0xFF, 0xFF))?;
+        back.SetOffset(v3(margin, margin))?;
+        cell.Children()?.InsertAtTop(&back)?;
+        let gap = (m.icon * design::FOLDER_GAP).round().max(1.0);
+        let mini = ((m.icon * (1.0 - 2.0 * design::FOLDER_PAD) - gap) / 2.0).floor().max(4.0);
+        let inside = ((m.icon - (2.0 * mini + gap)) / 2.0).round();
+        for (index, app) in apps.iter().take(4).enumerate() {
+            let Some(brush) = self.icon_brush_at(&app.icon, mini as u32) else { continue };
+            let icon = self.gfx.compositor.CreateSpriteVisual()?;
+            icon.SetSize(v2(mini, mini))?;
+            let (column, row) = ((index % 2) as f32, (index / 2) as f32);
+            icon.SetOffset(v3(margin + inside + column * (mini + gap), margin + inside + row * (mini + gap)))?;
+            icon.SetBrush(&brush)?;
+            cell.Children()?.InsertAtTop(&icon)?;
+        }
+        Ok(())
+    }
+
     fn build(&mut self, entries: Vec<Entry>) -> Result<()> {
         let m = self.metrics;
         let compositor = self.gfx.compositor.clone();
@@ -987,10 +1046,15 @@ impl Ui {
             widths.insert(widget, width);
         }
         // Claude's own icon, if the dock has the app.
-        self.claude_icon = targets.iter().find_map(|target| match target {
-            Target::App(entry) if entry.exe.to_lowercase().ends_with("\\claude.exe") => Some(entry.icon.clone()),
-            _ => None,
-        });
+        self.claude_icon = targets
+            .iter()
+            .filter_map(|target| match target {
+                Target::App(entry) => Some(entry),
+                _ => None,
+            })
+            .flat_map(|entry| std::iter::once(entry).chain(entry.group.iter().flat_map(|folder| folder.apps.iter())))
+            .find(|entry| entry.exe.to_lowercase().ends_with("\\claude.exe"))
+            .map(|entry| entry.icon.clone());
 
         // Where everything goes, from the bar's left edge, as if no tile were wide. The room
         // before an item depends on what comes before it: Search, a separator, the apps or
@@ -1158,6 +1222,10 @@ impl Ui {
                 }
                 // Drawn on their own, after the apps.
                 Target::Clock | Target::Tray | Target::Status | Target::Media | Target::Claude | Target::System | Target::GitHub => {}
+                Target::App(entry) if entry.group.is_some() => {
+                    let apps = entry.group.as_ref().map(|folder| folder.apps.clone()).unwrap_or_default();
+                    self.draw_folder(&cell, &apps)?;
+                }
                 Target::App(entry) => {
                     if let Some(brush) = self.icon_brush(&entry.icon) {
                         let icon = compositor.CreateSpriteVisual()?;
@@ -2694,7 +2762,7 @@ impl Ui {
             }
         }
         let grab = pointer as f32 - cell.left;
-        self.drag = Some(Drag { index, grab, first, last });
+        self.drag = Some(Drag { index, grab, first, last, over: None, armed: false });
         self.hide_tip();
         true
     }
@@ -2711,7 +2779,20 @@ impl Ui {
         let _ = visual.StopAnimation(&HSTRING::from("Offset"));
         let _ = visual.SetOffset(v3(left, self.metrics.inset));
 
-        let to = (first as isize + ((left - self.slot(first)) / step).round() as isize).clamp(first as isize, last as isize) as usize;
+        // How far from its own place, in cells. An app (not a group) passes its neighbour a
+        // little later, so that it can rest on it first and become a group with it.
+        let away = (left - self.slot(from)) / step;
+        let can_group = matches!(&self.cells[from].target, Target::App(entry) if entry.group.is_none());
+        let pass = if can_group { PASS_AT } else { 0.5 };
+        let steps = if away.abs() < pass { 0 } else { (away.abs() - pass).floor() as isize + 1 };
+        let side = if away < 0.0 { -1 } else { 1 };
+        let to = (from as isize + side * steps).clamp(first as isize, last as isize) as usize;
+        let resting = (can_group && steps == 0 && away.abs() >= OVER_FROM)
+            .then(|| from as isize + side)
+            .filter(|index| (first as isize..=last as isize).contains(index))
+            .map(|index| index as usize)
+            .filter(|index| matches!(&self.cells[*index].target, Target::App(_)));
+        self.rest_on(resting);
         if to == from {
             return;
         }
@@ -2730,10 +2811,62 @@ impl Ui {
         }
     }
 
-    /// The drag is over: the cell settles into its place. Returns the pins' former
-    /// positions in their new order, and every app's key left to right.
-    pub fn drag_end(&mut self) -> Option<(Vec<usize>, Vec<String>)> {
+    /// The dragged app rests on another cell now (or on none): a new wait before it can make
+    /// a group there.
+    fn rest_on(&mut self, over: Option<usize>) {
+        let Some(drag) = &mut self.drag else { return };
+        if drag.over.map(|(index, _)| index) == over {
+            return;
+        }
+        let (was, armed, dragged) = (drag.over.map(|(index, _)| index), drag.armed, drag.index);
+        drag.over = over.map(|index| (index, Instant::now()));
+        drag.armed = false;
+        if armed {
+            if let Some(index) = was {
+                self.highlight(index, dragged, false);
+            }
+        }
+    }
+
+    /// Called while a drag goes on: once the app has rested long enough on another, that
+    /// one lights up and grows a little. Says whether it just did.
+    pub fn drag_tick(&mut self) -> bool {
+        let Some(drag) = &mut self.drag else { return false };
+        let Some((index, since)) = drag.over else { return false };
+        if drag.armed || since.elapsed() < GROUP_HOLD {
+            return false;
+        }
+        drag.armed = true;
+        let dragged = drag.index;
+        self.highlight(index, dragged, true);
+        true
+    }
+
+    /// Shows (or stops showing) that letting go here makes a group.
+    fn highlight(&self, index: usize, dragged: usize, on: bool) {
+        let m = self.metrics;
+        let (Some(cell), Some(moving)) = (self.cells.get(index), self.cells.get(dragged)) else { return };
+        let _ = cell.visual.SetCenterPoint(windows_numerics::Vector3 { X: m.cell / 2.0, Y: m.cell / 2.0, Z: 0.0 });
+        if let Ok(animation) = self.gfx.compositor.CreateVector3KeyFrameAnimation() {
+            let scale = if on { 1.14 } else { 1.0 };
+            let _ = animation.InsertKeyFrame(1.0, windows_numerics::Vector3 { X: scale, Y: scale, Z: 1.0 });
+            let _ = animation.SetDuration(self.timing(Duration::from_millis(140)));
+            let _ = cell.visual.StartAnimation(&HSTRING::from("Scale"), &animation);
+        }
+        let _ = self.fade(&cell.plate, if on { 1.0 } else { 0.0 }, 120);
+        let _ = moving.visual.SetOpacity(if on { 0.75 } else { 1.0 });
+    }
+
+    /// The drag is over: the cell settles into its place, or goes into a group.
+    pub fn drag_end(&mut self) -> Option<DragEnd> {
         let drag = self.drag.take()?;
+        if let (true, Some((onto, _))) = (drag.armed, drag.over) {
+            self.highlight(onto, drag.index, false);
+            if let (Target::App(app), Target::App(group)) = (&self.cells[drag.index].target, &self.cells[onto].target) {
+                let _ = self.cells[drag.index].visual.SetOpacity(0.0);
+                return Some(DragEnd::Group { app: app.clone(), onto: group.clone() });
+            }
+        }
         let home = self.slot(drag.index);
         self.cells[drag.index].left = self.apps_origin() + home;
         let _ = self.slide(&self.cells[drag.index].visual, home, 140);
@@ -2748,7 +2881,7 @@ impl Ui {
                 }
             }
         }
-        Some((pins, keys))
+        Some(DragEnd::Order(pins, keys))
     }
 
     /// The middle of a cell, in window pixels from the left.
