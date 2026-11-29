@@ -204,6 +204,8 @@ pub struct Look {
     pub tint: (u8, u8, u8),
     /// Clear glass: the desktop behind shows sharp, not blurred.
     pub clear: bool,
+    /// How strong the fine grain over the glass is (alpha); 0 for none.
+    pub grain: u8,
     /// The media tile's progress line: alpha, red, green, blue.
     pub media_line: (u8, u8, u8, u8),
     /// The media tile leaves the bar while nothing plays.
@@ -256,7 +258,7 @@ pub fn window_height(dpi: u32, look: Look) -> i32 {
 
 impl Default for Look {
     fn default() -> Look {
-        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), dot_opacity: 0xFF, tint: (0x1C, 0x1C, 0x20), clear: false, media_line: (0xCC, 0xFF, 0xFF, 0xFF), media_idle_hide: false, motion: 0, size: 1, attached: true }
+        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), dot_opacity: 0xFF, tint: (0x1C, 0x1C, 0x20), clear: false, grain: 0, media_line: (0xCC, 0xFF, 0xFF, 0xFF), media_idle_hide: false, motion: 0, size: 1, attached: true }
     }
 }
 
@@ -1060,12 +1062,19 @@ impl Ui {
             self.gfx.rounded_rect(pill_width, tall, m.corner, color(self.look.glass, r, g, b)),
             self.gfx.liquid_edge(pill_width, m.bar, tall, m.corner),
         );
+        // The grain, if asked for, over the tint and under the light edge; made wide enough
+        // for every tile widened at once.
+        let room = pill_width + self.media_expand_width() + self.claude_expand_width() + self.system_expand_width() + self.github_expand_width();
+        let grain = (self.look.grain > 0).then(|| self.gfx.grain(pill_width, room, m.bar, tall, m.corner, self.look.grain));
         self.gfx.growing(None);
         let tint = background.1?;
         if let Some(glass) = background.0 {
             pill.Children()?.InsertAtTop(&glass?)?;
         }
         pill.Children()?.InsertAtTop(&tint)?;
+        if let Some(grain) = grain {
+            pill.Children()?.InsertAtTop(&grain?)?;
+        }
         pill.Children()?.InsertAtTop(&background.2?)?;
         // The tint's brush, so that an app's colour can take its place.
         let tint_brush: CompositionColorBrush = tint.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.FillBrush()?.cast()?;

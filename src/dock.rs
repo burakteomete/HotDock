@@ -595,7 +595,7 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
     unsafe {
         SetTimer(Some(window), SAVE_TIMER, 500, None);
     }
-    if key.starts_with("dock.") || key == "themes.glass" || key.starts_with("widgets.media.") {
+    if key.starts_with("dock.") || key == "themes.glass" || key.starts_with("themes.grain") || key.starts_with("widgets.media.") {
         apply_look(window);
     }
     if key == "behaviour.hide" {
@@ -731,6 +731,9 @@ fn behaviour() -> Behaviour {
     })
 }
 
+/// The grain's strength until the user moves its slider, in percent (as on the page).
+const GRAIN_PERCENT: f64 = 6.0;
+
 fn look() -> Look {
     let mut look = Look::default();
     PREFS.with(|prefs| {
@@ -760,6 +763,10 @@ fn look() -> Look {
             look.tint = tint;
         }
         look.clear = number("themes.glass") == Some(1.0);
+        // The grain: off unless asked for; its strength in percent, 1 to 20.
+        if switch("themes.grain") == Some(true) {
+            look.grain = (number("themes.grainAmount").unwrap_or(GRAIN_PERCENT).clamp(1.0, 20.0) * 255.0 / 100.0).round() as u8;
+        }
         let text = |key: &str| prefs.get(key).and_then(|value| value.as_str());
         let line = match text("widgets.media.colour") {
             Some("pink") => Some((0xEB, 0x6A, 0x7C)),

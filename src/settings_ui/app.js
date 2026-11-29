@@ -20,7 +20,7 @@ const DEFAULTS = {
   "behaviour.minimize": true, "behaviour.middle": 0, "behaviour.lock": false,
   "behaviour.previews": true, "behaviour.delay": 2, "behaviour.labels": true,
   "screens.apps": 0, "screens.widgets": true, "screens.newScreens": true,
-  "dock.tint": "#1C1C20", "themes.glass": 0, "themes.accent": 0, "themes.custom": "", "dock.dotCustom": "", "widgets.media.colourCustom": "",
+  "dock.tint": "#1C1C20", "themes.glass": 0, "themes.grain": false, "themes.grainAmount": 6, "themes.accent": 0, "themes.custom": "", "dock.dotCustom": "", "widgets.media.colourCustom": "",
   "apps.on": true, "apps.rest": 0, "apps.restBar": "#1C1C20", "apps.restBack": "#1C1C20", "apps.list": [],
   "prefs.lang": 0, "prefs.clock": 0,
 
@@ -55,6 +55,9 @@ function segButtons(key, labels) {
 }
 function seg(key, title, labels, desc) {
   return `<div class="r"><div class="t">${title}${desc ? `<div class="d">${desc}</div>` : ""}</div>${segButtons(key, labels)}</div>`;
+}
+function slider(key, label, min, max, shown, desc) {
+  return `<label class="r"><span class="t">${label}${desc ? `<span class="d" style="display: block">${desc}</span>` : ""}</span><input type="range" min="${min}" max="${max}" value="${S[key]}" data-range="${key}" style="width: 220px; accent-color: var(--blue)"><span data-shown="${key}" style="width: 44px; text-align: right; font-size: 13px; color: #A1A1A6">${shown(S[key])}</span></label>`;
 }
 const heading = (text) => `<h2 class="h2">${text}</h2>`;
 const card = (inner, cls) => `<div class="card${cls ? " " + cls : ""}">${inner}</div>`;
@@ -307,6 +310,8 @@ function drawThemes() {
 <p class="muted" style="margin: 10px 4px 0">Tema, Dock sayfasındaki cam, karo ve nokta ayarlarını birlikte değiştirir; sonra tek tek oynayabilirsin.</p></section>
 <section>${heading("Renk ve cam")}${card(
     seg("themes.glass", "Cam", ["Buzlu", "Berrak"], S["themes.glass"] === 0 ? "Dock'un arkası yumuşakça bulanıklaşır." : "Dock'un arkası bulanıklaşmadan, olduğu gibi görünür.") +
+    sw("themes.grain", "Doku", "Windows'un kendi görev çubuğundaki gibi camın üstünde ince bir kumlanma.") +
+    (S["themes.grain"] ? slider("themes.grainAmount", "Doku yoğunluğu", 1, 20, (v) => "%" + v) : "") +
     `<div class="r"><div class="t">Vurgu rengi<div class="d">Ayarlar'daki seçili öğeler, seçim düğmeleri, kaydırıcılar ve odak halkası.</div></div><div role="group" aria-label="Vurgu rengi" style="display: flex; align-items: center; gap: 8px">${accents}${customColour("themes.accent", 4, "themes.custom")}</div></div>` +
     `<div class="r"><div class="t">Uygulama renkleri<div class="d">Bir pencere ekranı doldurunca dock o uygulamanın rengine bürünür.</div></div>${chip}<a class="btn" href="#themes-apps">Düzenle</a></div>` +
     `<div class="r"><div class="t">Renk modu</div><span style="font-size: 13px; color: #C7C7CC">Koyu</span><span class="chip">Açık tema yakında</span></div>`)}</section>`;
@@ -432,7 +437,6 @@ function drawDock() {
   const attached = S["dock.attached"];
   const radius = attached ? `${px(corner)} ${px(corner)} 0 0` : px(corner);
   const main = screensInOrder()[0];
-  const slider = (key, label, min, max, shown, desc) => `<label class="r"><span class="t">${label}${desc ? `<span class="d" style="display: block">${desc}</span>` : ""}</span><input type="range" min="${min}" max="${max}" value="${S[key]}" data-range="${key}" style="width: 220px; accent-color: var(--blue)"><span data-shown="${key}" style="width: 44px; text-align: right; font-size: 13px; color: #A1A1A6">${shown(S[key])}</span></label>`;
   return `<div aria-label="Önizleme" class="dockpv"><div id="dockbar" style="position: absolute; left: 50%; bottom: ${attached ? "0px" : "10px"}; transform: translateX(-50%); height: ${px(fam.bar)}; display: flex; align-items: center; gap: ${px(8)}; padding: 0 ${px(7)}; border-radius: ${radius}; background: ${glassColour(S["dock.tint"], S["dock.glass"])}; box-shadow: inset 0 1px 0 rgba(255,255,255,0.32), 0 6px 18px rgba(0,0,0,0.18)">${items}</div></div>
 ${card(seg("dock.size", "Boyut", ["Kompakt", "Orta", "Büyük"]) +
     sw("dock.attached", "Ekrana yapışık", "Altta boşluk kalmaz, ekran tarafındaki köşeler düz olur.") +
@@ -1015,6 +1019,18 @@ const EN_WORDS = new Map([
 [
 "Cam koyuluğu",
 "Glass darkness"
+],
+[
+"Doku",
+"Grain"
+],
+[
+"Doku yoğunluğu",
+"Grain strength"
+],
+[
+"Windows'un kendi görev çubuğundaki gibi camın üstünde ince bir kumlanma.",
+"A fine grain over the glass, as on Windows' own taskbar."
 ],
 [
 "Claude Code oturum ve haftalık kullanım. Yalnızca okur.",

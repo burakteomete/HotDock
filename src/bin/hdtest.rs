@@ -1524,6 +1524,22 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             run.check("themes", "the Themes page's glass choice did not reach the dock", glass_switched.is_some());
             run.check("themes", "the glass choice could not be put back", glass_back.is_some());
             scene["glass"] = json!({ "clearWas": clear_was, "switchedAfterMs": glass_switched, "backAfterMs": glass_back });
+            // The grain switch just below: on (a picture of it), or off if the user has it on;
+            // then the user's choice comes back.
+            let grain_was = saved_prefs()["themes.grain"].as_bool().unwrap_or(false);
+            let grain_amount = saved_prefs()["themes.grainAmount"].as_f64().unwrap_or(6.0).clamp(1.0, 20.0);
+            let grain_needle = if grain_was { "grain: 0,".to_string() } else { format!("grain: {},", (grain_amount * 255.0 / 100.0).round() as u8) };
+            press(1046.0, 436.0);
+            let grain_switched = wait_until(3000, || logged(&grain_needle).is_some());
+            sleep(300);
+            if let Some(bar) = probe::take().dock_rect {
+                probe::capture(bar, &run.folder.join(if grain_was { "grain-off.bmp" } else { "grain-on.bmp" }));
+            }
+            press(1046.0, 436.0);
+            let grain_back = wait_until(3000, || saved_prefs()["themes.grain"].as_bool().unwrap_or(false) == grain_was);
+            run.check("themes", "the grain switch did not reach the dock", grain_switched.is_some());
+            run.check("themes", "the grain switch could not be put back", grain_back.is_some());
+            scene["grain"] = json!({ "was": grain_was, "switchedAfterMs": grain_switched, "backAfterMs": grain_back });
             press(73.0, 458.0);
             let page = wait_until(3000, || logged("Settings page shown: themes-apps").is_some());
             if rest_was == 0 {

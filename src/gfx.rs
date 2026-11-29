@@ -107,6 +107,9 @@ pub struct Gfx {
     /// While set: the property set things grow with, and the expression (over it, as `p`)
     /// of how much wider they are just now.
     growth: std::cell::RefCell<Option<(windows::UI::Composition::CompositionPropertySet, String)>>,
+    /// The last grain drawn, by its width, height and strength: the bar is drawn again often,
+    /// and the same speckle can be shown again rather than made anew.
+    grain: std::cell::RefCell<Option<((u32, u32, u8), CompositionSurfaceBrush)>>,
 }
 
 impl Gfx {
@@ -165,7 +168,7 @@ impl Gfx {
             }
         };
 
-        Ok(Gfx { _queue: queue, _target: target, _d2d: d2d, graphics, text, font, compositor, root, growth: Default::default() })
+        Ok(Gfx { _queue: queue, _target: target, _d2d: d2d, graphics, text, font, compositor, root, growth: Default::default(), grain: Default::default() })
     }
 
     /// From now on (until `None`), what is drawn grows in width by an expression over a
@@ -504,6 +507,46 @@ impl Gfx {
         let sprite = self.compositor.CreateSpriteVisual()?;
         self.sized(&sprite, width, height)?;
         sprite.SetBrush(&self.compositor.CreateHostBackdropBrush()?)?;
+        let clip = self
+            .compositor
+            .CreateGeometricClipWithGeometry(&self.rounded_geometry(width, clip_height, radius)?)?;
+        sprite.SetClip(&clip)?;
+        Ok(sprite)
+    }
+
+    /// A fine grain over the glass, as on Windows' own taskbar: a layer of grey speckle,
+    /// light and dark, at `strength` (alpha, 0-255), clipped to the bar's shape. The speckle
+    /// is made `room` wide, so a tile that widens uncovers more of it rather than stretching
+    /// it; it is the same every time (a fixed seed), so the bar does not shimmer when redrawn.
+    pub fn grain(&self, width: f32, room: f32, height: f32, clip_height: f32, radius: f32, strength: u8) -> Result<SpriteVisual> {
+        let (w, h) = (room.max(width).ceil().max(1.0) as u32, height.ceil().max(1.0) as u32);
+        let key = (w, h, strength);
+        let known = self.grain.borrow().as_ref().filter(|(known, _)| *known == key).map(|(_, brush)| brush.clone());
+        let brush = match known {
+            Some(brush) => brush,
+            None => {
+                let mut pixels = vec![0u8; (w * h * 4) as usize];
+                let mut seed: u32 = 0x2545_F491;
+                for pixel in pixels.chunks_exact_mut(4) {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    // Premultiplied: a grey of `level` at `strength` is that much of each.
+                    let level = (seed >> 24) as u32;
+                    let value = (level * strength as u32 / 255) as u8;
+                    pixel.copy_from_slice(&[value, value, value, strength]);
+                }
+                let brush = self.bitmap_brush(&pixels, w, h)?;
+                brush.SetStretch(windows::UI::Composition::CompositionStretch::None)?;
+                brush.SetHorizontalAlignmentRatio(0.0)?;
+                brush.SetVerticalAlignmentRatio(0.0)?;
+                *self.grain.borrow_mut() = Some((key, brush.clone()));
+                brush
+            }
+        };
+        let sprite = self.compositor.CreateSpriteVisual()?;
+        self.sized(&sprite, width, height)?;
+        sprite.SetBrush(&brush)?;
         let clip = self
             .compositor
             .CreateGeometricClipWithGeometry(&self.rounded_geometry(width, clip_height, radius)?)?;
