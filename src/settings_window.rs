@@ -263,6 +263,8 @@ fn arrived(window: HWND, text: &str) {
         }
         "set" => {
             if let Some(key) = message["key"].as_str() {
+                // The name only: what was set is in the settings file.
+                crate::log::info(&format!("Setting from the page: {key}."));
                 crate::dock::set_pref(key, message["value"].clone());
             }
         }

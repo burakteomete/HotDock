@@ -119,6 +119,9 @@ function focusKey(element) {
     .map((a) => `[${a.name}="${CSS.escape(a.value)}"]`);
   return parts.length ? element.tagName.toLowerCase() + parts.join("") : null;
 }
+// Which widget's details were drawn last (their scroll is kept while it stays chosen).
+let drawnWidget = null;
+
 // The accent colour: what the pages draw in blue by default.
 function applyAccent() {
   const custom = S["themes.accent"] === 4 && /^#[0-9a-f]{6}$/i.test(S["themes.custom"] || "");
@@ -142,6 +145,10 @@ function draw() {
   const content = document.getElementById("content");
   const same = content.dataset.page === page;
   const keep = same ? content.scrollTop : 0;
+  // The Widgets page's two columns scroll on their own: they stay where they were (the
+  // details only while the same widget is chosen).
+  const inner = same ? [...content.querySelectorAll(".wlist, .wdetail")].map((el) => el.scrollTop) : [];
+  const sameWidget = drawnWidget === ui.widget;
   const refocus = same ? focusKey(document.activeElement) : null;
   // A key being typed survives the page being drawn anew.
   const typing = same ? (document.getElementById("githubkey") || {}).value : "";
@@ -149,6 +156,10 @@ function draw() {
   content.classList.toggle("full", !!info.full);
   content.innerHTML = info.draw ? info.draw() : `<div class="soon"><b>${info.title}</b>Bu sayfa bir sonraki adımda geliyor.</div>`;
   content.scrollTop = keep;
+  drawnWidget = ui.widget;
+  content.querySelectorAll(".wlist, .wdetail").forEach((el, i) => {
+    if (inner[i] !== undefined && (el.classList.contains("wlist") || sameWidget)) el.scrollTop = inner[i];
+  });
   const again = refocus && content.querySelector(refocus);
   if (again) again.focus({ preventScroll: true });
   const field = typing && document.getElementById("githubkey");

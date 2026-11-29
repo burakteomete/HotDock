@@ -980,11 +980,12 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         let own_colour = saved_prefs()["dock.dotCustom"].as_str().is_some_and(|colour| !colour.is_empty());
         let shift = if own_colour { 36.0 } else { 0.0 };
         let button = |id: &str| -> (i32, i32) {
+            // Where they are with the page's scrollbar showing (10 wide).
             let x = match id {
-                "blue" => 988.0,
-                "white" => 1024.0,
-                "custom" => 1060.0,
-                _ => 952.0,
+                "blue" => 978.0,
+                "white" => 1014.0,
+                "custom" => 1050.0,
+                _ => 942.0,
             };
             at(x - shift, 571.0)
         };
@@ -1007,7 +1008,7 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         // has a colour of their own, since there is no taking one away.
         if let Some(own_was) = saved_prefs()["dock.dotCustom"].as_str().map(str::to_string).filter(|_| own_colour) {
             let own_now = || saved_prefs()["dock.dotCustom"].as_str().unwrap_or("").to_string();
-            let (x, y) = at(1060.0, 571.0);
+            let (x, y) = at(1050.0, 571.0);
             click(x, y);
             sleep(300);
             let (x, y) = at(986.0, 340.0);
@@ -1243,6 +1244,46 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
                 order_test = json!({ "shown": shown, "swappedAfterMs": swapped, "backAfterMs": back, "separator": separator_test });
             }
             scene["widgetOrder"] = order_test;
+            // The media tile's settings: a colour for the progress line, and "Gizlensin"
+            // (the tile leaves the bar while nothing plays) reach the dock; both go back to
+            // the user's own. They sit low in the details, which are scrolled to their end.
+            if let Some(media_at) = shown.iter().position(|id| id == "media") {
+                press(382.0, 126.0 + 52.0 * media_at as f32);
+                let (x, y) = at(820.0, 500.0);
+                for _ in 0..8 {
+                    wheel(x, y, false);
+                }
+                // The page scrolls smoothly: let it arrive.
+                sleep(1500);
+                let prefs_now = saved_prefs();
+                let colour_was = prefs_now["widgets.media.colour"].as_str().unwrap_or("white").to_string();
+                let idle_was = prefs_now["widgets.media.idle"].as_str().unwrap_or("keep").to_string();
+                // With the details' scrollbar showing (10 wide).
+                let colour_x = |id: &str| match id {
+                    "pink" => 910.0,
+                    "blue" => 946.0,
+                    "green" => 982.0,
+                    "orange" => 1018.0,
+                    "custom" => 1054.0,
+                    _ => 874.0,
+                };
+                let (other, other_line) = if colour_was == "pink" { ("blue", "media_line: (255, 10, 132, 255)") } else { ("pink", "media_line: (255, 235, 106, 124)") };
+                press(colour_x(other), 574.0);
+                let line_changed = wait_until(3000, || logged(other_line).is_some());
+                press(colour_x(&colour_was), 574.0);
+                let line_back = wait_until(3000, || saved_prefs()["widgets.media.colour"].as_str().unwrap_or("white") == colour_was);
+                let hide_was = idle_was == "hide";
+                let (there, back_there) = if hide_was { (936.0, 1027.0) } else { (1027.0, 936.0) };
+                press(there, 632.0);
+                let idle_changed = wait_until(3000, || logged(&format!("media_idle_hide: {},", !hide_was)).is_some());
+                press(back_there, 632.0);
+                let idle_back = wait_until(3000, || saved_prefs()["widgets.media.idle"].as_str().unwrap_or("keep") == idle_was);
+                run.check("widgets", "the media line's colour did not reach the dock", line_changed.is_some());
+                run.check("widgets", "the media line's colour could not be put back", line_back.is_some());
+                run.check("widgets", "\"Hiçbir şey çalmıyorken\" did not reach the dock", idle_changed.is_some());
+                run.check("widgets", "\"Hiçbir şey çalmıyorken\" could not be put back", idle_back.is_some());
+                scene["mediaSettings"] = json!({ "colourWas": colour_was, "idleWas": idle_was, "lineAfterMs": line_changed, "lineBackAfterMs": line_back, "idleAfterMs": idle_changed, "idleBackAfterMs": idle_back });
+            }
             press(382.0, 126.0 + 52.0 * row as f32);
             press(1042.0, 386.0);
             let slow_saved = wait_until(3000, || saved_hover().is_some_and(|set| set["open"] == json!(3)));

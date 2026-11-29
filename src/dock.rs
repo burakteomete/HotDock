@@ -93,6 +93,23 @@ const GROWING: [(Grow, Target, usize); 4] = [
     (Grow::GitHub, Target::GitHub, GITHUB_TIMER),
 ];
 const GITHUB_TIMER: usize = 18;
+/// Nothing has played for this long: the media tile leaves the bar, if the user wants that.
+/// (Players drop their session for a moment between tracks; that does not count.)
+const MEDIA_AWAY_TIMER: usize = 19;
+const MEDIA_AWAY_AFTER_MS: u32 = 1500;
+
+/// Starts the wait before the media tile leaves the bar, or stops it: it runs only while
+/// nothing plays and the tile is set to go then.
+fn watch_media_away(window: HWND) {
+    let wanted = look().media_idle_hide && crate::media::now().is_none() && with_main(|ui| !ui.media_away()).unwrap_or(false);
+    unsafe {
+        if wanted {
+            SetTimer(Some(window), MEDIA_AWAY_TIMER, MEDIA_AWAY_AFTER_MS, None);
+        } else {
+            let _ = KillTimer(Some(window), MEDIA_AWAY_TIMER);
+        }
+    }
+}
 /// The delays the Widgets page offers (by their place in its list): before a tile widens
 /// under the pointer, and before it narrows after the pointer left.
 const OPEN_MS: [u32; 4] = [0, 150, 300, 500];
@@ -553,7 +570,7 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
     unsafe {
         SetTimer(Some(window), SAVE_TIMER, 500, None);
     }
-    if key.starts_with("dock.") || key == "themes.glass" {
+    if key.starts_with("dock.") || key == "themes.glass" || key.starts_with("widgets.media.") {
         apply_look(window);
     }
     if key == "behaviour.hide" {
@@ -615,6 +632,20 @@ fn look() -> Look {
             look.tint = tint;
         }
         look.clear = number("themes.glass") == Some(1.0);
+        let text = |key: &str| prefs.get(key).and_then(|value| value.as_str());
+        let line = match text("widgets.media.colour") {
+            Some("pink") => Some((0xEB, 0x6A, 0x7C)),
+            Some("blue") => Some((0x0A, 0x84, 0xFF)),
+            Some("green") => Some((0x30, 0xD1, 0x58)),
+            Some("orange") => Some((0xFF, 0x9F, 0x0A)),
+            Some("custom") => text("widgets.media.colourCustom").and_then(hex_colour),
+            _ => None,
+        };
+        // White stays a little see-through, as it always was; a colour is solid.
+        if let Some((r, g, b)) = line {
+            look.media_line = (0xFF, r, g, b);
+        }
+        look.media_idle_hide = text("widgets.media.idle") == Some("hide");
         if let Some(size) = number("dock.size") {
             look.size = (size.clamp(0.0, 2.0)) as usize;
         }
@@ -659,6 +690,8 @@ fn apply_look(window: HWND) {
             SetTimer(Some(window), LOOK_TIMER, 60, None);
         },
     }
+    // The media tile may have to leave (or has come back with the setting turned off).
+    watch_media_away(window);
 }
 
 /// Hiding, as the Behaviour page set it: 0 never, 1 smart (while a window touches the
@@ -2043,6 +2076,23 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
             apply_look(window);
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == MEDIA_AWAY_TIMER => {
+            let _ = KillTimer(Some(window), MEDIA_AWAY_TIMER);
+            if crate::media::now().is_none() {
+                match with_all(|ui| ui.set_media_away(true)) {
+                    Some(Err(e)) => log::error(&format!("the media tile could not be taken off the bar: {e}")),
+                    Some(Ok(())) => {
+                        log::info("Nothing plays: the media tile is off the bar.");
+                        dump();
+                    }
+                    // Busy just now: a moment later.
+                    None => {
+                        SetTimer(Some(window), MEDIA_AWAY_TIMER, 60, None);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == TIP_TIMER => {
             let _ = KillTimer(Some(window), TIP_TIMER);
             if let Some(index) = with_ui(|ui| ui.hovered()).flatten() {
@@ -2236,6 +2286,7 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
             if let Some(Err(e)) = with_all(|ui| ui.set_media(now.clone())) {
                 log::error(&format!("the media tile could not be drawn: {e}"));
             }
+            watch_media_away(window);
             dump();
             LRESULT(0)
         }

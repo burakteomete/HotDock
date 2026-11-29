@@ -178,7 +178,7 @@ fn create(monitor: HMONITOR, screen: RECT) -> Option<Mirror> {
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
         let width = screen.right - screen.left;
         let tip = create_tip_window();
-        let Some(main) = with_main(|ui| ui.gfx().clone()) else {
+        let Some((main, away)) = with_main(|ui| (ui.gfx().clone(), ui.media_away())) else {
             let _ = DestroyWindow(window);
             if let Some(tip) = tip {
                 let _ = DestroyWindow(tip);
@@ -200,6 +200,7 @@ fn create(monitor: HMONITOR, screen: RECT) -> Option<Mirror> {
         let _ = ui.set_widgets(widgets());
         let _ = ui.set_status(crate::status::network(), crate::status::sound());
         let _ = ui.set_media(crate::media::now());
+        let _ = ui.set_media_away(away);
         let _ = ui.set_system(crate::system::reading());
         if claude_on() {
             let _ = ui.set_claude(Some(crate::claude::state()));

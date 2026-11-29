@@ -204,6 +204,10 @@ pub struct Look {
     pub tint: (u8, u8, u8),
     /// Clear glass: the desktop behind shows sharp, not blurred.
     pub clear: bool,
+    /// The media tile's progress line: alpha, red, green, blue.
+    pub media_line: (u8, u8, u8, u8),
+    /// The media tile leaves the bar while nothing plays.
+    pub media_idle_hide: bool,
     /// Compact (0), Medium (1) or Large (2).
     pub size: usize,
     /// On the screen's edge (only the top corners round), or floating a little above it.
@@ -250,7 +254,7 @@ pub fn window_height(dpi: u32, look: Look) -> i32 {
 
 impl Default for Look {
     fn default() -> Look {
-        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), dot_opacity: 0xFF, tint: (0x1C, 0x1C, 0x20), clear: false, size: 1, attached: true }
+        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), dot_opacity: 0xFF, tint: (0x1C, 0x1C, 0x20), clear: false, media_line: (0xCC, 0xFF, 0xFF, 0xFF), media_idle_hide: false, size: 1, attached: true }
     }
 }
 
@@ -517,6 +521,8 @@ pub struct Ui {
     /// What is playing as last told, the visuals of the media tile, and where its buttons
     /// are (from the tile's left edge).
     media: Option<crate::media::Now>,
+    /// The media tile is off the bar: nothing plays, and the user wants it gone then.
+    media_away: bool,
     media_parts: Option<ContainerVisual>,
     media_buttons: Vec<(MediaPart, f32, f32)>,
     /// Where the arrow for choosing the app is (from the tile's left edge), when shown;
@@ -614,6 +620,7 @@ impl Ui {
             status: (crate::status::Network::None, None),
             status_signs: None,
             media: None,
+            media_away: false,
             media_parts: None,
             media_buttons: Vec::new(),
             media_sources: None,
@@ -671,6 +678,9 @@ impl Ui {
             return Ok(false);
         }
         self.look = look;
+        if !look.media_idle_hide {
+            self.media_away = false;
+        }
         let icon = self.metrics.icon;
         self.metrics = Metrics::at(self.dpi, look);
         if self.metrics.icon != icon {
@@ -927,7 +937,11 @@ impl Ui {
             .widgets
             .iter()
             .copied()
-            .filter(|widget| (*widget != Widget::Claude || self.claude.is_some()) && (*widget != Widget::GitHub || self.github.is_some()))
+            .filter(|widget| {
+                (*widget != Widget::Claude || self.claude.is_some())
+                    && (*widget != Widget::GitHub || self.github.is_some())
+                    && (*widget != Widget::Media || !self.media_away)
+            })
             .collect();
         let apps_at = order.iter().position(|widget| *widget == Widget::Apps).unwrap_or(order.len());
         let before = &order[..apps_at];
@@ -2347,8 +2361,8 @@ impl Ui {
                 let geometry = self.gfx.rounded_geometry((width * fraction).max(bar), bar, bar / 2.0)?;
                 geometry.SetOffset(v2(0.0, height - bar - 1.0))?;
                 let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
-                // White for now (the colour becomes a setting).
-                shape.SetFillBrush(&compositor.CreateColorBrushWithColor(color(0xCC, 0xFF, 0xFF, 0xFF))?)?;
+                let (a, r, g, b) = self.look.media_line;
+                shape.SetFillBrush(&compositor.CreateColorBrushWithColor(color(a, r, g, b))?)?;
                 line.Shapes()?.Append(&shape)?;
                 let left_to_play = now.length - crate::media::expected(now);
                 if now.playing && left_to_play > 0.05 {
@@ -2488,7 +2502,30 @@ impl Ui {
             self.expand_media(false);
         }
         self.media = now;
+        // Something plays again: the tile comes back at once.
+        if self.media.is_some() && self.media_away {
+            return self.set_media_away(false);
+        }
         self.draw_media()
+    }
+
+    /// Takes the media tile off the bar (nothing has played for a while and the user wants
+    /// it gone then), or puts it back.
+    pub fn set_media_away(&mut self, away: bool) -> Result<()> {
+        let away = away && self.look.media_idle_hide && self.media.is_none();
+        if away == self.media_away {
+            return Ok(());
+        }
+        self.media_away = away;
+        if self.cells.is_empty() {
+            return Ok(());
+        }
+        let entries = self.entries();
+        self.build(entries)
+    }
+
+    pub fn media_away(&self) -> bool {
+        self.media_away
     }
 
     pub fn media(&self) -> Option<&crate::media::Now> {
