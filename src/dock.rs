@@ -1445,7 +1445,8 @@ fn menu_chosen(window: HWND, id: usize) {
         (MENU_GROUP_RENAME, Some(entry)) => {
             if let Some(folder) = entry.group {
                 let (centre, top) = MENU_PLACE.with(|place| place.get());
-                grouppanel::show(folder, centre, top, dpi_of(window), true);
+                let icon = with_ui(|ui| ui.icon_size()).or_else(|| with_main(|ui| ui.icon_size())).unwrap_or(32);
+                grouppanel::show(folder, centre, top, dpi_of(window), icon, true);
             }
         }
         (id, Some(entry)) if id >= MENU_JUMP => {
@@ -2611,11 +2612,11 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
                 }
                 // A group: its panel opens (a click while it was open only closed it).
                 Some(Target::App(Entry { group: Some(folder), .. })) => {
-                    let centre = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.cell_centre(index))).flatten();
-                    if let (Some(centre), true) = (centre, GROUP_AT_PRESS.load(Ordering::SeqCst) != folder.id) {
+                    let found = with_ui(|ui| Some((ui.hit(x, y).and_then(|index| ui.cell_centre(index))?, ui.icon_size()))).flatten();
+                    if let (Some((centre, icon)), true) = (found, GROUP_AT_PRESS.load(Ordering::SeqCst) != folder.id) {
                         let mut dock = RECT::default();
                         let _ = GetWindowRect(window, &mut dock);
-                        grouppanel::show(folder, dock.left + centre, dock.top, dpi_of(window), false);
+                        grouppanel::show(folder, dock.left + centre, dock.top, dpi_of(window), icon, false);
                     }
                 }
                 Some(Target::App(entry)) => {

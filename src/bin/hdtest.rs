@@ -1720,8 +1720,9 @@ fn other_screen_docks(run: &mut Run, at: &dyn Fn(f32, f32) -> (i32, i32), logged
         });
     run.check("screens", &format!("a dock on another screen does not keep its strip of the screen ({fresh:?})"), strips_kept);
     // The same apps as the main dock, unless the page asks for only those on the screen.
-    let count_apps = |cells: &Value| cells.as_array().map_or(0, |cells| cells.iter().filter(|cell| cell["kind"] == json!("app")).count());
-    let main_apps = shown_apps(run).iter().filter(|cell| cell["kind"] == json!("app")).count();
+    let app_like = |cell: &Value| cell["kind"] == json!("app") || cell["kind"] == json!("group");
+    let count_apps = |cells: &Value| cells.as_array().map_or(0, |cells| cells.iter().filter(|cell| app_like(cell)).count());
+    let main_apps = shown_apps(run).iter().filter(|cell| app_like(cell)).count();
     let mirrors: Value = std::fs::read_to_string(run.folder.join("mirrors.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
     let mirror_apps: Vec<usize> = mirrors.as_array().map(|list| list.iter().map(|mirror| count_apps(&mirror["cells"])).collect()).unwrap_or_default();
     if prefs["screens.apps"].as_u64().unwrap_or(0) == 0 {

@@ -31,14 +31,18 @@ const MENU_CHECK_MS: u32 = 100;
 
 /// Sizes at 100% scale.
 const EDGE: f32 = 14.0;
-const TITLE_SIZE: f32 = 14.0;
-const COUNT_SIZE: f32 = 13.0;
-const TITLE_HEIGHT: f32 = 22.0;
-const TITLE_GAP: f32 = 8.0;
+/// The name is a little smaller than a heading, and the count smaller than the name.
+const TITLE_SIZE: f32 = 12.5;
+const COUNT_SIZE: f32 = 10.5;
+const TITLE_HEIGHT: f32 = 20.0;
+const TITLE_GAP: f32 = 6.0;
 const CELL_WIDTH: f32 = 78.0;
-const CELL_HEIGHT: f32 = 82.0;
-const ICON: f32 = 40.0;
+/// The apps' icons are as large as on the dock; the cells are as tall as they need to be:
+/// room above the icon, the icon, room for the dot, the name and room under it.
 const ICON_TOP: f32 = 9.0;
+const NAME_GAP: f32 = 10.0;
+const NAME_HEIGHT: f32 = 15.0;
+const CELL_BOTTOM: f32 = 7.0;
 const DOT: f32 = 4.0;
 const NAME_SIZE: f32 = 11.5;
 const CORNER: f32 = 18.0;
@@ -78,6 +82,8 @@ struct GroupState {
     cells: Vec<Placed>,
     columns: usize,
     grid_top: f32,
+    /// How large the apps' icons are (the dock's own size), in pixels.
+    icon: u32,
     title: RECT,
     hot: Option<usize>,
     tracking: bool,
@@ -163,7 +169,8 @@ pub(super) fn cells() -> Option<(RECT, Vec<(String, [i32; 4])>)> {
             .map(|index| {
                 let (left, top) = slot(&state, index, scale);
                 let (left, top) = (state.place.left + left as i32, state.place.top + top as i32);
-                let (width, height) = ((CELL_WIDTH * scale).round() as i32, (CELL_HEIGHT * scale).round() as i32);
+                let (width, height) = cell_size(&state, scale);
+                let (width, height) = (width as i32, height as i32);
                 (state.cells[index].entry.name.clone(), [left, top, left + width, top + height])
             })
             .collect();
@@ -171,11 +178,18 @@ pub(super) fn cells() -> Option<(RECT, Vec<(String, [i32; 4])>)> {
     })
 }
 
+/// How wide and tall a cell is, in pixels.
+fn cell_size(state: &GroupState, scale: f32) -> (f32, f32) {
+    let px = |units: f32| (units * scale).round();
+    (px(CELL_WIDTH), px(ICON_TOP) + state.icon as f32 + px(NAME_GAP) + px(NAME_HEIGHT) + px(CELL_BOTTOM))
+}
+
 /// Where the cell at `index` goes, from the panel's top left corner.
 fn slot(state: &GroupState, index: usize, scale: f32) -> (f32, f32) {
     let columns = state.columns.max(1);
     let px = |units: f32| (units * scale).round();
-    (px(EDGE) + (index % columns) as f32 * px(CELL_WIDTH), state.grid_top + (index / columns) as f32 * px(CELL_HEIGHT))
+    let (width, height) = cell_size(state, scale);
+    (px(EDGE) + (index % columns) as f32 * width, state.grid_top + (index / columns) as f32 * height)
 }
 
 /// Draws the panel for its group. Returns its width and height.
@@ -198,7 +212,7 @@ fn build(state: &mut GroupState) -> Result<(i32, i32)> {
     let title_width = if state.editing.is_some() { title.width.max(field_room) + px(12.0) } else { title.width + count.width };
     let width = (2.0 * px(EDGE) + columns as f32 * px(CELL_WIDTH)).max(2.0 * px(EDGE) + title_width).ceil();
     let grid_top = px(EDGE) + px(TITLE_HEIGHT) + px(TITLE_GAP);
-    let height = (grid_top + rows as f32 * px(CELL_HEIGHT) + px(EDGE) * 0.5).ceil();
+    let height = (grid_top + rows as f32 * cell_size(state, scale).1 + px(EDGE) * 0.5).ceil();
     gfx.panel(&root, width, height, px(CORNER))?;
     state.columns = columns;
     state.grid_top = grid_top;
@@ -242,17 +256,18 @@ fn build(state: &mut GroupState) -> Result<(i32, i32)> {
     }
     state.title = RECT { left: (left - px(6.0)) as i32, top: (px(EDGE) - px(3.0)) as i32, right: (width - px(EDGE) + px(6.0)) as i32, bottom: (px(EDGE) + px(TITLE_HEIGHT) + px(3.0)) as i32 };
 
-    let plate = gfx.rounded_rect(px(CELL_WIDTH), px(CELL_HEIGHT), px(CELL_CORNER), gfx::PLATE)?;
+    let (cell_width, cell_height) = cell_size(state, scale);
+    let plate = gfx.rounded_rect(cell_width, cell_height, px(CELL_CORNER), gfx::PLATE)?;
     plate.SetOpacity(0.0)?;
     children.InsertAtTop(&plate)?;
     state.plate = Some(plate);
 
     let (dot_r, dot_g, dot_b) = look().dot;
     let front = LAST_FRONT.load(Ordering::SeqCst);
-    let icon = px(ICON);
+    let icon = state.icon as f32;
     for (index, entry) in folder.apps.iter().enumerate() {
         let cell = gfx.compositor.CreateContainerVisual()?;
-        cell.SetSize(v2(px(CELL_WIDTH), px(CELL_HEIGHT)))?;
+        cell.SetSize(v2(cell_width, cell_height))?;
         let (x, y) = slot(state, index, scale);
         cell.SetOffset(v3(x, y))?;
         let icon_left = ((px(CELL_WIDTH) - icon) / 2.0).round();
@@ -271,7 +286,7 @@ fn build(state: &mut GroupState) -> Result<(i32, i32)> {
         }
         let name = gfx.text_within(&entry.name, gfx::UI_FONT, px(NAME_SIZE), 400, gfx::TEXT, Some(px(CELL_WIDTH) - px(8.0)))?;
         let label = gfx.label(&name)?;
-        label.SetOffset(v3(((px(CELL_WIDTH) - name.width) / 2.0).round(), px(ICON_TOP) + icon + px(10.0)))?;
+        label.SetOffset(v3(((px(CELL_WIDTH) - name.width) / 2.0).round(), px(ICON_TOP) + icon + px(NAME_GAP)))?;
         cell.Children()?.InsertAtTop(&label)?;
         children.InsertAtTop(&cell)?;
         state.cells.push(Placed { entry: entry.clone(), visual: cell });
@@ -310,7 +325,7 @@ fn lay_out(state: &mut GroupState) -> bool {
 
 /// Opens the panel for a group, its bottom edge just above `dock_top`; with `rename`, its
 /// name ready to be typed over.
-pub(super) fn show(folder: apps::Folder, anchor_x: i32, dock_top: i32, dpi: u32, rename: bool) {
+pub(super) fn show(folder: apps::Folder, anchor_x: i32, dock_top: i32, dpi: u32, icon: u32, rename: bool) {
     let popup = STATE.with(|state| {
         let Ok(mut state) = state.try_borrow_mut() else { return None };
         if state.popup == 0 {
@@ -326,6 +341,7 @@ pub(super) fn show(folder: apps::Folder, anchor_x: i32, dock_top: i32, dpi: u32,
         state.anchor_x = anchor_x;
         state.dock_top = dock_top;
         state.dpi = dpi;
+        state.icon = icon.max(16);
         lay_out(&mut state).then(|| HWND(state.popup as _))
     });
     if let Some(popup) = popup {
@@ -414,7 +430,7 @@ fn point_at(state: &mut GroupState, hot: Option<usize>) {
 /// The app under a point of the panel.
 fn cell_at(state: &GroupState, point: POINT) -> Option<usize> {
     let scale = state.dpi as f32 / 96.0;
-    let (width, height) = ((CELL_WIDTH * scale).round(), (CELL_HEIGHT * scale).round());
+    let (width, height) = cell_size(state, scale);
     (0..state.cells.len()).find(|index| {
         let (left, top) = slot(state, *index, scale);
         (point.x as f32) >= left && (point.x as f32) < left + width && (point.y as f32) >= top && (point.y as f32) < top + height
@@ -427,7 +443,7 @@ fn place_at(state: &GroupState, point: POINT) -> usize {
     let px = |units: f32| (units * scale).round();
     let columns = state.columns.max(1) as i32;
     let column = (((point.x as f32 - px(EDGE)) / px(CELL_WIDTH)).floor() as i32).clamp(0, columns - 1);
-    let row = (((point.y as f32 - state.grid_top) / px(CELL_HEIGHT)).floor() as i32).max(0);
+    let row = (((point.y as f32 - state.grid_top) / cell_size(state, scale).1).floor() as i32).max(0);
     ((row * columns + column) as usize).min(state.cells.len().saturating_sub(1))
 }
 

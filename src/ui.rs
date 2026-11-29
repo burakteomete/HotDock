@@ -29,11 +29,11 @@ mod design {
     /// Cells sit side by side, as in the earlier HotDock (measured: 52 pixels apart at 125%).
     pub const CELL_GAP: f32 = 0.0;
     pub const ICON: f32 = 27.0;
-    /// A group's button: its square's corner, and the room round and between the four
-    /// small icons in it, all against an icon's size.
-    pub const FOLDER_CORNER: f32 = 0.26;
-    pub const FOLDER_PAD: f32 = 0.11;
-    pub const FOLDER_GAP: f32 = 0.07;
+    /// A group's tile: the room left on either side of it in an app's place, and round and
+    /// between the four icons in it (against the tile's width).
+    pub const FOLDER_SIDE: f32 = 0.8;
+    pub const FOLDER_PAD: f32 = 0.1;
+    pub const FOLDER_GAP: f32 = 0.06;
     pub const CORNER: f32 = 20.0;
     /// The bar's height in each size: Compact, Medium (the one everything here is measured
     /// on) and Large. Everything else grows or shrinks with it.
@@ -976,27 +976,32 @@ impl Ui {
         Some(brush)
     }
 
-    /// A group's button: a light square as large as an app's icon, with the first four of
-    /// its apps in a grid of two by two.
-    fn draw_folder(&mut self, cell: &ContainerVisual, apps: &[Entry]) -> Result<()> {
+    /// A group's button: a tile like the widgets' (as tall as they are, with their corners,
+    /// shade and edge), as wide as an app's place, with the first four of its apps two by
+    /// two filling it. Returns the tile's own plate, which lights up under the pointer.
+    fn draw_folder(&mut self, cell: &ContainerVisual, apps: &[Entry]) -> Result<ShapeVisual> {
         let m = self.metrics;
-        let margin = ((m.cell - m.icon) / 2.0).floor();
-        let back = self.gfx.rounded_rect(m.icon, m.icon, (m.icon * design::FOLDER_CORNER).round(), color(0x2E, 0xFF, 0xFF, 0xFF))?;
-        back.SetOffset(v3(margin, margin))?;
-        cell.Children()?.InsertAtTop(&back)?;
-        let gap = (m.icon * design::FOLDER_GAP).round().max(1.0);
-        let mini = ((m.icon * (1.0 - 2.0 * design::FOLDER_PAD) - gap) / 2.0).floor().max(4.0);
-        let inside = ((m.icon - (2.0 * mini + gap)) / 2.0).round();
+        let (top, height) = self.tile_box();
+        let side = (design::FOLDER_SIDE * m.scale).round();
+        let width = m.cell - 2.0 * side;
+        let (tile, plate) = self.tile(width)?;
+        // The cell hangs at the plate's top; the tile starts where the widgets do.
+        tile.SetOffset(v3(side, top - m.inset))?;
+        cell.Children()?.InsertAtTop(&tile)?;
+        let gap = (width * design::FOLDER_GAP).round().max(1.0);
+        let mini = ((width * (1.0 - 2.0 * design::FOLDER_PAD) - gap) / 2.0).floor().max(4.0);
+        let grid = 2.0 * mini + gap;
+        let (left, upper) = (((width - grid) / 2.0).round(), ((height - grid) / 2.0).round());
         for (index, app) in apps.iter().take(4).enumerate() {
             let Some(brush) = self.icon_brush_at(&app.icon, mini as u32) else { continue };
             let icon = self.gfx.compositor.CreateSpriteVisual()?;
             icon.SetSize(v2(mini, mini))?;
             let (column, row) = ((index % 2) as f32, (index / 2) as f32);
-            icon.SetOffset(v3(margin + inside + column * (mini + gap), margin + inside + row * (mini + gap)))?;
+            icon.SetOffset(v3(left + column * (mini + gap), upper + row * (mini + gap)))?;
             icon.SetBrush(&brush)?;
-            cell.Children()?.InsertAtTop(&icon)?;
+            tile.Children()?.InsertAtTop(&icon)?;
         }
-        Ok(())
+        Ok(plate)
     }
 
     fn build(&mut self, entries: Vec<Entry>) -> Result<()> {
@@ -1187,7 +1192,7 @@ impl Ui {
             cell.SetOffset(v3(left, m.inset))?;
 
             // Concentric with the bar's corner.
-            let plate = self.gfx.rounded_rect(m.cell, m.cell, (m.corner - m.inset).clamp(0.0, m.cell / 2.0), color(0x24, 0xFF, 0xFF, 0xFF))?;
+            let mut plate = self.gfx.rounded_rect(m.cell, m.cell, (m.corner - m.inset).clamp(0.0, m.cell / 2.0), color(0x24, 0xFF, 0xFF, 0xFF))?;
             plate.SetOpacity(0.0)?;
             cell.Children()?.InsertAtTop(&plate)?;
 
@@ -1222,9 +1227,11 @@ impl Ui {
                 }
                 // Drawn on their own, after the apps.
                 Target::Clock | Target::Tray | Target::Status | Target::Media | Target::Claude | Target::System | Target::GitHub => {}
+                // A group's tile lights up itself, in its own shape, instead of the app plate.
                 Target::App(entry) if entry.group.is_some() => {
                     let apps = entry.group.as_ref().map(|folder| folder.apps.clone()).unwrap_or_default();
-                    self.draw_folder(&cell, &apps)?;
+                    cell.Children()?.Remove(&plate)?;
+                    plate = self.draw_folder(&cell, &apps)?;
                 }
                 Target::App(entry) => {
                     if let Some(brush) = self.icon_brush(&entry.icon) {
@@ -2882,6 +2889,11 @@ impl Ui {
             }
         }
         Some(DragEnd::Order(pins, keys))
+    }
+
+    /// How large an app's icon is on this dock, in pixels (a group's panel draws them so).
+    pub fn icon_size(&self) -> u32 {
+        self.metrics.icon as u32
     }
 
     /// The middle of a cell, in window pixels from the left.

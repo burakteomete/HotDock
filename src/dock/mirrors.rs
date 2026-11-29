@@ -368,6 +368,7 @@ pub(super) fn dump(path: &std::path::Path) {
                 let kind = match target {
                     Target::Start => "start",
                     Target::Search => "search",
+                    Target::App(entry) if entry.group.is_some() => "group",
                     Target::App(_) => "app",
                     Target::Clock => "clock",
                     Target::Tray => "tray",
