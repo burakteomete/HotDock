@@ -26,7 +26,7 @@ const DEFAULTS = {
   "home.enabled": true, "home.startup": true,
   "dock.size": 1, "dock.attached": true, "dock.glass": 50, "dock.tiles": 12, "dock.corner": 20, "dock.dot": "orange",
   "dock.sepLeft": true, "dock.sepRight": true,
-  "widgets.dock": ["media", "claude", "system", "tray", "status", "clock"],
+  "widgets.dock": ["media", "claude", "apps", "system", "tray", "status", "clock"],
   "widgets.media.colour": "white", "widgets.media.idle": "keep",
   claude: false,
 };
@@ -396,6 +396,7 @@ const WIDGETS = {
   tray: { cat: "system", name: "Tepsi", desc: "Bildirim alanındaki simgeler. Oka tıklayınca panel açılır.", short: "Bildirim alanındaki simgeler, oka tıklayınca.", note: "Simgeler Windows'un kendi tepsisiyle aynı kalır.", previews: [["Dock'ta", 60, "⌃", "transparent", "", "", ""]] },
   status: { cat: "system", name: "Ağ ve ses", desc: "Bağlantı ve ses düzeyi. Tıklayınca Windows'un hızlı ayarları açılır.", short: "Bağlantı ve ses; tekerlekle ses ayarı.", note: "", previews: [["Dock'ta", 88, "", "transparent", "▭   ◁))", "", ""]] },
   clock: { cat: "system", name: "Tarih ve saat", desc: "Gün adı, tarih ve saat. Tıklayınca Windows'un takvimi açılır.", short: "Gün adı, tarih ve saat; tıklayınca takvim.", note: "", previews: [["Dock'ta", 160, "", "transparent", "CUMARTESİ", "28 Kas", "21:10"]] },
+  apps: { cat: "apps", fixed: true, name: "Uygulamalar", desc: "Sabitlenmiş ve açık uygulamalar. Dock'tan kaldırılamaz; sürükleyerek widget'ların arasında yerini seçebilirsin.", short: "", note: "", previews: [] },
   github: { cat: "accounts", name: "GitHub etkinliği", expands: true, desc: "Katkı ızgaran, bu hafta ve serin. Üstüne gelince bugünkü katkılar da görünür.", short: "Katkı ızgaran, bu hafta ve serin.", expandHint: "Bugünü ve daha geniş ızgarayı gösterir.", note: "Anahtar bu bilgisayarda Windows'un şifrelemesiyle saklanacak, log'a yazılmayacak. İnternette yalnızca api.github.com ile konuşur.",
     previews: [["Normal", 150, "▦", "#0E4429", "23 hafta", "2 seri", ""]] },
 };
@@ -409,6 +410,12 @@ const onDock = () => (S["widgets.dock"] || []).filter((id) => WIDGETS[id]);
 // The Claude tile is real: it is on the dock exactly when it is turned on.
 function syncClaude() {
   const list = onDock();
+  // The apps have a place among the widgets; a list from before they had one gets them
+  // where they always were: before the first widget that sits right of them.
+  if (!list.includes("apps")) {
+    const at = list.findIndex((id) => ["system", "tray", "status", "clock"].includes(id));
+    list.splice(at < 0 ? list.length : at, 0, "apps");
+  }
   if (S.claude && !list.includes("claude")) list.splice(Math.min(1, list.length), 0, "claude");
   if (!S.claude && list.includes("claude")) list.splice(list.indexOf("claude"), 1);
   S["widgets.dock"] = list;
@@ -424,13 +431,19 @@ function preview([caption, width, iconText, iconBg, line1, line2, end]) {
     `<span class="wico" style="background: ${iconBg}">${esc(iconText)}</span><span style="display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1"><span>${esc(line1)}</span><span style="color: #A6A6B0; font-weight: 500">${esc(line2)}</span></span><span style="flex: none; color: #F5F5F7">${esc(end)}</span>` +
     `</div></div><span style="font-size: 11px; color: #C7B8AE">${caption}</span></div>`;
 }
+// The apps' place, drawn as a few app icons with the dots under the running ones.
+function appsPreview() {
+  const icons = [["#4A90D9", true], ["#E8B04A", true], ["#D97757", false], ["#3C9A5F", true], ["#7A5CC8", false]];
+  return `<div style="display: flex; flex-direction: column; align-items: center; gap: 8px"><div class="wpv"><div style="display: flex; gap: 10px; padding: 10px 14px">${icons.map(([bg, on]) =>
+    `<span style="position: relative; width: 30px; height: 30px; border-radius: 8px; background: ${bg}"><span style="position: absolute; left: 50%; bottom: -7px; transform: translateX(-50%); width: 4px; height: 4px; border-radius: 2px; background: ${on ? "rgba(255,159,10,0.8)" : "transparent"}"></span></span>`).join("")}</div></div><span style="font-size: 11px; color: #C7B8AE">Dock'ta</span></div>`;
+}
 function drawWidgets() {
   const list = onDock();
   if (!list.includes(ui.widget)) ui.widget = list[0] || "media";
   const w = WIDGETS[ui.widget];
   const rows = list.map((id, i) => {
     const it = WIDGETS[id];
-    const badge = id === "github" ? "bağlı değil" : it.expands ? "genişler" : "";
+    const badge = id === "github" ? "bağlı değil" : it.expands ? "genişler" : it.fixed ? "sabit" : "";
     return `<div class="wrow" data-widget="${id}" data-index="${i}" aria-selected="${ui.widget === id}" role="button" tabindex="0"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="#8E8E96"><circle cx="5" cy="3" r="1.2"/><circle cx="9" cy="3" r="1.2"/><circle cx="5" cy="7" r="1.2"/><circle cx="9" cy="7" r="1.2"/><circle cx="5" cy="11" r="1.2"/><circle cx="9" cy="11" r="1.2"/></svg><span style="flex: 1; font-size: 14px; font-weight: 500">${it.name}</span><span style="font-size: 11px; color: #FFB340">${badge}</span></div>`;
   }).join("");
   const h = hoverOf(ui.widget);
@@ -453,8 +466,8 @@ function drawWidgets() {
 <p class="muted" style="margin: 4px 2px 0; line-height: 1.5">Sürükleyerek sırala. Yeni widget'lar Galeri'den eklenir.</p></section>
 <section aria-label="Seçili widget" class="wdetail">
 <div style="display: flex; align-items: flex-start; gap: 16px"><div style="flex: 1; min-width: 0"><h2 style="margin: 0; font-size: 20px; font-weight: 700">${w.name}</h2><p style="margin: 6px 0 0; font-size: 13px; line-height: 1.5; color: #A1A1A6">${w.desc}</p></div>
-<button class="btn" data-remove-widget="${ui.widget}" style="min-height: 38px; padding: 0 16px">Dock'tan kaldır</button></div>
-<div class="wstage">${w.previews.map(preview).join("")}</div>
+${w.fixed ? "" : `<button class="btn" data-remove-widget="${ui.widget}" style="min-height: 38px; padding: 0 16px">Dock'tan kaldır</button>`}</div>
+<div class="wstage">${ui.widget === "apps" ? appsPreview() : w.previews.map(preview).join("")}</div>
 ${hover}${media}${github}${factRows}
 ${w.note ? `<p class="muted" style="line-height: 1.5">${w.note}</p>` : ""}</section>`;
 }
@@ -464,7 +477,7 @@ ${w.note ? `<p class="muted" style="line-height: 1.5">${w.note}</p>` : ""}</sect
 function galleryCards() {
   const q = ui.query.trim().toLocaleLowerCase("tr");
   const list = onDock();
-  const all = Object.entries(WIDGETS).map(([id, w]) => ({ id, cat: w.cat, name: w.name, short: w.short, p: w.previews[0], soon: false }))
+  const all = Object.entries(WIDGETS).filter(([, w]) => !w.fixed).map(([id, w]) => ({ id, cat: w.cat, name: w.name, short: w.short, p: w.previews[0], soon: false }))
     .concat(SOON.map((w) => ({ id: w.id, cat: w.cat, name: w.name, short: w.short, p: ["", w.width, "", "transparent", w.line1, w.line2, ""], soon: true })));
   return all.filter((w) => (ui.cat === "all" || w.cat === ui.cat) && (!q || w.name.toLocaleLowerCase("tr").includes(q))).map((w) => {
     const on = list.includes(w.id);

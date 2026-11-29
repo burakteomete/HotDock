@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::apps::{self, Entry, Pin};
-use crate::ui::{Grow, Look, MediaPart, Paint, Target, Ui};
+use crate::ui::{Grow, Look, MediaPart, Paint, Target, Ui, Widget};
 use crate::panels::{self, Panel};
 use crate::{instance, journal, log, taskbar, tracker, tray, watchdog, wide, words};
 
@@ -493,6 +493,9 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
     if key == "behaviour.hide" || key.starts_with("apps.") {
         watch_paint(window);
     }
+    if key == "widgets.dock" {
+        apply_widgets();
+    }
     // Widening turned off for a tile that is wide just now: it narrows at once.
     for (which, _, timer) in GROWING {
         if key.starts_with("widgets.hover.") && !hover_of(which).0 && with_ui(|ui| ui.expanded(which)) == Some(true) {
@@ -725,6 +728,26 @@ fn reveal(window: HWND) {
         log::error(&format!("the bar could not slide back: {e}"));
     }
     log::info("Dock shown.");
+}
+
+/// The widgets in the order the Widgets page keeps (left to right, the apps among them).
+fn widget_order() -> Vec<Widget> {
+    let ids = PREFS.with(|prefs| {
+        prefs.borrow().get("widgets.dock").and_then(|list| list.as_array()).map(|list| list.iter().filter_map(|id| id.as_str().map(str::to_string)).collect::<Vec<_>>())
+    });
+    ids.map_or_else(|| Widget::DEFAULT.to_vec(), |ids| Widget::order(&ids))
+}
+
+fn apply_widgets() {
+    let order = widget_order();
+    match with_ui(|ui| ui.set_widgets(order.clone())) {
+        Some(Ok(true)) => {
+            log::info(&format!("Widgets: {order:?}."));
+            dump();
+        }
+        Some(Err(e)) => log::error(&format!("the widgets could not be laid out: {e}")),
+        _ => {}
+    }
 }
 
 /// App colours (Themes → App colours): while an app's window fills the screen, the bar's
@@ -1485,6 +1508,7 @@ pub fn run() -> i32 {
                 log::info(&format!("Dock look: {look:?}."));
             }
             with_ui(|ui| ui.set_look(look));
+            with_ui(|ui| ui.set_widgets(widget_order()));
             if claude_on() {
                 start_claude(window);
                 let _ = with_ui(|ui| ui.set_claude(Some(crate::claude::state())));

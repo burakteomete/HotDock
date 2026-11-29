@@ -273,6 +273,55 @@ impl Metrics {
     }
 }
 
+/// What the Widgets page puts on the dock, left to right, and where the apps go among
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Widget {
+    Media,
+    Claude,
+    System,
+    Tray,
+    Status,
+    Clock,
+    Apps,
+}
+
+impl Widget {
+    /// The dock as it was before the page existed.
+    pub const DEFAULT: [Widget; 7] = [Widget::Media, Widget::Claude, Widget::Apps, Widget::System, Widget::Tray, Widget::Status, Widget::Clock];
+
+    /// The name the page uses.
+    pub fn from_id(id: &str) -> Option<Widget> {
+        Some(match id {
+            "media" => Widget::Media,
+            "claude" => Widget::Claude,
+            "system" => Widget::System,
+            "tray" => Widget::Tray,
+            "status" => Widget::Status,
+            "clock" => Widget::Clock,
+            "apps" => Widget::Apps,
+            _ => return None,
+        })
+    }
+
+    /// The page's list as the dock lays it out: names it does not know are left out, each
+    /// widget once, and the apps where they would be if the list does not say (before the
+    /// first widget that lives right of them by default).
+    pub fn order(ids: &[String]) -> Vec<Widget> {
+        let mut order: Vec<Widget> = Vec::new();
+        for widget in ids.iter().filter_map(|id| Widget::from_id(id)) {
+            if !order.contains(&widget) {
+                order.push(widget);
+            }
+        }
+        if !order.contains(&Widget::Apps) {
+            let at = order.iter().position(|widget| matches!(widget, Widget::System | Widget::Tray | Widget::Status | Widget::Clock)).unwrap_or(order.len());
+            order.insert(at, Widget::Apps);
+        }
+        order
+    }
+}
+
 /// The tiles that widen under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grow {
@@ -390,6 +439,10 @@ pub struct Ui {
     paint: Option<Paint>,
     tint: Option<CompositionColorBrush>,
     back: Option<(SpriteVisual, CompositionColorBrush)>,
+    /// The widgets in their order, and those of the tiles that widen that sit left of the
+    /// apps (the apps move with them).
+    widgets: Vec<Widget>,
+    apps_growers: Vec<Widget>,
     tip: Option<Tip>,
     tip_shown: bool,
     pill: Option<ContainerVisual>,
@@ -475,6 +528,8 @@ impl Ui {
             paint: None,
             tint: None,
             back: None,
+            widgets: Widget::DEFAULT.to_vec(),
+            apps_growers: vec![Widget::Media, Widget::Claude],
             tip,
             tip_shown: false,
             pill: None,
@@ -560,6 +615,37 @@ impl Ui {
 
     pub fn look(&self) -> Look {
         self.look
+    }
+
+    /// Puts the widgets in this order (the page's list, see `Widget::order`). The bar is
+    /// drawn again if it is up and the order changed.
+    pub fn set_widgets(&mut self, widgets: Vec<Widget>) -> Result<bool> {
+        if widgets == self.widgets {
+            return Ok(false);
+        }
+        self.widgets = widgets;
+        if self.cells.is_empty() {
+            return Ok(false);
+        }
+        let entries = self.entries();
+        self.build(entries)?;
+        Ok(true)
+    }
+
+    /// Where the apps' layer is across the window just now: it moves with the tiles that
+    /// widen left of it.
+    fn apps_origin(&self) -> f32 {
+        self.pill_left
+            + self
+                .apps_growers
+                .iter()
+                .map(|widget| match widget {
+                    Widget::Media => self.media_extra,
+                    Widget::Claude => self.claude_extra,
+                    Widget::System => self.system_extra,
+                    _ => 0.0,
+                })
+                .sum::<f32>()
     }
 
     /// Where the bar is across the window just now (left and right edge, in pixels), tiles
@@ -688,50 +774,82 @@ impl Ui {
             .collect();
         let count = targets.len() as f32;
         let face = crate::clock::now();
-        let tile_width = self.clock_width(&face)?;
-        let tray_width = (design::TRAY_TILE * m.scale).round();
-        let status_width = self.status_width();
         let tile_gap = (design::TILE_GAP * m.scale).round();
-        // After the apps: the system tile, a separator, then the notification area's arrow.
-        let system_width = self.system_width();
+        let tile_lead = (design::TILE_LEAD * m.scale).round();
+        let tile_end = (design::TILE_END * m.scale).round();
         let separator = (design::SEPARATOR_WIDTH * m.scale).round();
         let separator_gap = (design::SEPARATOR_GAP * m.scale).round();
-        // Between the system tile and the arrow: a separator, or (turned off) the room
-        // between two tiles.
-        let before_tray = if self.look.separator_right { separator_gap + separator + separator_gap } else { tile_gap };
-        let tile_room = ((design::TILE_LEAD - design::INSET + design::TILE_END) * m.scale).round()
-            + system_width
-            + before_tray
-            + tray_width
-            + tile_gap
-            + status_width
-            + tile_gap
-            + tile_width;
-        // The media tile sits between Search and the apps, and the Claude tile after it
-        // (when it is on).
-        let media_width = (design::MEDIA_TILE * m.scale).round();
-        let tile_lead = (design::TILE_LEAD * m.scale).round();
-        // Between Search and the media tile, a separator; turned off, the room there is
-        // between the apps and the system tile.
         let separator_lead = (design::SEPARATOR_LEAD * m.scale).round();
-        let before_media = if self.look.separator_left { separator_lead + separator + separator_gap } else { tile_lead };
-        let claude_width = if self.claude.is_some() { self.claude_width() } else { 0.0 };
-        self.lead = before_media + media_width + tile_lead
-            + if self.claude.is_some() { tile_gap + claude_width } else { 0.0 };
+        // The widgets, in the order the Widgets page keeps, on either side of the apps; the
+        // Claude tile only while it is on.
+        let order: Vec<Widget> = self.widgets.iter().copied().filter(|widget| *widget != Widget::Claude || self.claude.is_some()).collect();
+        let apps_at = order.iter().position(|widget| *widget == Widget::Apps).unwrap_or(order.len());
+        let (before, after) = (&order[..apps_at], order.get(apps_at + 1..).unwrap_or(&[]));
+        let mut widths = HashMap::new();
+        for widget in order.iter().copied() {
+            let width = match widget {
+                Widget::Media => (design::MEDIA_TILE * m.scale).round(),
+                Widget::Claude => self.claude_width(),
+                Widget::System => self.system_width(),
+                Widget::Tray => (design::TRAY_TILE * m.scale).round(),
+                Widget::Status => self.status_width(),
+                Widget::Clock => self.clock_width(&face)?,
+                Widget::Apps => 0.0,
+            };
+            widths.insert(widget, width);
+        }
         // Claude's own icon, if the dock has the app.
         self.claude_icon = targets.iter().find_map(|target| match target {
             Target::App(entry) if entry.exe.to_lowercase().ends_with("\\claude.exe") => Some(entry.icon.clone()),
             _ => None,
         });
-        let pill_width = 2.0 * m.inset + count * m.cell + (count - 1.0) * m.gap + tile_room + self.lead;
+
+        // Where everything goes, from the bar's left edge, as if no tile were wide. Between
+        // Search and the first widget a separator (or the room between the apps and a tile).
+        let search_end = m.inset + 2.0 * m.cell + m.gap;
+        let mut places: Vec<(Widget, f32)> = Vec::new();
+        let mut separators: Vec<(f32, Option<Widget>)> = Vec::new();
+        let mut x = search_end;
+        if self.look.separator_left {
+            separators.push((x + separator_lead, None));
+            x += separator_lead + separator + separator_gap;
+        } else if !before.is_empty() {
+            x += tile_lead;
+        }
+        for (index, widget) in before.iter().copied().enumerate() {
+            if index > 0 {
+                x += tile_gap;
+            }
+            places.push((widget, x));
+            x += widths[&widget];
+        }
+        if !before.is_empty() {
+            x += tile_lead;
+        }
+        self.lead = x - search_end;
+        let apps_end = search_end + self.lead + (count - 2.0) * (m.cell + m.gap);
+        // After the apps; the separator before the notification area's arrow stays with it.
+        let mut x = apps_end;
+        for (index, widget) in after.iter().copied().enumerate() {
+            if widget == Widget::Tray && self.look.separator_right {
+                x += separator_gap;
+                separators.push((x, Some(widget)));
+                x += separator + separator_gap;
+            } else {
+                x += if index == 0 { tile_lead } else { tile_gap };
+            }
+            places.push((widget, x));
+            x += widths[&widget];
+        }
+        let pill_width = if after.is_empty() { apps_end + m.inset } else { x + tile_end };
         let pill_left = ((self.window_width - pill_width) / 2.0).round();
 
-        // The bar grows with the media tile and the Claude tile: "Media" and "Claude" are how
+        // The bar grows with the tiles that widen: "Media", "Claude" and "System" are how
         // much wider each is just now. The bar stays centred, so half goes to each side.
         let growth = compositor.CreatePropertySet()?;
-        let media_extra = if self.media_expanded && self.media.is_some() { self.media_expand_width() } else { 0.0 };
-        let claude_extra = if self.claude_expanded && self.claude_expandable() { self.claude_expand_width() } else { 0.0 };
-        let system_extra = if self.system_expanded { self.system_expand_width() } else { 0.0 };
+        let media_extra = if self.media_expanded && self.media.is_some() && order.contains(&Widget::Media) { self.media_expand_width() } else { 0.0 };
+        let claude_extra = if self.claude_expanded && self.claude_expandable() && order.contains(&Widget::Claude) { self.claude_expand_width() } else { 0.0 };
+        let system_extra = if self.system_expanded && order.contains(&Widget::System) { self.system_expand_width() } else { 0.0 };
         self.media_expanded = media_extra > 0.0;
         self.claude_expanded = claude_extra > 0.0;
         self.system_expanded = system_extra > 0.0;
@@ -766,22 +884,37 @@ impl Ui {
             tint_brush.SetColor(color(0xFF, paint.bar.0, paint.bar.1, paint.bar.2))?;
         }
         self.tint = Some(tint_brush);
-        // Each tile that widens moves over what comes after it: the Claude tile follows the
-        // media tile, the apps and the system tile follow both, and what comes after the
-        // system tile follows all three.
-        let middle = compositor.CreateContainerVisual()?;
-        self.tie(&middle, "Offset", "Vector3(p.Media, 0, 0)".to_owned())?;
-        pill.Children()?.InsertAtTop(&middle)?;
-        let right = compositor.CreateContainerVisual()?;
-        self.tie(&right, "Offset", "Vector3(p.Media + p.Claude, 0, 0)".to_owned())?;
-        pill.Children()?.InsertAtTop(&right)?;
-        let far = compositor.CreateContainerVisual()?;
-        self.tie(&far, "Offset", format!("Vector3({GROWN}, 0, 0)"))?;
-        pill.Children()?.InsertAtTop(&far)?;
-        let left_origin = pill_left - extra / 2.0;
-        let right_origin = left_origin + media_extra + claude_extra;
-        let far_origin = left_origin + extra;
 
+        // Each tile that widens moves over what comes after it: everything hangs in a layer
+        // that moves by the widening of the tiles before it.
+        let left_origin = pill_left - extra / 2.0;
+        let grower = |widget: Widget| match widget {
+            Widget::Media => Some(("p.Media", media_extra)),
+            Widget::Claude => Some(("p.Claude", claude_extra)),
+            Widget::System => Some(("p.System", system_extra)),
+            _ => None,
+        };
+        let mut layers: Vec<(String, ContainerVisual)> = Vec::new();
+        let mut layer_for = |growing: &[Widget]| -> Result<(ContainerVisual, f32)> {
+            let parts: Vec<(&str, f32)> = growing.iter().filter_map(|widget| grower(*widget)).collect();
+            let now: f32 = parts.iter().map(|(_, extra)| extra).sum();
+            if parts.is_empty() {
+                return Ok((pill.clone(), 0.0));
+            }
+            let expression = format!("Vector3({}, 0, 0)", parts.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(" + "));
+            if let Some((_, layer)) = layers.iter().find(|(known, _)| *known == expression) {
+                return Ok((layer.clone(), now));
+            }
+            let layer = compositor.CreateContainerVisual()?;
+            let tie = compositor.CreateExpressionAnimationWithExpression(&HSTRING::from(expression.as_str()))?;
+            tie.SetReferenceParameter(&HSTRING::from("p"), &growth)?;
+            layer.StartAnimation(&HSTRING::from("Offset"), &tie)?;
+            pill.Children()?.InsertAtTop(&layer)?;
+            layers.push((expression, layer.clone()));
+            Ok((layer, now))
+        };
+        let (apps_layer, apps_growth) = layer_for(before)?;
+        self.apps_growers = before.iter().copied().filter(|widget| grower(*widget).is_some()).collect();
         let mut cells = Vec::with_capacity(targets.len());
         let glyph_colour = color(0xFF, 0xF5, 0xF5, 0xF7);
         for (index, target) in targets.into_iter().enumerate() {
@@ -840,115 +973,80 @@ impl Ui {
                 }
             }
 
-            let origin = if index < 2 { left_origin } else { right_origin };
-            if index < 2 { pill.Children()? } else { right.Children()? }.InsertAtTop(&cell)?;
+            let origin = if index < 2 { left_origin } else { left_origin + apps_growth };
+            if index < 2 { pill.Children()? } else { apps_layer.Children()? }.InsertAtTop(&cell)?;
             cells.push(Cell { target, left: origin + left, width: m.cell, visual: cell, plate, mark: Mark::None, dot: None, attention: None });
         }
 
-        // After the apps: the system tile, a separator, the notification area's arrow, the
-        // network and sound, then the date and time.
-        let system_left = self.slot(cells.len()) - m.gap + tile_lead;
-        let (system, system_plate) = self.system_tile(system_width)?;
-        system.SetOffset(v3(system_left, self.tile_box().0))?;
-        right.Children()?.InsertAtTop(&system)?;
-        cells.push(Cell {
-            target: Target::System,
-            left: right_origin + system_left,
-            width: system_width + system_extra,
-            visual: system,
-            plate: system_plate,
-            mark: Mark::None,
-            dot: None,
-            attention: None,
-        });
+
+        // Tiles that are not on the dock draw nothing.
+        self.media_parts = None;
+        self.media_arrow = None;
+        self.media_sources = None;
+        self.media_buttons.clear();
+        self.claude_parts = None;
+        self.system_parts = None;
+        self.status_signs = None;
+        self.tray_arrow = None;
+        self.clock = None;
+        // The widgets and the separators, each in the layer for the tiles before it.
         let separator_height = (design::SEPARATOR_HEIGHT * m.scale).round();
         let separator_top = ((m.bar - separator_height) / 2.0).round();
-        if self.look.separator_right {
+        for (left, next) in &separators {
+            let earlier: Vec<Widget> = match next {
+                None => Vec::new(),
+                Some(next) => order.iter().copied().take_while(|widget| widget != next).collect(),
+            };
+            let (layer, _) = layer_for(&earlier)?;
             let line = self.gfx.separator(separator, separator_height, SEPARATOR_COLOUR)?;
-            line.SetOffset(v3(system_left + system_width + separator_gap, separator_top))?;
-            far.Children()?.InsertAtTop(&line)?;
+            line.SetOffset(v3(*left, separator_top))?;
+            layer.Children()?.InsertAtTop(&line)?;
         }
-        let tray_left = system_left + system_width + before_tray;
-        let (tray, tray_plate) = self.tray_tile(tray_width)?;
-        tray.SetOffset(v3(tray_left, self.tile_box().0))?;
-        far.Children()?.InsertAtTop(&tray)?;
-        cells.push(Cell {
-            target: Target::Tray,
-            left: far_origin + tray_left,
-            width: tray_width,
-            visual: tray,
-            plate: tray_plate,
-            mark: Mark::None,
-            dot: None,
-            attention: None,
-        });
-        let status_left = tray_left + tray_width + tile_gap;
-        let (status, status_plate) = self.status_tile(status_width)?;
-        status.SetOffset(v3(status_left, self.tile_box().0))?;
-        far.Children()?.InsertAtTop(&status)?;
-        cells.push(Cell {
-            target: Target::Status,
-            left: far_origin + status_left,
-            width: status_width,
-            visual: status,
-            plate: status_plate,
-            mark: Mark::None,
-            dot: None,
-            attention: None,
-        });
-        // Between Search and the media tile, a separator.
-        if self.look.separator_left {
-            let line = self.gfx.separator(separator, separator_height, SEPARATOR_COLOUR)?;
-            line.SetOffset(v3(self.slot(2) - self.lead - m.gap + separator_lead, separator_top))?;
-            pill.Children()?.InsertAtTop(&line)?;
-        }
-        let media_left = self.slot(2) - self.lead - m.gap + before_media;
-        let (media, media_plate) = self.media_tile(media_width)?;
-        media.SetOffset(v3(media_left, self.tile_box().0))?;
-        pill.Children()?.InsertAtTop(&media)?;
-        cells.push(Cell {
-            target: Target::Media,
-            left: left_origin + media_left,
-            width: media_width + media_extra,
-            visual: media,
-            plate: media_plate,
-            mark: Mark::None,
-            dot: None,
-            attention: None,
-        });
-        if self.claude.is_some() {
-            // After the media tile; it moves with the apps as the media tile widens.
-            let claude_left = media_left + media_width + tile_gap;
-            let (claude, claude_plate) = self.claude_tile(claude_width)?;
-            claude.SetOffset(v3(claude_left, self.tile_box().0))?;
-            middle.Children()?.InsertAtTop(&claude)?;
+        let top = self.tile_box().0;
+        for (widget, left) in places {
+            let earlier: Vec<Widget> = order.iter().copied().take_while(|other| *other != widget).collect();
+            let (layer, growth_before) = layer_for(&earlier)?;
+            let width = widths[&widget];
+            let (tile, plate, target, extra_now) = match widget {
+                Widget::Media => {
+                    let (tile, plate) = self.media_tile(width)?;
+                    (tile, plate, Target::Media, media_extra)
+                }
+                Widget::Claude => {
+                    let (tile, plate) = self.claude_tile(width)?;
+                    (tile, plate, Target::Claude, claude_extra)
+                }
+                Widget::System => {
+                    let (tile, plate) = self.system_tile(width)?;
+                    (tile, plate, Target::System, system_extra)
+                }
+                Widget::Tray => {
+                    let (tile, plate) = self.tray_tile(width)?;
+                    (tile, plate, Target::Tray, 0.0)
+                }
+                Widget::Status => {
+                    let (tile, plate) = self.status_tile(width)?;
+                    (tile, plate, Target::Status, 0.0)
+                }
+                Widget::Clock => {
+                    let (tile, plate) = self.clock_tile(&face, width)?;
+                    (tile, plate, Target::Clock, 0.0)
+                }
+                Widget::Apps => continue,
+            };
+            tile.SetOffset(v3(left, top))?;
+            layer.Children()?.InsertAtTop(&tile)?;
             cells.push(Cell {
-                target: Target::Claude,
-                left: left_origin + media_extra + claude_left,
-                width: claude_width + claude_extra,
-                visual: claude,
-                plate: claude_plate,
+                target,
+                left: left_origin + growth_before + left,
+                width: width + extra_now,
+                visual: tile,
+                plate,
                 mark: Mark::None,
                 dot: None,
                 attention: None,
             });
-        } else {
-            self.claude_parts = None;
         }
-        let tile_left = status_left + status_width + tile_gap;
-        let (tile, tile_plate) = self.clock_tile(&face, tile_width)?;
-        tile.SetOffset(v3(tile_left, self.tile_box().0))?;
-        far.Children()?.InsertAtTop(&tile)?;
-        cells.push(Cell {
-            target: Target::Clock,
-            left: far_origin + tile_left,
-            width: tile_width,
-            visual: tile,
-            plate: tile_plate,
-            mark: Mark::None,
-            dot: None,
-            attention: None,
-        });
 
         self.hide_tip();
         let root = self.gfx.root.Children()?;
@@ -962,7 +1060,7 @@ impl Ui {
         }
         root.InsertAtTop(&pill)?;
         self.pill = Some(pill);
-        self.right = Some(right);
+        self.right = Some(apps_layer);
         self.pill_left = left_origin;
         self.pill_width = pill_width;
         self.drag = None;
@@ -2162,8 +2260,8 @@ impl Ui {
         let Some(drag) = &self.drag else { return };
         let (from, grab, first, last) = (drag.index, drag.grab, drag.first, drag.last);
         let step = self.metrics.cell + self.metrics.gap;
-        // The apps hang from the layer that moves with the media and Claude tiles.
-        let origin = self.pill_left + self.media_extra + self.claude_extra;
+        // The apps hang from the layer that moves with the tiles that widen left of them.
+        let origin = self.apps_origin();
         let left = (pointer as f32 - grab - origin).clamp(self.slot(first), self.slot(last));
         let visual = self.cells[from].visual.clone();
         let _ = visual.StopAnimation(&HSTRING::from("Offset"));
@@ -2193,7 +2291,7 @@ impl Ui {
     pub fn drag_end(&mut self) -> Option<Vec<usize>> {
         let drag = self.drag.take()?;
         let home = self.slot(drag.index);
-        self.cells[drag.index].left = self.pill_left + self.media_extra + self.claude_extra + home;
+        self.cells[drag.index].left = self.apps_origin() + home;
         let _ = self.slide(&self.cells[drag.index].visual, home, 140);
         let mut order = Vec::new();
         for cell in &mut self.cells {

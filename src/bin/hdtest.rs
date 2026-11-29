@@ -1098,10 +1098,7 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             let text = std::fs::read_to_string(paths::data_dir().join("settings.json")).unwrap_or_default();
             let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             let claude = value["claude_usage"].as_bool().unwrap_or(false);
-            let order: Vec<String> = value["prefs"]["widgets.dock"]
-                .as_array()
-                .map(|list| list.iter().filter_map(|id| id.as_str().map(str::to_string)).collect())
-                .unwrap_or_else(|| ["media", "claude", "system", "tray", "status", "clock"].iter().map(|id| id.to_string()).collect());
+            let order = page_order(&value["prefs"]["widgets.dock"]);
             order.iter().filter(|id| claude || id.as_str() != "claude").position(|id| id == "system")
         };
         let system_cell = |run: &Run| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("system"));
@@ -1117,6 +1114,44 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             };
             press(73.0, 291.0);
             let widgets_page = wait_until(3000, || logged("Settings page shown: widgets-dock").is_some());
+            // The order reaches the dock: the last widget in the list is dragged above the one
+            // before it (on the dock it then comes first of the two), and back again.
+            let claude_on = saved_prefs_root()["claude_usage"].as_bool().unwrap_or(false);
+            let shown: Vec<String> = page_order(&saved_prefs()["widgets.dock"]).into_iter().filter(|id| claude_on || id != "claude").collect();
+            let kind = |id: &str| match id {
+                "apps" => "app",
+                other => other,
+            }
+            .to_string();
+            let x_of = |run: &Run, id: &str| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!(kind(id))).and_then(|cell| cell["x"].as_i64());
+            let mut order_test = json!({ "shown": shown });
+            if shown.len() >= 2 {
+                let (last, previous) = (shown[shown.len() - 1].clone(), shown[shown.len() - 2].clone());
+                let row_y = |index: usize| 126.0 + 52.0 * index as f32;
+                let (row_x, last_y) = at(382.0, row_y(shown.len() - 1));
+                let swapped_saved = |list: &Value| {
+                    let now: Vec<String> = page_order(list).into_iter().filter(|id| claude_on || id != "claude").collect();
+                    now.len() == shown.len() && now[shown.len() - 2] == last && now[shown.len() - 1] == previous
+                };
+                drag((row_x, last_y), (row_x, last_y - (60.0 * scale) as i32));
+                let swapped = wait_until(3000, || {
+                    swapped_saved(&saved_prefs()["widgets.dock"]) && matches!((x_of(run, &last), x_of(run, &previous)), (Some(a), Some(b)) if a < b)
+                });
+                sleep(300);
+                if let Some(bar) = probe::take().dock_rect {
+                    probe::capture([bar[0], bar[1] - 20, bar[2], bar[3]], &run.folder.join("widgets-reordered.bmp"));
+                }
+                let (_, moved_y) = at(382.0, row_y(shown.len() - 2));
+                drag((row_x, moved_y), (row_x, moved_y + (60.0 * scale) as i32));
+                let back = wait_until(3000, || {
+                    let now: Vec<String> = page_order(&saved_prefs()["widgets.dock"]).into_iter().filter(|id| claude_on || id != "claude").collect();
+                    now == shown && matches!((x_of(run, &previous), x_of(run, &last)), (Some(a), Some(b)) if a < b)
+                });
+                run.check("widgets", &format!("dragging {last} above {previous} on the Widgets page did not reach the dock"), swapped.is_some());
+                run.check("widgets", "the widget order could not be put back", back.is_some());
+                order_test = json!({ "shown": shown, "swappedAfterMs": swapped, "backAfterMs": back });
+            }
+            scene["widgetOrder"] = order_test;
             press(382.0, 126.0 + 52.0 * row as f32);
             press(1042.0, 386.0);
             let slow_saved = wait_until(3000, || saved_hover().is_some_and(|set| set["open"] == json!(3)));
@@ -1335,6 +1370,26 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         scene["processesGoneAfterMs"] = json!(gone);
     }
     run.scenes.push(scene);
+}
+
+/// The Widgets page's list as the page shows it: the saved one (or the default), with the
+/// apps among the widgets where they always were if the list does not place them.
+fn page_order(list: &Value) -> Vec<String> {
+    let mut order: Vec<String> = list
+        .as_array()
+        .map(|list| list.iter().filter_map(|id| id.as_str().map(str::to_string)).collect())
+        .unwrap_or_else(|| ["media", "claude", "apps", "system", "tray", "status", "clock"].iter().map(|id| id.to_string()).collect());
+    if !order.iter().any(|id| id == "apps") {
+        let at = order.iter().position(|id| ["system", "tray", "status", "clock"].contains(&id.as_str())).unwrap_or(order.len());
+        order.insert(at, "apps".to_string());
+    }
+    order
+}
+
+/// The settings file as the dock last wrote it.
+fn saved_prefs_root() -> Value {
+    let text = std::fs::read_to_string(paths::data_dir().join("settings.json")).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or(Value::Null)
 }
 
 /// One notch of the mouse wheel at a point of the screen (up if `up`).
@@ -1734,8 +1789,9 @@ fn drag(from: (i32, i32), to: (i32, i32)) {
     wait_until(80, || false);
     for step in 1..=24 {
         let x = from.0 + (to.0 - from.0) * step / 24;
+        let y = from.1 + (to.1 - from.1) * step / 24;
         unsafe {
-            let _ = SetCursorPos(x, from.1);
+            let _ = SetCursorPos(x, y);
         }
         wait_until(14, || false);
     }
