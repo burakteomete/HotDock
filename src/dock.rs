@@ -812,6 +812,9 @@ fn look() -> Look {
             look.size = (size.clamp(0.0, 2.0)) as usize;
         }
         look.attached = switch("dock.attached").unwrap_or(true);
+        if let Some(gap) = number("dock.tileGap") {
+            look.tile_gap = gap.clamp(0.0, 16.0) as f32;
+        }
     });
     look
 }

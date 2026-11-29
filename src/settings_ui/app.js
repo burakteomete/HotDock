@@ -24,7 +24,7 @@ const DEFAULTS = {
   "apps.on": true, "apps.rest": 0, "apps.restBar": "#1C1C20", "apps.restBack": "#1C1C20", "apps.list": [],
   "prefs.lang": 0, "prefs.clock": 0,
 
-  "dock.size": 1, "dock.attached": true, "dock.glass": 50, "dock.tiles": 12, "dock.corner": 20, "dock.dot": "orange", "dock.dotOpacity": 100,
+  "dock.size": 1, "dock.attached": true, "dock.glass": 50, "dock.tiles": 12, "dock.corner": 20, "dock.dot": "orange", "dock.dotOpacity": 100, "dock.tileGap": 6.4,
   "dock.sepLeft": true, "dock.sepRight": true,
   "widgets.dock": ["sep:1", "media", "claude", "apps", "system", "sep:2", "tray", "status", "clock"],
   "widgets.media.colour": "white", "widgets.media.idle": "keep",
@@ -56,8 +56,10 @@ function segButtons(key, labels) {
 function seg(key, title, labels, desc) {
   return `<div class="r"><div class="t">${title}${desc ? `<div class="d">${desc}</div>` : ""}</div>${segButtons(key, labels)}</div>`;
 }
-function slider(key, label, min, max, shown, desc) {
-  return `<label class="r"><span class="t">${label}${desc ? `<span class="d" style="display: block">${desc}</span>` : ""}</span><input type="range" min="${min}" max="${max}" value="${S[key]}" data-range="${key}" style="width: 220px; accent-color: var(--blue)"><span data-shown="${key}" style="width: 44px; text-align: right; font-size: 13px; color: #A1A1A6">${shown(S[key])}</span></label>`;
+// The room between tiles, in design units: a tenth's precision, written the reader's way.
+const gapText = (v) => (Math.round(Number(v) * 10) / 10).toLocaleString(english() ? "en-US" : "tr-TR");
+function slider(key, label, min, max, shown, desc, step) {
+  return `<label class="r"><span class="t">${label}${desc ? `<span class="d" style="display: block">${desc}</span>` : ""}</span><input type="range" min="${min}" max="${max}"${step ? ` step="${step}"` : ""} value="${S[key]}" data-range="${key}" style="width: 220px; accent-color: var(--blue)"><span data-shown="${key}" style="width: 44px; text-align: right; font-size: 13px; color: #A1A1A6">${shown(S[key])}</span></label>`;
 }
 const heading = (text) => `<h2 class="h2">${text}</h2>`;
 const card = (inner, cls) => `<div class="card${cls ? " " + cls : ""}">${inner}</div>`;
@@ -443,7 +445,8 @@ ${card(seg("dock.size", "Boyut", ["Kompakt", "Orta", "Büyük"]) +
     `<div class="r"><div class="t">Ekran</div><span style="font-size: 13px; color: #A1A1A6">Birincil ekran · ${main.width} × ${main.height}</span></div>`)}
 ${card(slider("dock.glass", "Cam koyuluğu", 0, 100, (v) => "%" + v) + slider("dock.tiles", "Karo koyuluğu", 0, 40, (v) => "%" + v) + slider("dock.corner", "Köşe yuvarlaklığı", 8, 28, (v) => String(v)) +
     `<div class="r"><div class="t">Açık uygulama noktası</div><div role="group" aria-label="Açık uygulama noktası rengi" style="display: flex; align-items: center; gap: 8px">${DOTS.map(([id, name, hex]) => `<button class="swatch-dot" data-set="dock.dot" data-value='"${id}"' aria-label="${name}" aria-pressed="${S["dock.dot"] === id}" style="background: ${hex}"></button>`).join("")}${customColour("dock.dot", "custom", "dock.dotCustom")}</div></div>` +
-    slider("dock.dotOpacity", "Nokta opaklığı", 10, 100, (v) => "%" + v, "Öndeki uygulamanın noktası her zaman tam renk."))}
+    slider("dock.dotOpacity", "Nokta opaklığı", 10, 100, (v) => "%" + v, "Öndeki uygulamanın noktası her zaman tam renk.") +
+    slider("dock.tileGap", "Karolar arası boşluk", 0, 16, gapText, "Yalnızca yan yana duran karolar; ayraçların yanı değişmez.", 0.4))}
 ${card(`<div class="r"><div class="t">Ayraçlar<div class="d">İstediğin kadar ayracı Widget'lar sayfasında ekleyip istediğin yere sürükleyebilirsin.</div></div><a class="btn" href="#widgets-dock">Widget'lar'a git</a></div>`)}`;
 }
 
@@ -709,7 +712,7 @@ document.addEventListener("input", (event) => {
     const key = t.dataset.range;
     S[key] = Number(t.value);
     const shown = document.querySelector(`[data-shown="${key}"]`);
-    if (shown) shown.textContent = key === "dock.corner" ? t.value : say("%" + t.value);
+    if (shown) shown.textContent = key === "dock.corner" ? t.value : key === "dock.tileGap" ? gapText(t.value) : say("%" + t.value);
     const bar = document.getElementById("dockbar");
     if (bar && key === "dock.glass") bar.style.background = glassColour(S["dock.tint"], S[key]);
   }
@@ -1023,6 +1026,14 @@ const EN_WORDS = new Map([
 [
 "Doku",
 "Grain"
+],
+[
+"Karolar arası boşluk",
+"Space between tiles"
+],
+[
+"Yalnızca yan yana duran karolar; ayraçların yanı değişmez.",
+"Only between tiles side by side; the room beside separators stays."
 ],
 [
 "Doku yoğunluğu",

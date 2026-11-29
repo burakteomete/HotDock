@@ -29,9 +29,8 @@ mod design {
     /// Cells sit side by side, as in the earlier HotDock (measured: 52 pixels apart at 125%).
     pub const CELL_GAP: f32 = 0.0;
     pub const ICON: f32 = 27.0;
-    /// A group's tile: the room left on either side of it in an app's place, and round and
-    /// between the four icons in it (against the tile's width).
-    pub const FOLDER_SIDE: f32 = 0.8;
+    /// A group's tile: the room round and between the four icons in it (against the tile's
+    /// size).
     pub const FOLDER_PAD: f32 = 0.1;
     pub const FOLDER_GAP: f32 = 0.06;
     pub const CORNER: f32 = 20.0;
@@ -221,6 +220,8 @@ pub struct Look {
     pub size: usize,
     /// On the screen's edge (only the top corners round), or floating a little above it.
     pub attached: bool,
+    /// The room between two tiles side by side (design units). Not beside separators.
+    pub tile_gap: f32,
 }
 
 impl Look {
@@ -263,7 +264,7 @@ pub fn window_height(dpi: u32, look: Look) -> i32 {
 
 impl Default for Look {
     fn default() -> Look {
-        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), dot_opacity: 0xFF, tint: (0x1C, 0x1C, 0x20), clear: false, grain: 0, media_line: (0xCC, 0xFF, 0xFF, 0xFF), media_idle_hide: false, motion: 0, size: 1, attached: true }
+        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), dot_opacity: 0xFF, tint: (0x1C, 0x1C, 0x20), clear: false, grain: 0, media_line: (0xCC, 0xFF, 0xFF, 0xFF), media_idle_hide: false, motion: 0, size: 1, attached: true, tile_gap: design::TILE_GAP }
     }
 }
 
@@ -976,28 +977,46 @@ impl Ui {
         Some(brush)
     }
 
-    /// A group's button: a tile like the widgets' (as tall as they are, with their corners,
-    /// shade and edge), as wide as an app's place, with the first four of its apps two by
-    /// two filling it. Returns the tile's own plate, which lights up under the pointer.
+    /// The room between two tiles side by side, in pixels.
+    fn tile_gap(&self) -> f32 {
+        (self.look.tile_gap * self.metrics.scale).round()
+    }
+
+    /// The room on either side of a group's tile in its place: half the room between two
+    /// tiles, so that two groups side by side are as far apart as two widgets.
+    fn folder_side(&self) -> f32 {
+        (self.tile_gap() / 2.0).round()
+    }
+
+    /// How wide an app's place on the bar is: a cell, or for a group its square tile (as tall
+    /// as the widgets) with room on either side.
+    fn place_width(&self, target: &Target) -> f32 {
+        match target {
+            Target::App(entry) if entry.group.is_some() => self.tile_box().1 + 2.0 * self.folder_side(),
+            _ => self.metrics.cell,
+        }
+    }
+
+    /// A group's button: a square tile like the widgets' (as tall as they are, with their
+    /// corners, shade and edge), with the first four of its apps two by two filling it.
+    /// Returns the tile's own plate, which lights up under the pointer.
     fn draw_folder(&mut self, cell: &ContainerVisual, apps: &[Entry]) -> Result<ShapeVisual> {
         let m = self.metrics;
-        let (top, height) = self.tile_box();
-        let side = (design::FOLDER_SIDE * m.scale).round();
-        let width = m.cell - 2.0 * side;
-        let (tile, plate) = self.tile(width)?;
+        let (top, side) = self.tile_box();
+        let (tile, plate) = self.tile(side)?;
         // The cell hangs at the plate's top; the tile starts where the widgets do.
-        tile.SetOffset(v3(side, top - m.inset))?;
+        tile.SetOffset(v3(self.folder_side(), top - m.inset))?;
         cell.Children()?.InsertAtTop(&tile)?;
-        let gap = (width * design::FOLDER_GAP).round().max(1.0);
-        let mini = ((width * (1.0 - 2.0 * design::FOLDER_PAD) - gap) / 2.0).floor().max(4.0);
+        let gap = (side * design::FOLDER_GAP).round().max(1.0);
+        let mini = ((side * (1.0 - 2.0 * design::FOLDER_PAD) - gap) / 2.0).floor().max(4.0);
         let grid = 2.0 * mini + gap;
-        let (left, upper) = (((width - grid) / 2.0).round(), ((height - grid) / 2.0).round());
+        let inside = ((side - grid) / 2.0).round();
         for (index, app) in apps.iter().take(4).enumerate() {
             let Some(brush) = self.icon_brush_at(&app.icon, mini as u32) else { continue };
             let icon = self.gfx.compositor.CreateSpriteVisual()?;
             icon.SetSize(v2(mini, mini))?;
             let (column, row) = ((index % 2) as f32, (index / 2) as f32);
-            icon.SetOffset(v3(left + column * (mini + gap), upper + row * (mini + gap)))?;
+            icon.SetOffset(v3(inside + column * (mini + gap), inside + row * (mini + gap)))?;
             icon.SetBrush(&brush)?;
             tile.Children()?.InsertAtTop(&icon)?;
         }
@@ -1014,7 +1033,7 @@ impl Ui {
             .collect();
         let count = targets.len() as f32;
         let face = crate::clock::now();
-        let tile_gap = (design::TILE_GAP * m.scale).round();
+        let tile_gap = self.tile_gap();
         let tile_lead = (design::TILE_LEAD * m.scale).round();
         let tile_end = (design::TILE_END * m.scale).round();
         let separator = (design::SEPARATOR_WIDTH * m.scale).round();
@@ -1068,7 +1087,11 @@ impl Ui {
         let mut places: Vec<(Widget, f32)> = Vec::new();
         let mut x = search_end;
         let mut previous: Option<Widget> = None;
-        let mut apps_end = search_end + (count - 2.0) * (m.cell + m.gap);
+        // The apps' places: an app's is a cell, a group's as wide as its square tile and the
+        // room beside it.
+        let apps_span: f32 = targets.iter().skip(2).map(|target| self.place_width(target) + m.gap).sum();
+        let _ = count;
+        let mut apps_end = search_end + apps_span;
         self.lead = 0.0;
         for widget in order.iter().copied() {
             let before = match (previous, widget) {
@@ -1083,7 +1106,7 @@ impl Ui {
             if widget == Widget::Apps {
                 // The apps' own cells: the first one `lead` after Search's place.
                 self.lead = x - search_end;
-                apps_end = x + (count - 2.0) * (m.cell + m.gap);
+                apps_end = x + apps_span;
                 x = apps_end;
             } else {
                 places.push((widget, x));
@@ -1185,10 +1208,15 @@ impl Ui {
         self.apps_growers = before.iter().copied().filter(|widget| grower(*widget).is_some()).collect();
         let mut cells = Vec::with_capacity(targets.len());
         let glyph_colour = color(0xFF, 0xF5, 0xF5, 0xF7);
+        let mut next_app = self.slot(2);
         for (index, target) in targets.into_iter().enumerate() {
-            let left = self.slot(index);
+            let width = self.place_width(&target);
+            let left = if index < 2 { self.slot(index) } else { next_app };
+            if index >= 2 {
+                next_app += width + m.gap;
+            }
             let cell = compositor.CreateContainerVisual()?;
-            cell.SetSize(v2(m.cell, m.cell))?;
+            cell.SetSize(v2(width, m.cell))?;
             cell.SetOffset(v3(left, m.inset))?;
 
             // Concentric with the bar's corner.
@@ -1249,7 +1277,7 @@ impl Ui {
 
             let origin = if index < 2 { left_origin } else { left_origin + apps_growth };
             if index < 2 { pill.Children()? } else { apps_layer.Children()? }.InsertAtTop(&cell)?;
-            cells.push(Cell { target, left: origin + left, width: m.cell, visual: cell, plate, mark: Mark::None, dot: None, attention: None });
+            cells.push(Cell { target, left: origin + left, width, visual: cell, plate, mark: Mark::None, dot: None, attention: None });
         }
 
 
@@ -1422,7 +1450,15 @@ impl Ui {
                 children.Remove(&plate)?;
             }
         } else if self.cells[index].attention.is_none() {
-            let plate = self.gfx.rounded_rect(m.cell, m.cell, (m.corner - m.inset).clamp(0.0, m.cell / 2.0), color(0x52, 0xFF, 0x9F, 0x0A))?;
+            // Under an app its plate; under a group its tile.
+            let plate = if matches!(&self.cells[index].target, Target::App(entry) if entry.group.is_some()) {
+                let (top, side) = self.tile_box();
+                let plate = self.gfx.rounded_rect(side, side, self.tile_radius(), color(0x52, 0xFF, 0x9F, 0x0A))?;
+                plate.SetOffset(v3(self.folder_side(), top - m.inset))?;
+                plate
+            } else {
+                self.gfx.rounded_rect(m.cell, m.cell, (m.corner - m.inset).clamp(0.0, m.cell / 2.0), color(0x52, 0xFF, 0x9F, 0x0A))?
+            };
             let pulse = self.gfx.compositor.CreateScalarKeyFrameAnimation()?;
             pulse.InsertKeyFrame(0.0, 0.4)?;
             pulse.InsertKeyFrame(0.5, 1.0)?;
@@ -1444,8 +1480,9 @@ impl Ui {
             return Ok(());
         }
         let (width, fill) = self.dot_look(mark);
+        let place = self.cells[index].width;
         let size = v2(width, m.dot);
-        let offset = v2(((m.cell - width) / 2.0).round(), 0.0);
+        let offset = v2(((place - width) / 2.0).round(), 0.0);
         match &self.cells[index].dot {
             Some(dot) if moving => {
                 let compositor = &self.gfx.compositor;
@@ -1474,7 +1511,7 @@ impl Ui {
                 shape.SetFillBrush(&brush)?;
                 // As wide as the cell, so the dot can widen inside it.
                 let visual = self.gfx.compositor.CreateShapeVisual()?;
-                visual.SetSize(v2(m.cell, m.dot))?;
+                visual.SetSize(v2(place, m.dot))?;
                 visual.Shapes()?.Append(&shape)?;
                 let lift = (design::DOT_LIFT * m.scale).round();
                 visual.SetOffset(v3(0.0, m.cell - m.dot - lift))?;
@@ -2777,45 +2814,73 @@ impl Ui {
     /// The pointer moved during a drag: the cell follows it, and the others make room.
     pub fn drag_move(&mut self, pointer: i32) {
         let Some(drag) = &self.drag else { return };
-        let (from, grab, first, last) = (drag.index, drag.grab, drag.first, drag.last);
-        let step = self.metrics.cell + self.metrics.gap;
+        let (mut from, grab, first, last) = (drag.index, drag.grab, drag.first, drag.last);
+        let gap = self.metrics.gap;
         // The apps hang from the layer that moves with the tiles that widen left of them.
         let origin = self.apps_origin();
-        let left = (pointer as f32 - grab - origin).clamp(self.slot(first), self.slot(last));
+        let width = self.cells[from].width;
+        let start = self.home(first);
+        let end = self.home(last) + self.cells[last].width;
+        let left = (pointer as f32 - grab - origin).clamp(start, (end - width).max(start));
         let visual = self.cells[from].visual.clone();
         let _ = visual.StopAnimation(&HSTRING::from("Offset"));
         let _ = visual.SetOffset(v3(left, self.metrics.inset));
 
-        // How far from its own place, in cells. An app (not a group) passes its neighbour a
-        // little later, so that it can rest on it first and become a group with it.
-        let away = (left - self.slot(from)) / step;
+        // It passes a neighbour once it is that far over it (by the neighbour's width, as
+        // places are not all as wide). An app (not a group) passes a little later, so that it
+        // can rest on its neighbour first and become a group with it.
         let can_group = matches!(&self.cells[from].target, Target::App(entry) if entry.group.is_none());
         let pass = if can_group { PASS_AT } else { 0.5 };
-        let steps = if away.abs() < pass { 0 } else { (away.abs() - pass).floor() as isize + 1 };
-        let side = if away < 0.0 { -1 } else { 1 };
-        let to = (from as isize + side * steps).clamp(first as isize, last as isize) as usize;
-        let resting = (can_group && steps == 0 && away.abs() >= OVER_FROM)
-            .then(|| from as isize + side)
-            .filter(|index| (first as isize..=last as isize).contains(index))
-            .map(|index| index as usize)
-            .filter(|index| matches!(&self.cells[*index].target, Target::App(_)));
-        self.rest_on(resting);
-        if to == from {
+        let was = from;
+        let mut resting = None;
+        loop {
+            let away = left - self.home(from);
+            let neighbour = if away > 0.0 && from < last {
+                from + 1
+            } else if away < 0.0 && from > first {
+                from - 1
+            } else {
+                break;
+            };
+            let over = away.abs() / (self.cells[neighbour].width + gap);
+            if over >= pass {
+                if from == was {
+                    self.rest_on(None);
+                }
+                let moved = self.cells.remove(from);
+                self.cells.insert(neighbour, moved);
+                from = neighbour;
+                continue;
+            }
+            if can_group && over >= OVER_FROM && matches!(&self.cells[neighbour].target, Target::App(_)) {
+                resting = Some(neighbour);
+            }
+            break;
+        }
+        if from == was {
+            self.rest_on(resting);
             return;
         }
-        let moved = self.cells.remove(from);
-        self.cells.insert(to, moved);
-        for index in from.min(to)..=from.max(to) {
-            let home = self.slot(index);
+        // The others slide to their new places.
+        for index in was.min(from)..=was.max(from) {
+            let home = self.home(index);
             self.cells[index].left = origin + home;
-            if index != to {
+            if index != from {
                 let _ = self.slide(&self.cells[index].visual, home, 160);
             }
         }
-        self.hovered = Some(to);
+        self.hovered = Some(from);
         if let Some(drag) = &mut self.drag {
-            drag.index = to;
+            drag.index = from;
         }
+        self.rest_on(resting);
+    }
+
+    /// Where the app at `index` belongs in the apps' layer: after the places of the apps
+    /// before it, as wide as each is.
+    fn home(&self, index: usize) -> f32 {
+        let gap = self.metrics.gap;
+        self.slot(2) + self.cells.iter().take(index).skip(2).map(|cell| cell.width + gap).sum::<f32>()
     }
 
     /// The dragged app rests on another cell now (or on none): a new wait before it can make
@@ -2874,7 +2939,7 @@ impl Ui {
                 return Some(DragEnd::Group { app: app.clone(), onto: group.clone() });
             }
         }
-        let home = self.slot(drag.index);
+        let home = self.home(drag.index);
         self.cells[drag.index].left = self.apps_origin() + home;
         let _ = self.slide(&self.cells[drag.index].visual, home, 140);
         let mut pins = Vec::new();
