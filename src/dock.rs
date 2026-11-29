@@ -86,11 +86,13 @@ const CLAUDE_TIMER: usize = 10;
 const SYSTEM_TIMER: usize = 11;
 
 /// The tiles that widen under the pointer, the cell each is, and the timer that narrows it.
-const GROWING: [(Grow, Target, usize); 3] = [
+const GROWING: [(Grow, Target, usize); 4] = [
     (Grow::Media, Target::Media, MEDIA_TIMER),
     (Grow::Claude, Target::Claude, CLAUDE_TIMER),
     (Grow::System, Target::System, SYSTEM_TIMER),
+    (Grow::GitHub, Target::GitHub, GITHUB_TIMER),
 ];
+const GITHUB_TIMER: usize = 18;
 /// The delays the Widgets page offers (by their place in its list): before a tile widens
 /// under the pointer, and before it narrows after the pointer left.
 const OPEN_MS: [u32; 4] = [0, 150, 300, 500];
@@ -103,6 +105,7 @@ fn hover_of(which: Grow) -> (bool, u32, u32) {
         Grow::Media => "widgets.hover.media",
         Grow::Claude => "widgets.hover.claude",
         Grow::System => "widgets.hover.system",
+        Grow::GitHub => "widgets.hover.github",
     };
     PREFS.with(|prefs| {
         let prefs = prefs.borrow();
@@ -152,6 +155,8 @@ const MESSAGE_STATUS_CHANGED: u32 = WM_APP + 7;
 const MESSAGE_MEDIA_CHANGED: u32 = WM_APP + 8;
 const MESSAGE_CLAUDE_CHANGED: u32 = WM_APP + 9;
 const MESSAGE_SYSTEM_CHANGED: u32 = WM_APP + 10;
+/// The GitHub calendar changed (or the key, or what GitHub said about it).
+const MESSAGE_GITHUB_CHANGED: u32 = WM_APP + 11;
 /// Whether the user turned the Claude usage tile on (saved), and whether the test program
 /// asked for it for one run (`HOTDOCK_CLAUDE=1`; not saved, and not passed on to the docks
 /// the watchdog starts later).
@@ -167,6 +172,33 @@ fn start_claude(window: HWND) {
     } else {
         crate::claude::start(window, MESSAGE_CLAUDE_CHANGED);
     }
+}
+
+/// The test program's made-up GitHub calendar (`HOTDOCK_GITHUB=sample`), for this run only.
+static GITHUB_SAMPLE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the GitHub tile is on the dock: added from the gallery (or the test's sample).
+fn github_on() -> bool {
+    GITHUB_SAMPLE.load(Ordering::SeqCst) || widget_order().contains(&Widget::GitHub)
+}
+
+/// Starts or stops following GitHub as the tile comes onto the dock or leaves it.
+fn apply_github(window: HWND) {
+    let on = github_on();
+    if on {
+        if GITHUB_SAMPLE.load(Ordering::SeqCst) {
+            crate::github::show_sample(window, MESSAGE_GITHUB_CHANGED);
+        } else {
+            crate::github::start(window, MESSAGE_GITHUB_CHANGED);
+        }
+    } else {
+        crate::github::stop();
+    }
+    let state = on.then(crate::github::state);
+    if let Some(Err(e)) = with_all(|ui| ui.set_github(state.clone())) {
+        log::error(&format!("the GitHub tile could not be drawn: {e}"));
+    }
+    dump();
 }
 
 fn claude_on() -> bool {
@@ -525,6 +557,9 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
     }
     if key == "widgets.dock" {
         apply_widgets();
+        if github_on() != with_main(|ui| ui.github().is_some()).unwrap_or(false) {
+            apply_github(window);
+        }
     }
     if key.starts_with("screens.") {
         mirrors::sync();
@@ -785,7 +820,11 @@ fn widget_order() -> Vec<Widget> {
     let ids = PREFS.with(|prefs| {
         prefs.borrow().get("widgets.dock").and_then(|list| list.as_array()).map(|list| list.iter().filter_map(|id| id.as_str().map(str::to_string)).collect::<Vec<_>>())
     });
-    ids.map_or_else(|| Widget::DEFAULT.to_vec(), |ids| Widget::order(&ids))
+    let mut order = ids.map_or_else(|| Widget::DEFAULT.to_vec(), |ids| Widget::order(&ids));
+    if GITHUB_SAMPLE.load(Ordering::SeqCst) && !order.contains(&Widget::GitHub) {
+        order.push(Widget::GitHub);
+    }
+    order
 }
 
 fn apply_widgets() {
@@ -1339,6 +1378,24 @@ fn dump() {
                     "expanded": with_main(|ui| ui.system_expanded()).unwrap_or(false)
                 })
             }
+            Target::GitHub => {
+                use crate::github::State;
+                let state = with_main(|ui| ui.github().cloned()).flatten();
+                let (kind, activity) = match &state {
+                    None => ("off", None),
+                    Some(State::NoKey) => ("noKey", None),
+                    Some(State::Waiting) => ("waiting", None),
+                    Some(State::Shown(activity)) => ("shown", Some(activity.clone())),
+                    Some(State::Rejected) => ("rejected", None),
+                    Some(State::Failed(_)) => ("failed", None),
+                };
+                serde_json::json!({
+                    "kind": "github", "name": "GitHub", "pinned": false, "windows": 0, "x": x, "state": kind,
+                    "today": activity.as_ref().map(|activity| activity.today), "week": activity.as_ref().map(|activity| activity.week),
+                    "streak": activity.as_ref().map(|activity| activity.streak), "weeks": activity.as_ref().map(|activity| activity.weeks.len()),
+                    "expanded": with_main(|ui| ui.github_expanded()).unwrap_or(false)
+                })
+            }
             Target::Status => {
                 use crate::status::Network;
                 let (network, sound) = with_main(|ui| ui.status().clone()).unwrap_or((Network::None, None));
@@ -1507,6 +1564,11 @@ pub fn run() -> i32 {
         _ => {}
     }
     std::env::remove_var("HOTDOCK_CLAUDE");
+    // `HOTDOCK_GITHUB=sample`: the GitHub tile with a made-up calendar, no key, no network.
+    if std::env::var_os("HOTDOCK_GITHUB").is_some_and(|value| value == "sample") {
+        GITHUB_SAMPLE.store(true, Ordering::SeqCst);
+    }
+    std::env::remove_var("HOTDOCK_GITHUB");
     // `HOTDOCK_MEDIA=idle`: the test program's way to see the media tile with nothing
     // playing; for this run only, like the switch above.
     let media_idle = std::env::var_os("HOTDOCK_MEDIA").is_some_and(|value| value == "idle");
@@ -1569,6 +1631,9 @@ pub fn run() -> i32 {
             if claude_on() {
                 start_claude(window);
                 let _ = with_ui(|ui| ui.set_claude(Some(crate::claude::state())));
+            }
+            if github_on() {
+                apply_github(window);
             }
             refresh();
             watch_windows();
@@ -1816,6 +1881,7 @@ fn clean_up(window: HWND) {
     crate::status::stop();
     crate::claude::stop();
     crate::system::stop();
+    crate::github::stop();
     // Explorer's taskbar has every icon already; it simply gets them first again.
     crate::traypanel::hide();
     tray::close();
@@ -2066,6 +2132,11 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
                 Some(Target::Media) => media_click(x),
                 Some(Target::Claude) => crate::claude::again(),
                 Some(Target::System) => launch("taskmgr.exe"),
+                // Without a key (or with one GitHub refused): where the key goes.
+                Some(Target::GitHub) => match crate::github::state() {
+                    crate::github::State::NoKey | crate::github::State::Rejected => crate::settings_window::open("widgets-dock"),
+                    _ => crate::github::again(),
+                },
                 // A click on the arrow while its panel was open closed it; that is all.
                 Some(Target::Tray) => {
                     let centre = with_ui(|ui| ui.hit(x, y).and_then(|index| ui.cell_centre(index))).flatten();
@@ -2091,7 +2162,7 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
             tray::prune();
             LRESULT(0)
         }
-        WM_TIMER if wparam.0 == MEDIA_TIMER || wparam.0 == CLAUDE_TIMER || wparam.0 == SYSTEM_TIMER => {
+        WM_TIMER if wparam.0 == MEDIA_TIMER || wparam.0 == CLAUDE_TIMER || wparam.0 == SYSTEM_TIMER || wparam.0 == GITHUB_TIMER => {
             let _ = KillTimer(Some(window), wparam.0);
             let Some((which, target, _)) = GROWING.into_iter().find(|(_, _, timer)| *timer == wparam.0) else { return LRESULT(0) };
             // As the pointer is now: on the tile it widens (if it may), off it it narrows.
@@ -2119,6 +2190,18 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
                 }
                 dump();
             }
+            LRESULT(0)
+        }
+        MESSAGE_GITHUB_CHANGED => {
+            crate::github::acknowledge();
+            if github_on() {
+                let state = crate::github::state();
+                if let Some(Err(e)) = with_all(|ui| ui.set_github(Some(state.clone()))) {
+                    log::error(&format!("the GitHub tile could not be drawn: {e}"));
+                }
+                dump();
+            }
+            crate::settings_window::refresh();
             LRESULT(0)
         }
         MESSAGE_MEDIA_CHANGED => {

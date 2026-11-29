@@ -10,6 +10,7 @@ pub mod clock;
 pub mod apps;
 pub mod dock;
 pub mod gfx;
+pub mod github;
 pub mod icons;
 pub mod import;
 pub mod instance;

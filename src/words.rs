@@ -194,3 +194,28 @@ pub fn settings() -> &'static str {
 pub fn settings_title() -> &'static str {
     if turkish() { "HotDock ayarları" } else { "HotDock settings" }
 }
+
+pub fn github_key_needed() -> &'static str {
+    if turkish() { "GitHub anahtarı gir" } else { "Add a GitHub key" }
+}
+
+pub fn github_key_refused() -> &'static str {
+    if turkish() { "Anahtar reddedildi" } else { "Key refused" }
+}
+
+pub fn github_today() -> &'static str {
+    if turkish() { "Bugün" } else { "Today" }
+}
+
+pub fn github_week() -> &'static str {
+    if turkish() { "Bu hafta" } else { "This week" }
+}
+
+pub fn github_streak() -> &'static str {
+    if turkish() { "Seri" } else { "Streak" }
+}
+
+/// The GitHub tile's label: whose calendar it is, and today's contributions.
+pub fn github_label(login: &str, today: u32) -> String {
+    if turkish() { format!("@{login} · bugün {today} katkı") } else { format!("@{login} · {today} contributions today") }
+}

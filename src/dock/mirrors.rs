@@ -204,6 +204,9 @@ fn create(monitor: HMONITOR, screen: RECT) -> Option<Mirror> {
         if claude_on() {
             let _ = ui.set_claude(Some(crate::claude::state()));
         }
+        if github_on() {
+            let _ = ui.set_github(Some(crate::github::state()));
+        }
         // Filled at once, as the main dock is; `refresh` keeps it so.
         let entries = PINS.with(|pins| apps::entries(&pins.borrow(), &tracker::snapshot()));
         let entries = if own_apps_only() { on_screen(entries, monitor) } else { entries };
@@ -366,6 +369,7 @@ pub(super) fn dump(path: &std::path::Path) {
                     Target::Media => "media",
                     Target::Claude => "claude",
                     Target::System => "system",
+                    Target::GitHub => "github",
                 };
                 serde_json::json!({ "kind": kind, "x": x })
             })

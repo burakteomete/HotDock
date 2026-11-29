@@ -129,12 +129,16 @@ function draw() {
   const same = content.dataset.page === page;
   const keep = same ? content.scrollTop : 0;
   const refocus = same ? focusKey(document.activeElement) : null;
+  // A key being typed survives the page being drawn anew.
+  const typing = same ? (document.getElementById("githubkey") || {}).value : "";
   content.dataset.page = page;
   content.classList.toggle("full", !!info.full);
   content.innerHTML = info.draw ? info.draw() : `<div class="soon"><b>${info.title}</b>Bu sayfa bir sonraki adımda geliyor.</div>`;
   content.scrollTop = keep;
   const again = refocus && content.querySelector(refocus);
   if (again) again.focus({ preventScroll: true });
+  const field = typing && document.getElementById("githubkey");
+  if (field) field.value = typing;
 }
 
 // ---------------------------------------------------------------- Ana sayfa
@@ -322,7 +326,7 @@ function drawPrefs() {
 <section>${heading("Dil ve biçim")}${card(seg("prefs.lang", "Dil", ["Windows'a uy", "Türkçe", "English"]) + seg("prefs.clock", "Saat", ["Windows'a uy", "24 saat", "12 saat"]))}</section>
 <section>${heading("Gizlilik")}${card(`<div class="r"><div class="d" style="margin: 0; font-size: 13px; color: #C7C7CC">HotDock hiçbir veri göndermez, güncelleme denetlemez. İnternete yalnızca açtığın widget'lar çıkar:</div></div>
 <div class="r"><div class="t">Claude kullanımı<div class="d">api.anthropic.com</div></div>${state(S.claude)}</div>
-<div class="r"><div class="t">GitHub etkinliği<div class="d">api.github.com</div></div>${state(false)}</div>`)}</section>
+<div class="r"><div class="t">GitHub etkinliği<div class="d">api.github.com</div></div>${state(onDock().includes("github"))}</div>`)}</section>
 </div><div class="stack">
 <section>${heading("Ayarlar dosyası")}${card(`<div class="r"><div class="t">Dışa aktar<div class="d">Tüm ayarları tek bir dosyaya kaydeder.</div></div><button class="btn">Kaydet…</button></div>
 <div class="r"><div class="t">İçe aktar<div class="d">Kaydettiğin dosyadan ayarları geri yükler.</div></div><button class="btn">Dosya seç…</button></div>
@@ -397,7 +401,7 @@ const WIDGETS = {
   status: { cat: "system", name: "Ağ ve ses", desc: "Bağlantı ve ses düzeyi. Tıklayınca Windows'un hızlı ayarları açılır.", short: "Bağlantı ve ses; tekerlekle ses ayarı.", note: "", previews: [["Dock'ta", 88, "", "transparent", "▭   ◁))", "", ""]] },
   clock: { cat: "system", name: "Tarih ve saat", desc: "Gün adı, tarih ve saat. Tıklayınca Windows'un takvimi açılır.", short: "Gün adı, tarih ve saat; tıklayınca takvim.", note: "", previews: [["Dock'ta", 160, "", "transparent", "CUMARTESİ", "28 Kas", "21:10"]] },
   apps: { cat: "apps", fixed: true, name: "Uygulamalar", desc: "Sabitlenmiş ve açık uygulamalar. Dock'tan kaldırılamaz; sürükleyerek widget'ların arasında yerini seçebilirsin.", short: "", note: "", previews: [] },
-  github: { cat: "accounts", name: "GitHub etkinliği", expands: true, desc: "Katkı ızgaran, bu hafta ve serin. Üstüne gelince bugünkü katkılar da görünür.", short: "Katkı ızgaran, bu hafta ve serin.", expandHint: "Bugünü ve daha geniş ızgarayı gösterir.", note: "Anahtar bu bilgisayarda Windows'un şifrelemesiyle saklanacak, log'a yazılmayacak. İnternette yalnızca api.github.com ile konuşur.",
+  github: { cat: "accounts", name: "GitHub etkinliği", expands: true, desc: "Katkı ızgaran, bu hafta ve serin. Üstüne gelince bugünkü katkılar da görünür.", short: "Katkı ızgaran, bu hafta ve serin.", expandHint: "Bugünü ve daha geniş ızgarayı gösterir.", note: "İnternette yalnızca api.github.com ile konuşur. Tıklayınca hemen yeniden sorar; anahtar yoksa buraya getirir.",
     previews: [["Normal", 150, "▦", "#0E4429", "23 hafta", "2 seri", ""]] },
 };
 const SOON = [
@@ -443,7 +447,7 @@ function drawWidgets() {
   const w = WIDGETS[ui.widget];
   const rows = list.map((id, i) => {
     const it = WIDGETS[id];
-    const badge = id === "github" ? "bağlı değil" : it.expands ? "genişler" : it.fixed ? "sabit" : "";
+    const badge = id === "github" ? ((F.github || {}).state === "connected" ? "genişler" : "bağlı değil") : it.expands ? "genişler" : it.fixed ? "sabit" : "";
     return `<div class="wrow" data-widget="${id}" data-index="${i}" aria-selected="${ui.widget === id}" role="button" tabindex="0"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="#8E8E96"><circle cx="5" cy="3" r="1.2"/><circle cx="9" cy="3" r="1.2"/><circle cx="5" cy="7" r="1.2"/><circle cx="9" cy="7" r="1.2"/><circle cx="5" cy="11" r="1.2"/><circle cx="9" cy="11" r="1.2"/></svg><span style="flex: 1; font-size: 14px; font-weight: 500">${it.name}</span><span style="font-size: 11px; color: #FFB340">${badge}</span></div>`;
   }).join("");
   const h = hoverOf(ui.widget);
@@ -454,10 +458,16 @@ function drawWidgets() {
   const colours = [["white", "Beyaz", "#F5F5F7"], ["pink", "Pembe", "#EB6A7C"], ["blue", "Mavi", "#0A84FF"], ["green", "Yeşil", "#30D158"], ["orange", "Turuncu", "#FF9F0A"]];
   const media = ui.widget === "media" ? card(`<div class="r"><div class="t">İlerleme çizgisi rengi</div><div role="group" aria-label="İlerleme çizgisi rengi" style="display: flex; align-items: center; gap: 8px">${colours.map(([id, name, hex]) => `<button class="swatch-dot" data-set="widgets.media.colour" data-value='"${id}"' aria-label="${name}" aria-pressed="${S["widgets.media.colour"] === id}" style="background: ${hex}"></button>`).join("")}${customColour("widgets.media.colour", "custom", "widgets.media.colourCustom")}</div></div>` +
     `<div class="r"><div class="t">Hiçbir şey çalmıyorken<div class="d">Karo yerinde kalırsa uygulamalar kaymaz.</div></div><div class="seg" role="group">${[["keep", "Yerinde kalsın"], ["hide", "Gizlensin"]].map(([id, label]) => `<button data-set="widgets.media.idle" data-value='"${id}"' aria-pressed="${S["widgets.media.idle"] === id}">${label}</button>`).join("")}</div></div>`) : "";
+  const gh = F.github || { state: "none", login: "", key: false };
+  const ghStatus = { connected: ["#30D158", `Bağlı · @${esc(gh.login)}`], waiting: ["#FFB340", "Bağlanıyor…"], rejected: ["#FF453A", "Anahtar reddedildi; yenisini yapıştır"], failed: ["#FFB340", "GitHub'a ulaşılamadı; biraz sonra yeniden denenecek"], none: ["#8E8E93", "Bağlı değil"] }[gh.state] || ["#8E8E93", "Bağlı değil"];
   const github = ui.widget === "github" ? `<div class="card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px">
-<div style="display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 4px; background: #8E8E93"></span>Bağlı değil</div>
-<label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #A1A1A6">GitHub anahtarı<span style="display: flex; gap: 8px"><input type="password" disabled placeholder="github_pat_…" autocomplete="off" style="flex: 1; min-width: 0; font-size: 13px; background: #1C1C20; border: 1px solid #3A3A41; border-radius: 9px; padding: 9px 12px; opacity: .6"><button class="btn" disabled style="background: #0A6CD9; opacity: .5">Kaydet</button></span></label>
-<div class="d" style="margin: 0">Anahtar kaydı GitHub widget'ıyla birlikte geliyor (sıradaki adımlardan biri).</div></div>` : "";
+<div style="display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 4px; background: ${ghStatus[0]}"></span><span style="flex: 1">${ghStatus[1]}</span>${gh.key ? `<button class="btn" data-github-forget style="min-height: 32px; padding: 0 12px">Anahtarı kaldır</button>` : ""}</div>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #A1A1A6">${gh.key ? "Yeni anahtar" : "GitHub anahtarı"}<span style="display: flex; gap: 8px"><input type="password" id="githubkey" placeholder="github_pat_…" autocomplete="off" spellcheck="false" style="flex: 1; min-width: 0; font-size: 13px; background: #1C1C20; border: 1px solid #3A3A41; border-radius: 9px; padding: 9px 12px"><button class="btn" data-github-save style="background: #0A6CD9; color: #FFFFFF">Kaydet</button></span></label>
+<ol class="d" style="margin: 0; padding-left: 18px; line-height: 1.6">
+<li>GitHub'da Settings → Developer settings → Fine-grained tokens → Generate new token.</li>
+<li>Repository access: <b>Public repositories</b> yeterli; başka izin gerekmez.</li>
+<li>Anahtarı buraya yapıştırıp Kaydet'e bas.</li></ol>
+<div class="d" style="margin: 0">Anahtar bu bilgisayarda Windows'un şifrelemesiyle saklanır; ayar dosyasına ve log'a yazılmaz.</div></div>` : "";
   const facts = { claude: [["Hesap", { connected: "Bağlı · Claude Code", signedOut: "Claude Code'u aç", failed: "Bağlanamadı", waiting: S.claude ? "Bağlanıyor" : "Kapalı" }[F.claude] || "Kapalı"], ["Tıklayınca", "Hemen yeniden sorar"]],
     system: [["Ekran kartı", F.gpu || "Bulunamadı"], ["Renk değişimi", "75 °C turuncu · 90 °C kırmızı"]], tray: [["Panelde satır başına", "5 simge"]], status: [["Fare tekerleği", "Sesi %2 değiştirir"]], clock: [["Saat biçimi", "Windows'un ayarı"]] }[ui.widget];
   const factRows = facts ? card(facts.map(([label, value]) => `<div class="r"><span class="t">${label}</span><span style="font-size: 13px; color: #A1A1A6">${esc(value)}</span></div>`).join("")) : "";
@@ -523,6 +533,14 @@ document.addEventListener("click", (event) => {
     ui.widget = list[0] || "media";
     return setDock(list);
   }
+  if ((el = on("[data-github-save]"))) {
+    const field = document.getElementById("githubkey");
+    const key = field ? field.value.trim() : "";
+    if (field) field.value = "";
+    if (key) send("github", { key });
+    return;
+  }
+  if ((el = on("[data-github-forget]"))) { send("github", { forget: true }); return; }
   if ((el = on("[data-add-widget]"))) {
     ui.widget = el.dataset.addWidget;
     return setDock(onDock().concat([el.dataset.addWidget]));
@@ -668,3 +686,12 @@ document.addEventListener("dragstart", (event) => event.preventDefault());
 
 draw();
 send("ready");
+
+// Enter in the key field saves it, as the button does.
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.target.id === "githubkey") {
+    event.preventDefault();
+    const save = document.querySelector("[data-github-save]");
+    if (save) save.click();
+  }
+});

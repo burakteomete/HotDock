@@ -90,6 +90,15 @@ pub fn is_open() -> bool {
     HOST.with(|host| host.borrow().is_some())
 }
 
+/// Sends the page what it shows afresh (something it shows changed in the dock), if open.
+pub fn refresh() {
+    let webview = HOST.with(|host| host.borrow().as_ref().and_then(|host| host.webview.clone()));
+    if let Some(webview) = webview {
+        let state = serde_json::json!({ "kind": "state", "prefs": crate::dock::prefs(), "facts": facts() });
+        webview::post(&webview, &state.to_string());
+    }
+}
+
 /// Opens the settings window on `page`, or brings it forward (and to that page) if open.
 pub fn open(page: &str) {
     let open_window = HOST.with(|host| host.borrow().as_ref().map(|host| (host.window, host.webview.clone())));
@@ -257,6 +266,19 @@ fn arrived(window: HWND, text: &str) {
                 crate::dock::set_pref(key, message["value"].clone());
             }
         }
+        // The GitHub key the user pasted: kept encrypted, never logged, never in the
+        // settings. Or forgotten.
+        "github" => {
+            if message["forget"].as_bool() == Some(true) {
+                crate::github::forget_key();
+            } else if let Some(key) = message["key"].as_str() {
+                let mut key = key.to_owned();
+                if let Err(why) = crate::github::save_key(&mut key) {
+                    log::warn(&format!("GitHub key not saved: {why}."));
+                }
+            }
+            refresh();
+        }
         "shown" => log::info(&format!("Settings page shown: {}.", message["page"].as_str().unwrap_or("?"))),
         "drag" => unsafe {
             let _ = ReleaseCapture();
@@ -296,7 +318,17 @@ fn facts() -> serde_json::Value {
         crate::claude::State::Failed(_) => "failed",
         _ => "waiting",
     };
-    serde_json::json!({ "version": env!("CARGO_PKG_VERSION"), "screens": screens(), "apps": apps, "gpu": gpu, "claude": claude })
+    let (github, login) = match crate::github::state() {
+        crate::github::State::Shown(activity) => ("connected", activity.login),
+        crate::github::State::NoKey => ("none", String::new()),
+        crate::github::State::Rejected => ("rejected", String::new()),
+        crate::github::State::Failed(_) => ("failed", String::new()),
+        crate::github::State::Waiting => (if crate::github::has_key() { "waiting" } else { "none" }, String::new()),
+    };
+    serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"), "screens": screens(), "apps": apps, "gpu": gpu, "claude": claude,
+        "github": { "state": github, "login": login, "key": crate::github::has_key() }
+    })
 }
 
 /// Every screen: place and size in pixels, scale in percent, refresh rate, whether main.

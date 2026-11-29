@@ -136,11 +136,24 @@ mod design {
     pub const CLAUDE_END: f32 = 12.0;
     pub const CLAUDE_ROWS: f32 = 17.6;
     pub const CLAUDE_FONT: f32 = 12.0;
+    /// The GitHub tile: a grid of the last weeks (a column a week, Monday on top), in
+    /// GitHub's greens, then the numbers. Narrow, ten weeks with this week and the streak;
+    /// widened, nineteen weeks with today as well.
+    pub const GITHUB_TILE: f32 = 148.0;
+    pub const GITHUB_WIDE: f32 = 204.0;
+    pub const GITHUB_CELL: f32 = 4.0;
+    pub const GITHUB_CELL_GAP: f32 = 1.2;
+    pub const GITHUB_PAD: f32 = 9.6;
+    pub const GITHUB_TEXT_GAP: f32 = 8.0;
+    pub const GITHUB_END: f32 = 12.0;
+    pub const GITHUB_FONT: f32 = 11.0;
+    pub const GITHUB_ROWS: f32 = 13.6;
+    pub const GITHUB_NARROW_WEEKS: usize = 10;
 }
 
 /// How much wider the bar is just now, as a compositor expression over its growth: the
 /// sum of what each tile that widens adds.
-const GROWN: &str = "(p.Media + p.Claude + p.System)";
+const GROWN: &str = "(p.Media + p.Claude + p.System + p.GitHub)";
 
 /// Stands for the wired network sign, which is drawn rather than taken from the font.
 const WIRED: char = '\u{0}';
@@ -159,6 +172,14 @@ const SEPARATOR_COLOUR: windows::UI::Color = windows::UI::Color { A: 0x50, R: 0x
 const CLAUDE_ORANGE: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xD9, G: 0x77, B: 0x57 };
 /// Quiet text, such as the Claude tile's notes and "GPU": as on the earlier tiles.
 const SECONDARY_TEXT: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xA6, G: 0xA6, B: 0xB0 };
+/// GitHub's own greens for a day with contributions, least to most, and an empty day.
+const GITHUB_GREENS: [windows::UI::Color; 4] = [
+    windows::UI::Color { A: 0xFF, R: 0x0E, G: 0x44, B: 0x29 },
+    windows::UI::Color { A: 0xFF, R: 0x00, G: 0x6D, B: 0x32 },
+    windows::UI::Color { A: 0xFF, R: 0x26, G: 0xA6, B: 0x41 },
+    windows::UI::Color { A: 0xFF, R: 0x39, G: 0xD3, B: 0x53 },
+];
+const GITHUB_EMPTY: windows::UI::Color = windows::UI::Color { A: 0x17, R: 0xFF, G: 0xFF, B: 0xFF };
 /// The day's name on the date tile.
 const DAY_RED: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xFF, G: 0x69, B: 0x61 };
 
@@ -283,6 +304,7 @@ pub enum Widget {
     Tray,
     Status,
     Clock,
+    GitHub,
     Apps,
 }
 
@@ -299,6 +321,7 @@ impl Widget {
             "tray" => Widget::Tray,
             "status" => Widget::Status,
             "clock" => Widget::Clock,
+            "github" => Widget::GitHub,
             "apps" => Widget::Apps,
             _ => return None,
         })
@@ -328,6 +351,7 @@ pub enum Grow {
     Media,
     Claude,
     System,
+    GitHub,
 }
 
 /// What a cell of the dock is, and so what a click on it does.
@@ -351,6 +375,9 @@ pub enum Target {
     /// The graphics card's temperature, how busy the processor is and how much memory is
     /// in use; opens Task Manager.
     System,
+    /// The GitHub contribution calendar; a click asks again (or, without a key, opens the
+    /// settings where it goes).
+    GitHub,
 }
 
 /// The parts of the media tile a click can land on.
@@ -504,6 +531,12 @@ pub struct Ui {
     /// The machine's readings as last told, and the visual the system tile draws them into.
     system: Option<crate::system::Reading>,
     system_parts: Option<ContainerVisual>,
+    /// The GitHub calendar as last told (`None`: the tile is not on the dock), the visual it
+    /// is drawn into, and whether (and by how much) it is wide just now.
+    github: Option<crate::github::State>,
+    github_parts: Option<ContainerVisual>,
+    github_expanded: bool,
+    github_extra: f32,
 }
 
 struct ClockParts {
@@ -579,6 +612,10 @@ impl Ui {
             claude_icon: None,
             system: None,
             system_parts: None,
+            github: None,
+            github_parts: None,
+            github_expanded: false,
+            github_extra: 0.0,
         })
     }
 
@@ -651,6 +688,7 @@ impl Ui {
                     Widget::Media => self.media_extra,
                     Widget::Claude => self.claude_extra,
                     Widget::System => self.system_extra,
+                    Widget::GitHub => self.github_extra,
                     _ => 0.0,
                 })
                 .sum::<f32>()
@@ -790,7 +828,12 @@ impl Ui {
         let separator_lead = (design::SEPARATOR_LEAD * m.scale).round();
         // The widgets, in the order the Widgets page keeps, on either side of the apps; the
         // Claude tile only while it is on.
-        let order: Vec<Widget> = self.widgets.iter().copied().filter(|widget| *widget != Widget::Claude || self.claude.is_some()).collect();
+        let order: Vec<Widget> = self
+            .widgets
+            .iter()
+            .copied()
+            .filter(|widget| (*widget != Widget::Claude || self.claude.is_some()) && (*widget != Widget::GitHub || self.github.is_some()))
+            .collect();
         let apps_at = order.iter().position(|widget| *widget == Widget::Apps).unwrap_or(order.len());
         let (before, after) = (&order[..apps_at], order.get(apps_at + 1..).unwrap_or(&[]));
         let mut widths = HashMap::new();
@@ -802,6 +845,7 @@ impl Ui {
                 Widget::Tray => (design::TRAY_TILE * m.scale).round(),
                 Widget::Status => self.status_width(),
                 Widget::Clock => self.clock_width(&face)?,
+                Widget::GitHub => self.github_width(),
                 Widget::Apps => 0.0,
             };
             widths.insert(widget, width);
@@ -858,19 +902,22 @@ impl Ui {
         let media_extra = if self.media_expanded && self.media.is_some() && order.contains(&Widget::Media) { self.media_expand_width() } else { 0.0 };
         let claude_extra = if self.claude_expanded && self.claude_expandable() && order.contains(&Widget::Claude) { self.claude_expand_width() } else { 0.0 };
         let system_extra = if self.system_expanded && order.contains(&Widget::System) { self.system_expand_width() } else { 0.0 };
+        let github_extra = if self.github_expanded && self.github_expandable() && order.contains(&Widget::GitHub) { self.github_expand_width() } else { 0.0 };
         self.media_expanded = media_extra > 0.0;
         self.claude_expanded = claude_extra > 0.0;
         self.system_expanded = system_extra > 0.0;
-        (self.media_extra, self.claude_extra, self.system_extra) = (media_extra, claude_extra, system_extra);
-        let extra = media_extra + claude_extra + system_extra;
+        self.github_expanded = github_extra > 0.0;
+        (self.media_extra, self.claude_extra, self.system_extra, self.github_extra) = (media_extra, claude_extra, system_extra, github_extra);
+        let extra = media_extra + claude_extra + system_extra + github_extra;
         self.extra = extra;
         growth.InsertScalar(&HSTRING::from("Media"), media_extra)?;
         growth.InsertScalar(&HSTRING::from("Claude"), claude_extra)?;
         growth.InsertScalar(&HSTRING::from("System"), system_extra)?;
+        growth.InsertScalar(&HSTRING::from("GitHub"), github_extra)?;
         self.growth = Some(growth.clone());
 
         let pill: ContainerVisual = compositor.CreateContainerVisual()?;
-        pill.SetSize(v2(pill_width + self.media_expand_width() + self.claude_expand_width() + self.system_expand_width(), m.bar))?;
+        pill.SetSize(v2(pill_width + self.media_expand_width() + self.claude_expand_width() + self.system_expand_width() + self.github_expand_width(), m.bar))?;
         self.tie(&pill, "Offset", format!("Vector3({pill_left:.3} - {GROWN} / 2, 0, 0)"))?;
         // Attached to the screen edge: the shape runs past the bottom of the window, so only
         // the top corners are round. Floating, it is a pill round all over.
@@ -900,6 +947,7 @@ impl Ui {
             Widget::Media => Some(("p.Media", media_extra)),
             Widget::Claude => Some(("p.Claude", claude_extra)),
             Widget::System => Some(("p.System", system_extra)),
+            Widget::GitHub => Some(("p.GitHub", github_extra)),
             _ => None,
         };
         let mut layers: Vec<(String, ContainerVisual)> = Vec::new();
@@ -966,7 +1014,7 @@ impl Ui {
                     }
                 }
                 // Drawn on their own, after the apps.
-                Target::Clock | Target::Tray | Target::Status | Target::Media | Target::Claude | Target::System => {}
+                Target::Clock | Target::Tray | Target::Status | Target::Media | Target::Claude | Target::System | Target::GitHub => {}
                 Target::App(entry) => {
                     if let Some(brush) = self.icon_brush(&entry.icon) {
                         let icon = compositor.CreateSpriteVisual()?;
@@ -997,6 +1045,7 @@ impl Ui {
         self.status_signs = None;
         self.tray_arrow = None;
         self.clock = None;
+        self.github_parts = None;
         // The widgets and the separators, each in the layer for the tiles before it.
         let separator_height = (design::SEPARATOR_HEIGHT * m.scale).round();
         let separator_top = ((m.bar - separator_height) / 2.0).round();
@@ -1039,6 +1088,10 @@ impl Ui {
                 Widget::Clock => {
                     let (tile, plate) = self.clock_tile(&face, width)?;
                     (tile, plate, Target::Clock, 0.0)
+                }
+                Widget::GitHub => {
+                    let (tile, plate) = self.github_tile(width)?;
+                    (tile, plate, Target::GitHub, github_extra)
                 }
                 Widget::Apps => continue,
             };
@@ -1470,6 +1523,198 @@ impl Ui {
 
     fn system_expand_width(&self) -> f32 {
         (design::SYSTEM_WIDE * self.metrics.scale).round() - self.system_width()
+    }
+
+    fn github_width(&self) -> f32 {
+        (design::GITHUB_TILE * self.metrics.scale).round()
+    }
+
+    fn github_expand_width(&self) -> f32 {
+        (design::GITHUB_WIDE * self.metrics.scale).round() - self.github_width()
+    }
+
+    /// The GitHub tile widens only while it has a calendar to show.
+    fn github_expandable(&self) -> bool {
+        matches!(self.github, Some(crate::github::State::Shown(_)))
+    }
+
+    pub fn github_expanded(&self) -> bool {
+        self.github_expanded
+    }
+
+    pub fn github(&self) -> Option<&crate::github::State> {
+        self.github.as_ref()
+    }
+
+    /// Tells the GitHub tile what GitHub said (`None`: the tile is off the dock).
+    pub fn set_github(&mut self, state: Option<crate::github::State>) -> Result<()> {
+        if state == self.github {
+            return Ok(());
+        }
+        let was_on = self.github.is_some();
+        self.github = state;
+        if was_on != self.github.is_some() {
+            let entries = self.entries();
+            return self.build(entries);
+        }
+        if !self.github_expandable() {
+            self.expand(Grow::GitHub, false);
+        }
+        self.draw_github()
+    }
+
+    fn github_tile(&mut self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
+        self.gfx.growing(self.growth.as_ref().map(|growth| (growth, "p.GitHub")));
+        let base = self.tile(width);
+        self.gfx.growing(None);
+        let (tile, plate) = base?;
+        let (_, height) = self.tile_box();
+        let parts = self.gfx.compositor.CreateContainerVisual()?;
+        parts.SetSize(v2(width, height))?;
+        // Nothing in it is ever seen outside the tile, also while it widens or narrows.
+        let radius = self.tile_radius();
+        self.gfx.growing(self.growth.as_ref().map(|growth| (growth, "p.GitHub")));
+        let shape = self.gfx.rounded_geometry(width, height, radius);
+        self.gfx.growing(None);
+        parts.SetClip(&self.gfx.compositor.CreateGeometricClipWithGeometry(&shape?)?)?;
+        tile.Children()?.InsertAtTop(&parts)?;
+        self.github_parts = Some(parts);
+        self.draw_github()?;
+        Ok((tile, plate))
+    }
+
+    /// Draws the GitHub calendar into its tile. Narrow: the last ten weeks and, beside
+    /// them, this week's contributions and the streak. Widened under the pointer: nineteen
+    /// weeks, and today as well; the wide contents fade in at the end of the widening as the
+    /// narrow ones fade out. Without a key (or with one GitHub refused) a short note takes
+    /// the numbers' place.
+    fn draw_github(&mut self) -> Result<()> {
+        use crate::github::State;
+        let (Some(container), Some(state)) = (self.github_parts.clone(), self.github.clone()) else { return Ok(()) };
+        let m = self.metrics;
+        let px = |units: f32| (units * m.scale).round();
+        let height = self.tile_box().1;
+        let width = self.github_width();
+        let full = self.github_expand_width().max(1.0);
+        let children = container.Children()?;
+        children.RemoveAll()?;
+        let compositor = self.gfx.compositor.clone();
+        let font = design::GITHUB_FONT * m.scale;
+        let white = color(0xFF, 0xF5, 0xF5, 0xF7);
+        let activity = match &state {
+            State::Shown(activity) => Some(activity.clone()),
+            _ => None,
+        };
+
+        // The grid: a column a week, Monday on top; the last `weeks` of them.
+        let cell = px(design::GITHUB_CELL).max(2.0);
+        let gap = (design::GITHUB_CELL_GAP * m.scale).max(1.0).round();
+        let grid_height = 7.0 * cell + 6.0 * gap;
+        let top = ((height - grid_height) / 2.0).round();
+        let left = px(design::GITHUB_PAD);
+        let grid = |weeks: usize| -> Result<ShapeVisual> {
+            let visual = compositor.CreateShapeVisual()?;
+            visual.SetSize(v2(weeks as f32 * (cell + gap), grid_height))?;
+            visual.SetOffset(v3(left, top))?;
+            let shapes = visual.Shapes()?;
+            let all = activity.as_ref().map(|activity| activity.weeks.clone()).unwrap_or_else(|| vec![[Some(0); 7]; crate::github::WEEKS]);
+            let shown = &all[all.len().saturating_sub(weeks)..];
+            let most = shown.iter().flat_map(|week| week.iter().flatten()).copied().max().unwrap_or(0).max(1);
+            let brushes: Vec<CompositionColorBrush> = std::iter::once(GITHUB_EMPTY).chain(GITHUB_GREENS).map(|colour| compositor.CreateColorBrushWithColor(colour)).collect::<Result<_>>()?;
+            for (column, week) in shown.iter().enumerate() {
+                for (row, day) in week.iter().enumerate() {
+                    let Some(count) = day else { continue };
+                    // As GitHub does it: a quarter of the busiest day for each step up.
+                    let level = if *count == 0 { 0 } else { ((*count as f32 / most as f32 * 4.0).ceil() as usize).clamp(1, 4) };
+                    let geometry = compositor.CreateRoundedRectangleGeometry()?;
+                    geometry.SetSize(v2(cell, cell))?;
+                    geometry.SetCornerRadius(v2(cell * 0.25, cell * 0.25))?;
+                    geometry.SetOffset(v2(column as f32 * (cell + gap), row as f32 * (cell + gap)))?;
+                    let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
+                    shape.SetFillBrush(&brushes[level])?;
+                    shapes.Append(&shape)?;
+                }
+            }
+            Ok(visual)
+        };
+        let line = |into: &ContainerVisual, text: &str, weight: i32, colour: windows::UI::Color, at: f32, middle: f32, ending: Option<f32>| -> Result<()> {
+            let text = self.gfx.text(text, crate::gfx::UI_FONT, font, weight, colour)?;
+            let label = self.gfx.label(&text)?;
+            let top = cap_top(middle, font);
+            match ending {
+                None => label.SetOffset(v3(at, top))?,
+                Some(width) => {
+                    let left = (width - px(design::GITHUB_END) - text.width).round();
+                    label.SetOffset(v3(left, top))?;
+                    self.tie(&label, "Offset", format!("Vector3({left:.3} + p.GitHub, {top:.3}, 0)"))?;
+                }
+            }
+            into.Children()?.InsertAtTop(&label)?;
+            Ok(())
+        };
+
+        // Narrow.
+        let narrow = compositor.CreateContainerVisual()?;
+        narrow.SetSize(v2(width + full, height))?;
+        children.InsertAtTop(&narrow)?;
+        self.tie(&narrow, "Opacity", format!("1 - Clamp(p.GitHub / {full:.3} / 0.45, 0, 1)"))?;
+        let narrow_weeks = design::GITHUB_NARROW_WEEKS;
+        narrow.Children()?.InsertAtTop(&grid(narrow_weeks)?)?;
+        let text_at = left + narrow_weeks as f32 * (cell + gap) - gap + px(design::GITHUB_TEXT_GAP);
+        let note = match &state {
+            State::NoKey => Some(words::github_key_needed()),
+            State::Rejected => Some(words::github_key_refused()),
+            State::Waiting => Some(words::connecting()),
+            _ => None,
+        };
+        let step = px(design::GITHUB_ROWS);
+        if let Some(note) = note {
+            let room = width - text_at - px(design::GITHUB_END);
+            let small = design::CLAUDE_SMALL * m.scale;
+            let text = self.gfx.text_within(note, crate::gfx::UI_FONT, small, 400, SECONDARY_TEXT, Some(room))?;
+            let label = self.gfx.label(&text)?;
+            label.SetOffset(v3(text_at, cap_top(height / 2.0, small)))?;
+            narrow.Children()?.InsertAtTop(&label)?;
+            return Ok(());
+        }
+        let number = |value: Option<u32>| value.map_or("—".to_owned(), |value| value.to_string());
+        let (upper, lower) = (height / 2.0 - step / 2.0, height / 2.0 + step / 2.0);
+        line(&narrow, words::github_week(), 500, white, text_at, upper, None)?;
+        line(&narrow, &number(activity.as_ref().map(|activity| activity.week)), 600, white, 0.0, upper, Some(width))?;
+        line(&narrow, words::github_streak(), 500, SECONDARY_TEXT, text_at, lower, None)?;
+        line(&narrow, &number(activity.as_ref().map(|activity| activity.streak)), 600, SECONDARY_TEXT, 0.0, lower, Some(width))?;
+
+        // Widened: more weeks, and today too.
+        if let Some(activity) = &activity {
+            let wide = compositor.CreateContainerVisual()?;
+            wide.SetSize(v2(width + full, height))?;
+            children.InsertAtTop(&wide)?;
+            self.tie(&wide, "Opacity", format!("Clamp((p.GitHub / {full:.3} - 0.45) / 0.55, 0, 1)"))?;
+            let weeks = crate::github::WEEKS;
+            wide.Children()?.InsertAtTop(&grid(weeks)?)?;
+            let text_at = left + weeks as f32 * (cell + gap) - gap + px(design::GITHUB_TEXT_GAP);
+            for (name, value, middle, colour) in [
+                (words::github_today(), activity.today, height / 2.0 - step, white),
+                (words::github_week(), activity.week, height / 2.0, white),
+                (words::github_streak(), activity.streak, height / 2.0 + step, SECONDARY_TEXT),
+            ] {
+                line(&wide, name, 500, colour, text_at, middle, None)?;
+                line(&wide, &value.to_string(), 600, colour, 0.0, middle, Some(width))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What the GitHub tile's label says.
+    fn github_words(&self) -> String {
+        use crate::github::State;
+        match &self.github {
+            Some(State::Shown(activity)) => words::github_label(&activity.login, activity.today),
+            Some(State::NoKey) => words::github_key_needed().to_owned(),
+            Some(State::Rejected) => words::github_key_refused().to_owned(),
+            Some(State::Failed(why)) => format!("GitHub: {why}"),
+            _ => words::connecting().to_owned(),
+        }
     }
 
     pub fn system_expanded(&self) -> bool {
@@ -2048,6 +2293,7 @@ impl Ui {
             Grow::Media => self.media_expanded,
             Grow::Claude => self.claude_expanded,
             Grow::System => self.system_expanded,
+            Grow::GitHub => self.github_expanded,
         }
     }
 
@@ -2065,6 +2311,7 @@ impl Ui {
             Grow::Media => (Target::Media, self.media.is_some(), self.media_expanded, self.media_extra, self.media_expand_width()),
             Grow::Claude => (Target::Claude, self.claude_expandable(), self.claude_expanded, self.claude_extra, self.claude_expand_width()),
             Grow::System => (Target::System, true, self.system_expanded, self.system_extra, self.system_expand_width()),
+            Grow::GitHub => (Target::GitHub, self.github_expandable(), self.github_expanded, self.github_extra, self.github_expand_width()),
         };
         let expand = expand && allowed;
         if expand == expanded {
@@ -2104,6 +2351,11 @@ impl Ui {
                 self.system_extra = to;
                 self.system_expanded = expand;
                 "System"
+            }
+            Grow::GitHub => {
+                self.github_extra = to;
+                self.github_expanded = expand;
+                "GitHub"
             }
         };
         let compositor = &self.gfx.compositor;
@@ -2349,6 +2601,7 @@ impl Ui {
             },
             Target::Claude => self.claude_words(),
             Target::System => self.system_words(),
+            Target::GitHub => self.github_words(),
             Target::Clock => String::new(),
         };
         if name.is_empty() {

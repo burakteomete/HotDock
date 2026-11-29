@@ -2205,9 +2205,11 @@ fn scenes(run: &mut Run, baseline: &Probe) {
     let _ = std::fs::remove_file(paths::restarts_file());
     std::env::set_var("HOTDOCK_CLAUDE", "sample");
     std::env::set_var("HOTDOCK_MEDIA", "idle");
+    std::env::set_var("HOTDOCK_GITHUB", "sample");
     let started = run.start_dock("cleanExit");
     std::env::remove_var("HOTDOCK_CLAUDE");
     std::env::remove_var("HOTDOCK_MEDIA");
+    std::env::remove_var("HOTDOCK_GITHUB");
     if started.is_none() {
         return;
     }
@@ -2251,6 +2253,43 @@ fn scenes(run: &mut Run, baseline: &Probe) {
         }
         claude_hover = json!({ "widenedAfterMs": widened, "narrowedAfterMs": narrowed });
     }
+    // The GitHub tile with a made-up calendar (no key, no network): its grid and numbers,
+    // widening under the pointer. And the encryption the key is kept with, tried with a
+    // made-up value.
+    let mut github = json!({ "sealing": hotdock::github::sealing_works() });
+    run.check("github", "a value did not come back from the encryption the key is kept with", github["sealing"] == json!(true));
+    if let (Some(dock), Some(tile)) =
+        (probe::take().dock_rect, shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("github")))
+    {
+        let x = dock[0] + tile["x"].as_i64().unwrap_or(0) as i32;
+        probe::capture([x - 130, dock[1] - 6, x + 130, dock[3]], &run.folder.join("github-sample.bmp"));
+        run.check("github", "the sample GitHub tile shows no calendar", tile["state"] == json!("shown") && tile["weeks"] == json!(hotdock::github::WEEKS));
+        let mut before = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut before);
+        }
+        let y = (dock[1] + dock[3]) / 2;
+        let now = |run: &Run| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("github"));
+        let expanded = |run: &Run| now(run).is_some_and(|cell| cell["expanded"] == json!(true));
+        glide((x, y - 200), (x, y));
+        let widened = wait_until(1500, || expanded(run));
+        wait_until(400, || false);
+        let wide_x = now(run).and_then(|cell| cell["x"].as_i64()).unwrap_or(0) as i32 + dock[0];
+        probe::capture([wide_x - 160, dock[1] - 6, wide_x + 160, dock[3]], &run.folder.join("github-wide.bmp"));
+        unsafe {
+            let _ = SetCursorPos(x, y - 300);
+        }
+        let narrowed = wait_until(2000, || !expanded(run));
+        unsafe {
+            let _ = SetCursorPos(before.x, before.y);
+        }
+        run.check("github", "the GitHub tile did not widen under the pointer", widened.is_some());
+        run.check("github", "the GitHub tile did not narrow after the pointer left", narrowed.is_some());
+        github = json!({ "sealing": github["sealing"], "today": tile["today"], "week": tile["week"], "streak": tile["streak"], "widenedAfterMs": widened, "narrowedAfterMs": narrowed });
+    } else {
+        run.errors.push("github: the sample GitHub tile is not on the dock".into());
+    }
+    run.scenes.push(json!({ "name": "github", "github": github }));
     let running = probe::take();
     run.check_running("cleanExit", &running);
     let signalled = instance::signal(instance::EXIT_EVENT);
