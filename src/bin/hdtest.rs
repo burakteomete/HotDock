@@ -1540,6 +1540,30 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             let _ = SetForegroundWindow(window);
         }
         sleep(200);
+        // The Preferences page's clock: another format reaches the dock (its clock tile is
+        // drawn anew), then the user's own comes back.
+        {
+            let (x, y) = at(63.0, 684.0);
+            click(x, y);
+            let page = wait_until(3000, || logged("Settings page shown: prefs").is_some());
+            sleep(300);
+            let clock_was = saved_prefs()["prefs.clock"].as_u64().unwrap_or(0).min(2);
+            let button_x = [333.0, 420.0, 485.0];
+            let other = if clock_was == 2 { 1 } else { 2 };
+            let (x, y) = at(button_x[other], 251.0);
+            click(x, y);
+            let changed = wait_until(3000, || logged(&format!("clock: {other}.")).is_some());
+            sleep(400);
+            if let Some(bar) = probe::take().dock_rect {
+                probe::capture(bar, &run.folder.join("clock-format.bmp"));
+            }
+            let (x, y) = at(button_x[clock_was as usize], 251.0);
+            click(x, y);
+            let back = wait_until(3000, || saved_prefs()["prefs.clock"].as_u64().unwrap_or(0) == clock_was);
+            run.check("settings", "the Preferences page's clock format did not reach the dock", page.is_some() && changed.is_some());
+            run.check("settings", "the clock format could not be put back", back.is_some());
+            scene["clockFormat"] = json!({ "was": clock_was, "afterMs": changed, "backAfterMs": back });
+        }
         // So do the keys: Esc closes the window.
         press_escape();
         let mut closed = wait_until(3000, || find().is_none());

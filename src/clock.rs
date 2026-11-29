@@ -20,8 +20,12 @@ pub struct Face {
     pub time: String,
 }
 
-/// The user's own locale, by the name Windows gives the "user default" one.
-const USER: PCWSTR = PCWSTR::null();
+/// The Preferences page's clock: 0 as Windows, 1 24-hour, 2 12-hour.
+static HOURS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_hours(choice: u8) {
+    HOURS.store(choice.min(2), std::sync::atomic::Ordering::SeqCst);
+}
 
 fn text(units: &[u16], written: i32) -> String {
     let length = (written.max(1) as usize - 1).min(units.len());
@@ -30,7 +34,7 @@ fn text(units: &[u16], written: i32) -> String {
 
 fn date(format: PCWSTR) -> String {
     let mut out = [0u16; 128];
-    let written = unsafe { GetDateFormatEx(USER, ENUM_DATE_FORMATS_FLAGS(0), None, format, Some(&mut out), PCWSTR::null()) };
+    let written = unsafe { GetDateFormatEx(crate::words::locale(), ENUM_DATE_FORMATS_FLAGS(0), None, format, Some(&mut out), PCWSTR::null()) };
     text(&out, written)
 }
 
@@ -39,7 +43,7 @@ fn capitals(words: &str) -> String {
     let source: Vec<u16> = words.encode_utf16().collect();
     let mut out = vec![0u16; source.len() * 2 + 8];
     let written = unsafe {
-        LCMapStringEx(USER, LCMAP_UPPERCASE | LCMAP_LINGUISTIC_CASING, &source, Some(&mut out), None, None, LPARAM(0))
+        LCMapStringEx(crate::words::locale(), LCMAP_UPPERCASE | LCMAP_LINGUISTIC_CASING, &source, Some(&mut out), None, None, LPARAM(0))
     };
     if written <= 0 {
         return words.to_uppercase();
@@ -50,7 +54,12 @@ fn capitals(words: &str) -> String {
 /// What the tile says right now.
 pub fn now() -> Face {
     let mut time = [0u16; 64];
-    let written = unsafe { GetTimeFormatEx(USER, TIME_NOSECONDS, None, PCWSTR::null(), Some(&mut time)) };
+    let (flags, format) = match HOURS.load(std::sync::atomic::Ordering::SeqCst) {
+        1 => (Default::default(), w!("HH:mm")),
+        2 => (Default::default(), w!("h:mm tt")),
+        _ => (TIME_NOSECONDS, PCWSTR::null()),
+    };
+    let written = unsafe { GetTimeFormatEx(crate::words::locale(), flags, None, format, Some(&mut time)) };
     Face { day: capitals(&date(w!("dddd"))), date: date(w!("d MMM")), time: text(&time, written) }
 }
 

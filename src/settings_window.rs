@@ -26,7 +26,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowRect, IsIconic, LoadCursorW, RegisterClassExW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowRect, IsIconic, LoadCursorW, PostMessageW, RegisterClassExW,
     SendMessageW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow, HTCAPTION, HTCLIENT, HTTRANSPARENT, IDC_ARROW,
     SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNA, SW_SHOWNORMAL,
     WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_DPICHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
@@ -257,6 +257,79 @@ fn set_up(window: HWND, environment: &ICoreWebView2Environment, composition: &IC
     Ok(())
 }
 
+const MESSAGE_EXPORT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 20;
+const MESSAGE_IMPORT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 21;
+
+/// Asks where to save, or which file to open: a settings file (.json).
+fn pick_file(owner: HWND, save: bool) -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH};
+    unsafe {
+        let dialog: IFileDialog = if save {
+            CoCreateInstance::<_, IFileSaveDialog>(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?.cast().ok()?
+        } else {
+            CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?.cast().ok()?
+        };
+        let kinds = [COMDLG_FILTERSPEC { pszName: w!("HotDock ayarları"), pszSpec: w!("*.json") }];
+        dialog.SetFileTypes(&kinds).ok()?;
+        dialog.SetDefaultExtension(w!("json")).ok()?;
+        if save {
+            dialog.SetFileName(w!("HotDock-ayarlar.json")).ok()?;
+        }
+        let options = dialog.GetOptions().ok()?;
+        dialog.SetOptions(options | FOS_FORCEFILESYSTEM).ok()?;
+        // Cancelled: an error, and nothing to do.
+        dialog.Show(Some(owner)).ok()?;
+        let name = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as *const _));
+        path.map(std::path::PathBuf::from)
+    }
+}
+
+/// Tells the page how a file action went.
+fn report(what: &str, ok: bool) {
+    let webview = HOST.with(|host| host.borrow().as_ref().and_then(|host| host.webview.clone()));
+    if let Some(webview) = webview {
+        webview::post(&webview, &serde_json::json!({ "kind": "file", "what": what, "ok": ok }).to_string());
+    }
+}
+
+/// "Dışa aktar": every setting into one file (not the pins, which are this computer's
+/// programs, and never the GitHub key, which is not a setting).
+fn export(window: HWND) {
+    let Some(path) = pick_file(window, true) else { return };
+    let content = serde_json::json!({ "app": "HotDock", "version": env!("CARGO_PKG_VERSION"), "prefs": crate::dock::prefs() });
+    let written = std::fs::write(&path, serde_json::to_string_pretty(&content).unwrap_or_default());
+    match &written {
+        Ok(()) => log::info("Settings exported to a file."),
+        Err(e) => log::warn(&format!("settings could not be exported: {e}")),
+    }
+    report("export", written.is_ok());
+}
+
+/// "İçe aktar": the settings from such a file, each applied as if set on its page.
+fn import(window: HWND) {
+    let Some(path) = pick_file(window, false) else { return };
+    let read = std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).ok());
+    let prefs = read.as_ref().and_then(|value| value.get("prefs").unwrap_or(value).as_object().cloned());
+    let Some(prefs) = prefs else {
+        log::warn("settings file could not be read.");
+        report("import", false);
+        return;
+    };
+    // The Home page's switches are about this computer, not settings to carry over.
+    let mut count = 0;
+    for (key, value) in prefs.into_iter().filter(|(key, _)| !key.starts_with("home.")) {
+        crate::dock::set_pref(&key, value);
+        count += 1;
+    }
+    log::info(&format!("Settings imported from a file ({count})."));
+    refresh();
+    report("import", true);
+}
+
 /// A message from the page.
 fn arrived(window: HWND, text: &str) {
     let Ok(message) = serde_json::from_str::<serde_json::Value>(text) else { return };
@@ -289,6 +362,24 @@ fn arrived(window: HWND, text: &str) {
                     log::warn(&format!("GitHub key not saved: {why}."));
                 }
             }
+            refresh();
+        }
+        // The Preferences page's file and troubleshooting buttons. The file dialogs open
+        // from the window's own message loop, not from inside the page's message.
+        "export" => unsafe {
+            let _ = PostMessageW(Some(window), MESSAGE_EXPORT, WPARAM(0), LPARAM(0));
+        },
+        "import" => unsafe {
+            let _ = PostMessageW(Some(window), MESSAGE_IMPORT, WPARAM(0), LPARAM(0));
+        },
+        "logs" => {
+            let folder = wide(&crate::paths::data_dir().to_string_lossy());
+            unsafe {
+                ShellExecuteW(None, w!("open"), PCWSTR(folder.as_ptr()), None, None, SW_SHOWNORMAL);
+            }
+        }
+        "reset" => {
+            crate::dock::reset_prefs();
             refresh();
         }
         "shown" => log::info(&format!("Settings page shown: {}.", message["page"].as_str().unwrap_or("?"))),
@@ -702,6 +793,14 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_CLOSE => {
             closed_by_user();
+            LRESULT(0)
+        }
+        MESSAGE_EXPORT => {
+            export(window);
+            LRESULT(0)
+        }
+        MESSAGE_IMPORT => {
+            import(window);
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },

@@ -360,6 +360,13 @@ ${rows}
 
 // ---------------------------------------------------------------- Tercihler
 
+// What a file button last did, in place of its description for a while.
+function fileNote(what, plain) {
+  const done = ui.file && ui.file.what === what ? ui.file : null;
+  if (!done) return plain;
+  if (what === "export") return done.ok ? '<span style="color: #30D158">Kaydedildi.</span>' : '<span style="color: #FF6961">Dosya yazılamadı.</span>';
+  return done.ok ? '<span style="color: #30D158">Ayarlar yüklendi.</span>' : '<span style="color: #FF6961">Bu dosya okunamadı; HotDock ayarları dosyası mı?</span>';
+}
 function drawPrefs() {
   const reset = ui.reset === "idle" ? `<button class="btn" data-reset="asking" style="color: #FF6961">Sıfırla…</button>`
     : ui.reset === "asking" ? `<div style="display: flex; gap: 8px"><button class="btn" data-reset="idle">Vazgeç</button><button class="btn" data-reset="done" style="background: #C4352B; color: #FFFFFF">Sıfırla</button></div>`
@@ -371,10 +378,9 @@ function drawPrefs() {
 <div class="r"><div class="t">Claude kullanımı<div class="d">api.anthropic.com</div></div>${state(S.claude)}</div>
 <div class="r"><div class="t">GitHub etkinliği<div class="d">api.github.com</div></div>${state(onDock().includes("github"))}</div>`)}</section>
 </div><div class="stack">
-<section>${heading("Ayarlar dosyası")}${card(`<div class="r"><div class="t">Dışa aktar<div class="d">Tüm ayarları tek bir dosyaya kaydeder.</div></div><button class="btn">Kaydet…</button></div>
-<div class="r"><div class="t">İçe aktar<div class="d">Kaydettiğin dosyadan ayarları geri yükler.</div></div><button class="btn">Dosya seç…</button></div>
-<div class="r"><div class="t">Eski HotDock'tan al<div class="d">Sabit uygulamaları ve sıralarını bir kez daha alır.</div></div><button class="btn">Yeniden al</button></div>`)}</section>
-<section>${heading("Sorun giderme")}${card(`<div class="r"><div class="t">Günlük klasörünü aç<div class="d">Hata kayıtları yalnızca bu bilgisayarda durur.</div></div><button class="btn">Aç</button></div>
+<section>${heading("Ayarlar dosyası")}${card(`<div class="r"><div class="t">Dışa aktar<div class="d">${fileNote("export", "Tüm ayarları tek bir dosyaya kaydeder.")}</div></div><button class="btn" data-file="export">Kaydet…</button></div>
+<div class="r"><div class="t">İçe aktar<div class="d">${fileNote("import", "Kaydettiğin dosyadan ayarları geri yükler.")}</div></div><button class="btn" data-file="import">Dosya seç…</button></div>`)}</section>
+<section>${heading("Sorun giderme")}${card(`<div class="r"><div class="t">Günlük klasörünü aç<div class="d">Hata kayıtları yalnızca bu bilgisayarda durur.</div></div><button class="btn" data-logs>Aç</button></div>
 <div class="r"><div class="t">Ayarları sıfırla<div class="d">Her şey ilk açılıştaki hâline döner. Sabit uygulamalar kalır.</div></div>${reset}</div>`)}</section>
 </div></div>`;
 }
@@ -667,7 +673,13 @@ document.addEventListener("click", (event) => {
   }
   if (on("[data-toggle-add]")) { ui.adding = !ui.adding; return draw(); }
   if ((el = on("[data-app]")) && !on("label, button")) { ui.app = Number(el.dataset.app); return draw(); }
-  if ((el = on("[data-reset]"))) { ui.reset = el.dataset.reset; return draw(); }
+  if ((el = on("[data-reset]"))) {
+    ui.reset = el.dataset.reset;
+    if (ui.reset === "done") send("reset");
+    return draw();
+  }
+  if ((el = on("[data-file]"))) { ui.file = null; return send(el.dataset.file); }
+  if ((el = on("[data-logs]"))) return send("logs");
   if (on("[data-licences]")) { ui.licences = !ui.licences; return draw(); }
   if (on("[data-copy-version]")) {
     if (navigator.clipboard) navigator.clipboard.writeText(`HotDock ${F.version}`).catch(() => {});
@@ -934,6 +946,11 @@ if (host) {
       F = Object.assign(F, message.facts || {});
       syncClaude();
       draw();
+    } else if (message.kind === "file") {
+      ui.file = { what: message.what, ok: !!message.ok };
+      draw();
+      clearTimeout(ui.fileTimer);
+      ui.fileTimer = setTimeout(() => { ui.file = null; if (current() === "prefs") draw(); }, 6000);
     } else if (message.kind === "page" && PAGES[message.page]) {
       location.hash = message.page;
     }

@@ -700,6 +700,15 @@ impl Ui {
         self.look
     }
 
+    /// Draws the bar anew (its words or the clock's format changed).
+    pub fn redraw(&mut self) -> Result<()> {
+        if self.cells.is_empty() {
+            return Ok(());
+        }
+        let entries = self.entries();
+        self.build(entries)
+    }
+
     /// How long a movement takes with the user's motion setting: as designed, a third of
     /// that, or at once.
     fn timing(&self, designed: Duration) -> windows::Foundation::TimeSpan {

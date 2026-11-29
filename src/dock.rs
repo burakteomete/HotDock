@@ -599,6 +599,13 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
     if key == "behaviour.motion" || key == "behaviour.reduce" {
         apply_look(window);
     }
+    if key == "prefs.lang" || key == "prefs.clock" {
+        apply_language();
+        let number = |key: &str| PREFS.with(|prefs| prefs.borrow().get(key).and_then(|value| value.as_u64()).unwrap_or(0));
+        log::info(&format!("Language: {}, clock: {}.", number("prefs.lang"), number("prefs.clock")));
+        let _ = with_all(|ui| ui.redraw());
+        dump();
+    }
     if key.starts_with("behaviour.") && key != "behaviour.hide" {
         log::info(&format!("Behaviour: {:?}.", behaviour()));
     }
@@ -629,6 +636,46 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
 
 /// The dock's look as the Dock page set it: what is not set (or not understood) stays as
 /// it was before the page existed.
+/// The language and the clock's hours as the Preferences page set them.
+fn apply_language() {
+    let number = |key: &str| PREFS.with(|prefs| prefs.borrow().get(key).and_then(|value| value.as_u64()).unwrap_or(0));
+    crate::words::set_language(number("prefs.lang") as u8);
+    crate::clock::set_hours(number("prefs.clock") as u8);
+}
+
+/// "Ayarları sıfırla" on the Preferences page: every setting back to how it was the first
+/// time, and the dock drawn that way. Pins, the GitHub key, starting with Windows and the
+/// shortcuts are not settings and stay.
+pub fn reset_prefs() {
+    let window = HWND(DOCK_WINDOW.load(Ordering::SeqCst) as _);
+    let count = PREFS.with(|prefs| {
+        let mut prefs = prefs.borrow_mut();
+        let count = prefs.len();
+        prefs.clear();
+        count
+    });
+    SAVE_PENDING.store(true, Ordering::SeqCst);
+    unsafe {
+        SetTimer(Some(window), SAVE_TIMER, 500, None);
+    }
+    if CLAUDE_SAVED.load(Ordering::SeqCst) {
+        toggle_claude(window);
+    }
+    apply_language();
+    apply_look(window);
+    apply_hiding(window);
+    watch_paint(window);
+    apply_widgets();
+    if github_on() != with_main(|ui| ui.github().is_some()).unwrap_or(false) {
+        apply_github(window);
+    }
+    mirrors::sync();
+    mirrors::restyle();
+    let _ = with_all(|ui| ui.redraw());
+    refresh();
+    log::info(&format!("Settings reset ({count} were set)."));
+}
+
 /// Whether Windows' own "Animation effects" setting is on.
 fn windows_animates() -> bool {
     let mut on = windows::core::BOOL(1);
@@ -1866,6 +1913,7 @@ pub fn run() -> i32 {
             crate::system::start(window, MESSAGE_SYSTEM_CHANGED);
             PINS.with(|pins| *pins.borrow_mut() = load_pins());
             // Before the bar is first drawn, so that it comes up looking as set.
+            apply_language();
             let look = look();
             if look != Look::default() {
                 log::info(&format!("Dock look: {look:?}."));

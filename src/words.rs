@@ -1,10 +1,34 @@
-//! The few words the dock itself shows, in Turkish or English after the Windows display language.
+//! The few words the dock itself shows, in Turkish or English: after the Windows display
+//! language, or as chosen on the Preferences page.
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use windows::core::{w, PCWSTR};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
+/// The Preferences page's language: 0 as Windows, 1 Turkish, 2 English.
+static CHOICE: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_language(choice: u8) {
+    CHOICE.store(choice.min(2), Ordering::SeqCst);
+}
+
 fn turkish() -> bool {
-    // The low ten bits are the language; 0x1F is Turkish.
-    unsafe { GetUserDefaultUILanguage() & 0x3FF == 0x1F }
+    match CHOICE.load(Ordering::SeqCst) {
+        1 => true,
+        2 => false,
+        // The low ten bits are the language; 0x1F is Turkish.
+        _ => unsafe { GetUserDefaultUILanguage() & 0x3FF == 0x1F },
+    }
+}
+
+/// The locale dates and times are written in: the user's own, unless a language was chosen.
+pub fn locale() -> PCWSTR {
+    match CHOICE.load(Ordering::SeqCst) {
+        1 => w!("tr-TR"),
+        2 => w!("en-US"),
+        _ => PCWSTR::null(),
+    }
 }
 
 pub fn start() -> &'static str {
