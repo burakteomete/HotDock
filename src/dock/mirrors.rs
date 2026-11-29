@@ -104,6 +104,11 @@ fn wanted(screen: &RECT) -> bool {
 /// Brings the copies in line with the screens and the Screens page: a copy for every other
 /// screen the dock is on for, none for the rest.
 pub(super) fn sync() {
+    // HotDock stands aside: no docks anywhere.
+    if STEPPED_ASIDE.load(Ordering::SeqCst) {
+        remove_all();
+        return;
+    }
     let screens: Vec<(HMONITOR, RECT)> = other_screens().into_iter().filter(|(_, screen)| wanted(screen)).collect();
     let mut gone = Vec::new();
     MIRRORS.with(|mirrors| {

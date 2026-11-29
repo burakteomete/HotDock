@@ -23,7 +23,7 @@ const DEFAULTS = {
   "dock.tint": "#1C1C20", "themes.glass": 0, "themes.accent": 0, "themes.custom": "", "dock.dotCustom": "", "widgets.media.colourCustom": "",
   "apps.on": true, "apps.rest": 0, "apps.restBar": "#1C1C20", "apps.restBack": "#1C1C20", "apps.list": [],
   "prefs.lang": 0, "prefs.clock": 0,
-  "home.enabled": true,
+
   "dock.size": 1, "dock.attached": true, "dock.glass": 50, "dock.tiles": 12, "dock.corner": 20, "dock.dot": "orange", "dock.dotOpacity": 100,
   "dock.sepLeft": true, "dock.sepRight": true,
   "widgets.dock": ["sep:1", "media", "claude", "apps", "system", "sep:2", "tray", "status", "clock"],
@@ -170,14 +170,20 @@ function draw() {
 
 // ---------------------------------------------------------------- Ana sayfa
 
+// A shortcut HotDock makes for itself (to the program as it is now), or takes away.
+function shortcutRow(place, title) {
+  const has = !!(F.shortcuts || {})[place];
+  return `<div class="r"><div class="t">${title}</div><button class="btn" data-shortcut="${place}">${has ? "Kaldır" : "Oluştur"}</button></div>`;
+}
 function drawHome() {
+  const on = F.enabled !== false;
   return `
 <section class="hero"><img src="flame.png" alt="">
-<div style="flex: 1; min-width: 0"><div class="title">${S["home.enabled"] ? "HotDock açık" : "HotDock kapalı"}</div><div class="text">${S["home.enabled"] ? "Windows görev çubuğunun yerinde. Kapatırsan görev çubuğu ve tepsi hemen geri gelir." : "Windows görev çubuğu geri geldi. Bu pencereyi kapatınca HotDock da kapanır."}</div></div>
-<button class="sw big warm" role="switch" aria-checked="${!!S["home.enabled"]}" data-sw="home.enabled" aria-label="HotDock"><span></span></button></section>
+<div style="flex: 1; min-width: 0"><div class="title">${on ? "HotDock açık" : "HotDock kapalı"}</div><div class="text">${on ? "Windows görev çubuğunun yerinde. Kapatırsan görev çubuğu ve tepsi hemen geri gelir." : "Windows görev çubuğu geri geldi. Bu pencereyi kapatınca HotDock da kapanır."}</div></div>
+<button class="sw big warm" role="switch" aria-checked="${on}" data-enabled aria-label="HotDock"><span></span></button></section>
 ${card(`<div class="r"><div class="t">Windows ile başlat<div class="d">Oturum açınca HotDock kendiliğinden gelir.</div></div><button class="sw warm" role="switch" aria-checked="${!!F.startup}" data-startup aria-label="Windows ile başlat"><span></span></button></div>
-<div class="r"><div class="t">Masaüstü kısayolu</div><button class="btn">Oluştur</button></div>
-<div class="r"><div class="t">Başlat menüsü kısayolu</div><button class="btn">Oluştur</button></div>`)}
+${shortcutRow("desktop", "Masaüstü kısayolu")}
+${shortcutRow("start", "Başlat menüsü kısayolu")}`)}
 <div class="tiles">
 <a class="tile" href="#widgets-dock"><b>Widget'ları düzenle</b><span>Ekle, kaldır, sırala; her birinin ayarları.</span></a>
 <a class="tile" href="#dock"><b>Dock'un görünümü</b><span>Boyut, cam, karolar, ayraçlar.</span></a>
@@ -582,6 +588,19 @@ document.addEventListener("click", (event) => {
     return draw();
   }
   // Where Windows keeps it, not a setting: the dock answers with the new state.
+  // HotDock on or off: the dock steps aside (the Windows taskbar comes back) or takes over.
+  if ((el = on("[data-enabled]"))) {
+    F.enabled = F.enabled === false;
+    send("set", { key: "home.enabled", value: F.enabled });
+    return draw();
+  }
+  if ((el = on("[data-shortcut]"))) {
+    const place = el.dataset.shortcut;
+    const has = !!(F.shortcuts || {})[place];
+    F.shortcuts = Object.assign({}, F.shortcuts, { [place]: !has });
+    send("set", { key: "home.shortcut." + place, value: !has });
+    return draw();
+  }
   if ((el = on("[data-startup]"))) {
     F.startup = !F.startup;
     send("set", { key: "home.startup", value: F.startup });

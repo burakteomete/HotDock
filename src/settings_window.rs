@@ -164,6 +164,16 @@ pub fn close() {
     log::info("Settings window closed.");
 }
 
+/// The user closed the window (its ×, Esc, Alt+F4). With HotDock turned off on the Home
+/// page, that ends HotDock: the window was all that was left of it.
+fn closed_by_user() {
+    close();
+    if crate::dock::stepped_aside() {
+        log::info("Settings closed while HotDock stood aside: HotDock ends.");
+        crate::dock::quit();
+    }
+}
+
 fn environment_ready(window: HWND, environment: ICoreWebView2Environment) {
     // Closed meanwhile (or another window since): nothing to do.
     let ours = HOST.with(|host| host.borrow().as_ref().is_some_and(|host| host.window == window));
@@ -289,7 +299,7 @@ fn arrived(window: HWND, text: &str) {
         "minimize" => unsafe {
             let _ = ShowWindow(window, SW_MINIMIZE);
         },
-        "close" => close(),
+        "close" => closed_by_user(),
         "open" => {
             // Only HotDock's own pages on GitHub; the page cannot send the user elsewhere.
             let url = message["url"].as_str().unwrap_or("");
@@ -331,7 +341,12 @@ fn facts() -> serde_json::Value {
     serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "screens": screens(), "apps": apps, "gpu": gpu, "claude": claude,
         "github": { "state": github, "login": login, "key": crate::github::has_key() },
-        "startup": crate::startup::enabled()
+        "startup": crate::startup::enabled(),
+        "enabled": !crate::dock::stepped_aside(),
+        "shortcuts": {
+            "desktop": crate::startup::has_shortcut(crate::startup::Place::Desktop),
+            "start": crate::startup::has_shortcut(crate::startup::Place::StartMenu)
+        }
     })
 }
 
@@ -686,7 +701,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             LRESULT(0)
         }
         WM_CLOSE => {
-            close();
+            closed_by_user();
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },

@@ -1,6 +1,7 @@
-//! "Start with Windows": a value under the user's own Run key, the way Windows itself
-//! lists programs that start when you sign in (Task Manager's Startup apps shows it).
-//! Nothing is written until the user turns the switch on in Settings.
+//! Where HotDock can be started from: "Start with Windows" (a value under the user's own
+//! Run key, the way Windows itself lists programs that start when you sign in; Task
+//! Manager's Startup apps shows it), and shortcuts on the desktop and in the Start menu.
+//! Nothing is written until the user asks for it in Settings.
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS};
@@ -149,4 +150,66 @@ pub fn related_entries() -> Vec<(String, String, String)> {
         }
     }
     found
+}
+
+/// Where a shortcut to HotDock can go.
+#[derive(Clone, Copy, Debug)]
+pub enum Place {
+    Desktop,
+    StartMenu,
+}
+
+/// The shortcut's file: "HotDock.lnk" on the desktop or among the Start menu's programs.
+pub fn shortcut_path(place: Place) -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{SHGetKnownFolderPath, FOLDERID_Desktop, FOLDERID_Programs, KF_FLAG_DEFAULT};
+    let folder = match place {
+        Place::Desktop => FOLDERID_Desktop,
+        Place::StartMenu => FOLDERID_Programs,
+    };
+    unsafe {
+        let found = SHGetKnownFolderPath(&folder, KF_FLAG_DEFAULT, None).ok()?;
+        let path = found.to_string().ok();
+        CoTaskMemFree(Some(found.0 as *const _));
+        Some(std::path::PathBuf::from(path?).join("HotDock.lnk"))
+    }
+}
+
+pub fn has_shortcut(place: Place) -> bool {
+    shortcut_path(place).is_some_and(|path| path.is_file())
+}
+
+/// Makes the shortcut (to this program, wherever it is now) or takes it away.
+pub fn set_shortcut(place: Place, on: bool) -> bool {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    let Some(path) = shortcut_path(place) else {
+        return false;
+    };
+    if !on {
+        let removed = !path.exists() || std::fs::remove_file(&path).is_ok();
+        crate::log::info(&format!("Shortcut ({place:?}) {}.", if removed { "removed" } else { "could not be removed" }));
+        return removed;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let made = unsafe {
+        (|| -> windows::core::Result<()> {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(&HSTRING::from(exe.as_os_str()))?;
+            if let Some(folder) = exe.parent() {
+                link.SetWorkingDirectory(&HSTRING::from(folder.as_os_str()))?;
+            }
+            link.SetDescription(&HSTRING::from("HotDock"))?;
+            link.SetIconLocation(&HSTRING::from(exe.as_os_str()), 0)?;
+            link.cast::<IPersistFile>()?.Save(&HSTRING::from(path.as_os_str()), true)
+        })()
+    };
+    match &made {
+        Ok(()) => crate::log::info(&format!("Shortcut ({place:?}) made.")),
+        Err(e) => crate::log::warn(&format!("Shortcut ({place:?}) could not be made: {e}")),
+    }
+    made.is_ok()
 }

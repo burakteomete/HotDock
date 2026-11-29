@@ -560,6 +560,26 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
     }
     // Kept where Windows looks for it, not in the settings file; the page is told how it
     // came out.
+    if key == "home.enabled" {
+        if value.as_bool().unwrap_or(true) {
+            if stepped_aside() {
+                match step_in(window) {
+                    Ok(()) => log::info("HotDock stepped in again: taskbar taken over."),
+                    Err(e) => log::error(&format!("taskbar left alone: {e}")),
+                }
+            }
+        } else {
+            step_aside(window);
+        }
+        crate::settings_window::refresh();
+        return;
+    }
+    if let Some(which) = key.strip_prefix("home.shortcut.") {
+        let place = if which == "desktop" { crate::startup::Place::Desktop } else { crate::startup::Place::StartMenu };
+        crate::startup::set_shortcut(place, value.as_bool().unwrap_or(false));
+        crate::settings_window::refresh();
+        return;
+    }
     if key == "home.startup" {
         crate::startup::set(value.as_bool().unwrap_or(false));
         crate::settings_window::refresh();
@@ -788,6 +808,9 @@ const STRIP_DIP: i32 = 2;
 /// The hiding mode changed (or the dock started): start or stop looking, bring the bar back
 /// if hiding is off, and keep the strip of the screen that goes with the mode.
 fn apply_hiding(window: HWND) {
+    if STEPPED_ASIDE.load(Ordering::SeqCst) {
+        return;
+    }
     let mode = hide_mode();
     unsafe {
         if mode == 0 {
@@ -1041,6 +1064,9 @@ fn apply_paint() {
 
 /// App colours were turned on or off, or their settings changed.
 fn watch_paint(window: HWND) {
+    if STEPPED_ASIDE.load(Ordering::SeqCst) {
+        return;
+    }
     unsafe {
         if paint_on() {
             SetTimer(Some(window), PAINT_TIMER, PAINT_CHECK_MS, None);
@@ -1607,6 +1633,9 @@ static WANTING: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new())
 static CLEAN_EXIT_EVENT: AtomicIsize = AtomicIsize::new(0);
 static APPBAR_REGISTERED: AtomicBool = AtomicBool::new(false);
 static CLEANED_UP: AtomicBool = AtomicBool::new(false);
+/// "HotDock kapalı" on the Home page: the Windows taskbar is back and the dock is out of
+/// sight, until the switch is turned on again or the settings window closes.
+static STEPPED_ASIDE: AtomicBool = AtomicBool::new(false);
 static POSITIONING: AtomicBool = AtomicBool::new(false);
 static SHOW_HOOK: AtomicIsize = AtomicIsize::new(0);
 static DOCK_WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -1637,7 +1666,7 @@ unsafe extern "system" fn explorer_showed(
     _time: u32,
 ) {
     // Object 0 is the window itself (not a part inside it).
-    if object == 0 && !CLEANED_UP.load(Ordering::SeqCst) {
+    if object == 0 && !CLEANED_UP.load(Ordering::SeqCst) && !STEPPED_ASIDE.load(Ordering::SeqCst) {
         if let Some(tray) = taskbar::as_tray(window) {
             taskbar::hide_again(tray, "show event");
             taskbar_unsettled();
@@ -1669,6 +1698,87 @@ fn stop_watching_explorer() {
     if hook != 0 {
         unsafe {
             let _ = UnhookWinEvent(HWINEVENTHOOK(hook as _));
+        }
+    }
+}
+
+/// Takes the taskbar over and puts the dock in its place: at start, and when the Home
+/// page's switch is turned on again.
+fn step_in(window: HWND) -> Result<(), String> {
+    taskbar::take_over()?;
+    STEPPED_ASIDE.store(false, Ordering::SeqCst);
+    unsafe {
+        let _ = ShowWindow(window, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE);
+    }
+    watch_explorer();
+    taskbar_unsettled();
+    register_appbar(window);
+    position(window);
+    watch_paint(window);
+    // The docks on the other screens.
+    mirrors::sync();
+    refresh();
+    // A hiding mode starts looking now; the strip of the screen above already went with it.
+    if hide_mode() != 0 {
+        unsafe {
+            SetTimer(Some(window), HIDE_TIMER, HIDE_CHECK_MS, None);
+        }
+        log::info(&format!("Hiding: {}.", ["off", "smart", "always"][hide_mode() as usize]));
+    }
+    // The notification area: from here on apps hand their icons to the dock.
+    let mut place = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(window, &mut place);
+    }
+    if tray::create(window, MESSAGE_TRAY_CHANGED, place) {
+        unsafe {
+            SetTimer(Some(window), TRAY_TIMER, 500, None);
+        }
+    }
+    unsafe {
+        SetTimer(Some(window), KEEP_HIDDEN_TIMER, 2000, None);
+    }
+    Ok(())
+}
+
+/// "HotDock kapalı": the Windows taskbar and its notification area come back, the dock and
+/// the docks on other screens go out of sight and give their strips of the screen back.
+/// The process stays (the settings window is open); closing that window ends HotDock.
+fn step_aside(window: HWND) {
+    if STEPPED_ASIDE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    stop_watching_explorer();
+    dismiss();
+    crate::menu::hide();
+    crate::traypanel::hide();
+    unsafe {
+        for timer in [KEEP_HIDDEN_TIMER, UNSETTLED_TIMER, PANEL_TIMER, TRAY_TIMER, HIDE_TIMER, REVEAL_TIMER, SHRINK_TIMER, PAINT_TIMER] {
+            let _ = KillTimer(Some(window), timer);
+        }
+        if APPBAR_REGISTERED.swap(false, Ordering::SeqCst) {
+            let mut data = appbar_data(window);
+            tray::aside(|| SHAppBarMessage(ABM_REMOVE, &mut data));
+        }
+        mirrors::remove_all();
+        let _ = ShowWindow(window, windows::Win32::UI::WindowsAndMessaging::SW_HIDE);
+    }
+    panels::restore_moved();
+    tray::close();
+    taskbar::restore();
+    log::info("HotDock stepped aside: the Windows taskbar is back.");
+}
+
+pub fn stepped_aside() -> bool {
+    STEPPED_ASIDE.load(Ordering::SeqCst)
+}
+
+/// Ends HotDock (as its menu's "HotDock'u kapat" does).
+pub fn quit() {
+    let window = DOCK_WINDOW.load(Ordering::SeqCst);
+    if window != 0 {
+        unsafe {
+            let _ = DestroyWindow(HWND(window as _));
         }
     }
 }
@@ -1780,38 +1890,12 @@ pub fn run() -> i32 {
         Ok(clean_exit) => CLEAN_EXIT_EVENT.store(clean_exit, Ordering::SeqCst),
         Err(e) => log::error(&format!("watchdog could not be started: {e}")),
     }
-    if let Err(e) = taskbar::take_over() {
+    if let Err(e) = step_in(window) {
         log::error(&format!("taskbar left alone: {e}"));
         watchdog::mark_clean_exit(CLEAN_EXIT_EVENT.load(Ordering::SeqCst));
         return 1;
     }
-    watch_explorer();
-    taskbar_unsettled();
-    register_appbar(window);
-    position(window);
-    watch_paint(window);
-    // The docks on the other screens.
-    mirrors::sync();
-    refresh();
-    // A hiding mode starts looking now; the strip of the screen above already went with it.
-    if hide_mode() != 0 {
-        unsafe {
-            SetTimer(Some(window), HIDE_TIMER, HIDE_CHECK_MS, None);
-        }
-        log::info(&format!("Hiding: {}.", ["off", "smart", "always"][hide_mode() as usize]));
-    }
-    // The notification area: from here on apps hand their icons to the dock.
-    let mut place = RECT::default();
     unsafe {
-        let _ = GetWindowRect(window, &mut place);
-    }
-    if tray::create(window, MESSAGE_TRAY_CHANGED, place) {
-        unsafe {
-            SetTimer(Some(window), TRAY_TIMER, 500, None);
-        }
-    }
-    unsafe {
-        SetTimer(Some(window), KEEP_HIDDEN_TIMER, 2000, None);
         SetTimer(Some(window), CLOCK_TIMER, crate::clock::until_next_minute(), None);
     }
     instance::listen(instance::EXIT_EVENT, window, MESSAGE_EXIT);
@@ -1931,6 +2015,9 @@ static LAST_STRIP: AtomicI32 = AtomicI32::new(0);
 
 /// Puts the bar in its place and reserves that strip of the screen.
 fn position(window: HWND) {
+    if STEPPED_ASIDE.load(Ordering::SeqCst) {
+        return;
+    }
     if POSITIONING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -2322,6 +2409,10 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
             refresh();
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == KEEP_HIDDEN_TIMER && STEPPED_ASIDE.load(Ordering::SeqCst) => {
+            let _ = KillTimer(Some(window), KEEP_HIDDEN_TIMER);
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == KEEP_HIDDEN_TIMER => {
             taskbar::keep_hidden();
             tray::prune();
@@ -2488,6 +2579,10 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
         }
         _ => {
             let created = TASKBAR_CREATED.load(Ordering::SeqCst);
+            if created != 0 && message == created && STEPPED_ASIDE.load(Ordering::SeqCst) {
+                // Explorer restarted while HotDock stands aside: its taskbar is the one in use.
+                return LRESULT(0);
+            }
             if created != 0 && message == created {
                 // Explorer restarted: its new taskbar is visible and our registration is gone.
                 log::info("Explorer restarted; taking the taskbar over again.");

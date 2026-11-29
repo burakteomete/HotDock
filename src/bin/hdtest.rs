@@ -958,6 +958,34 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             .unwrap_or_default();
         startup_test["others"] = json!({ "run": entries, "startupFolder": shortcuts, "tasks": tasks });
         scene["startup"] = startup_test;
+        // "HotDock" off on the Home page: the Windows taskbar comes back with its full work
+        // area and the dock goes out of sight; on again, the dock takes over as before.
+        let dock_shown = || unsafe { FindWindowW(w!("HotDockBar"), None).ok().is_some_and(|dock| IsWindowVisible(dock).as_bool()) };
+        let before = probe::take();
+        let big = (rect.left + (1036.0 * scale) as i32, rect.top + (138.0 * scale) as i32);
+        click(big.0, big.1);
+        let aside = wait_until(4000, || taskbar::is_visible() && !dock_shown() && probe::take().work_area != before.work_area);
+        let aside_area = probe::take().work_area;
+        sleep(300);
+        click(big.0, big.1);
+        let back = wait_until(5000, || !taskbar::is_visible() && dock_shown() && probe::take().work_area == before.work_area);
+        run.check("settings", "turning HotDock off on the Home page did not bring the Windows taskbar back", aside.is_some());
+        run.check("settings", "turning HotDock on again did not take the taskbar over as before", back.is_some());
+        scene["onOff"] = json!({ "asideAfterMs": aside, "asideWorkArea": aside_area, "backAfterMs": back, "workArea": before.work_area });
+        sleep(500);
+        // A Start menu shortcut, made from the Home page and taken away again (only when
+        // the user has none: theirs stays as it is).
+        if let Some(link) = hotdock::startup::shortcut_path(hotdock::startup::Place::StartMenu).filter(|link| !link.exists()) {
+            let button = (rect.left + (1037.0 * scale) as i32, rect.top + (363.0 * scale) as i32);
+            click(button.0, button.1);
+            let made = wait_until(3000, || link.is_file());
+            sleep(300);
+            click(button.0, button.1);
+            let gone = wait_until(3000, || !link.exists());
+            run.check("settings", "the Home page did not make a Start menu shortcut", made.is_some());
+            run.check("settings", "the Start menu shortcut could not be taken away again", gone.is_some());
+            scene["shortcut"] = json!({ "madeAfterMs": made, "goneAfterMs": gone });
+        }
         // The mouse reaches the page: a click on "Dock" in the side menu opens that page.
         click(rect.left + (73.0 * scale) as i32, rect.top + (203.0 * scale) as i32);
         let dock_page = wait_until(3000, || logged("Settings page shown: dock").is_some());
