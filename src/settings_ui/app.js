@@ -141,7 +141,8 @@ function draw() {
   document.body.classList.toggle("still", S["behaviour.motion"] === false);
   const page = current();
   const info = PAGES[page];
-  document.title = `HotDock ayarları: ${info.title}`;
+  document.documentElement.lang = english() ? "en" : "tr";
+  document.title = english() ? `HotDock settings: ${inEnglish(info.title)}` : `HotDock ayarları: ${info.title}`;
   document.getElementById("title").textContent = info.title;
   drawSide();
   const content = document.getElementById("content");
@@ -166,6 +167,7 @@ function draw() {
   if (again) again.focus({ preventScroll: true });
   const field = typing && document.getElementById("githubkey");
   if (field) field.value = typing;
+  translate(document.body);
 }
 
 // ---------------------------------------------------------------- Ana sayfa
@@ -560,7 +562,7 @@ function galleryCards() {
   const list = onDock();
   const all = Object.entries(WIDGETS).filter(([, w]) => !w.fixed).map(([id, w]) => ({ id, cat: w.cat, name: w.name, short: w.short, p: w.previews[0], soon: false }))
     .concat(SOON.map((w) => ({ id: w.id, cat: w.cat, name: w.name, short: w.short, p: ["", w.width, "", "transparent", w.line1, w.line2, ""], soon: true })));
-  return all.filter((w) => (ui.cat === "all" || w.cat === ui.cat) && (!q || w.name.toLocaleLowerCase("tr").includes(q))).map((w) => {
+  return all.filter((w) => (ui.cat === "all" || w.cat === ui.cat) && (!q || w.name.toLocaleLowerCase("tr").includes(q) || inEnglish(w.name).toLowerCase().includes(q))).map((w) => {
     const on = list.includes(w.id);
     const label = w.soon ? "Yakında" : on ? "Dock'ta" : "Ekle";
     const [, width, iconText, iconBg, line1, line2] = w.p;
@@ -703,19 +705,1314 @@ document.addEventListener("input", (event) => {
     const key = t.dataset.range;
     S[key] = Number(t.value);
     const shown = document.querySelector(`[data-shown="${key}"]`);
-    if (shown) shown.textContent = key === "dock.corner" ? t.value : "%" + t.value;
+    if (shown) shown.textContent = key === "dock.corner" ? t.value : say("%" + t.value);
     const bar = document.getElementById("dockbar");
     if (bar && key === "dock.glass") bar.style.background = glassColour(S["dock.tint"], S[key]);
   }
   if (t.matches("[data-gallery-search]")) {
     ui.query = t.value;
-    document.getElementById("ggrid").innerHTML = galleryCards();
+    const grid = document.getElementById("ggrid");
+    grid.innerHTML = galleryCards();
+    translate(grid);
   }
 });
 document.addEventListener("change", (event) => {
   const t = event.target;
   if (t.matches("[data-range]")) return set(t.dataset.range, Number(t.value));
 });
+
+// ---------------------------------------------------------------- English
+
+// The pages are written in Turkish; in English (Preferences → Dil, or Windows in English
+// with "Windows'a uy"), what they show is put into English after each drawing: every text
+// and label found in this list, and the few that carry numbers or names by pattern.
+// Anything else (app names, the GPU's name, codes) stays as it is.
+const EN_WORDS = new Map([
+[
+"+ Uygulama ekle",
+"+ Add app"
+],
+[
+"12 saat",
+"12-hour"
+],
+[
+"24 saat",
+"24-hour"
+],
+[
+"7 küçük yardımcı kitaplık",
+"7 small helper libraries"
+],
+[
+"75 °C turuncu · 90 °C kırmızı",
+"75 °C orange · 90 °C red"
+],
+[
+"Akıllı",
+"Smart"
+],
+[
+"Akıllı gizleme açıkken uygulama renkleri kullanılamaz: pencere ekranı doldurunca dock zaten çekilir.",
+"App colours can't be used with smart hiding: when a window fills the screen, the dock steps away anyway."
+],
+[
+"Altta boşluk kalmaz, ekran tarafındaki köşeler düz olur.",
+"No gap at the bottom; the corners on the screen's edge are square."
+],
+[
+"Ana ekran",
+"Main screen"
+],
+[
+"Ana ekranda dock hep açık. Kapatmak için Ana sayfa'daki büyük anahtarı kullan.",
+"The main screen always has the dock. To turn it off, use the big switch on Home."
+],
+[
+"Ana ekranın dock'unun aynısı.",
+"The same as the main screen's dock."
+],
+[
+"Ana sayfa",
+"Home"
+],
+[
+"Anahtar bu bilgisayarda Windows'un şifrelemesiyle saklanır; ayar dosyasına ve log'a yazılmaz.",
+"The key is kept on this computer, encrypted by Windows; it never goes into the settings file or the log."
+],
+[
+"Anahtar reddedildi; yenisini yapıştır",
+"Key rejected; paste a new one"
+],
+[
+"Anahtarı buraya yapıştırıp Kaydet'e bas.",
+"Paste the key here and press Save."
+],
+[
+"Anahtarı kaldır",
+"Remove key"
+],
+[
+"Animasyonlar",
+"Animations"
+],
+[
+"Anlık indirme ve yükleme hızı.",
+"Download and upload speed right now."
+],
+[
+"Anında",
+"At once"
+],
+[
+"Araçlar",
+"Tools"
+],
+[
+"Arka",
+"Back"
+],
+[
+"Ayarlar",
+"Settings"
+],
+[
+"Ayarlar dosyası",
+"Settings file"
+],
+[
+"Ayarlar yüklendi.",
+"Settings loaded."
+],
+[
+"Ayarlar'daki seçili öğeler, seçim düğmeleri, kaydırıcılar ve odak halkası.",
+"Selected items, choice buttons, sliders and the focus ring in Settings."
+],
+[
+"Ayarlarda ara",
+"Search settings"
+],
+[
+"Ayarları sıfırla",
+"Reset settings"
+],
+[
+"Aynı galeri dock'a sağ tıklayıp \"Widget'lar…\" deyince de açılır. Eklenen widget'ın ayarları Dock'takiler'de.",
+"The same gallery opens from the dock's right-click menu, \"Widgets…\". An added widget's settings are under On the dock."
+],
+[
+"Ayraç",
+"Separator"
+],
+[
+"Ayraç ekle",
+"Add separator"
+],
+[
+"Ayraçlar",
+"Separators"
+],
+[
+"Aç",
+"Open"
+],
+[
+"Açık",
+"On"
+],
+[
+"Açık kaynak lisanslar",
+"Open source licences"
+],
+[
+"Açık tema yakında",
+"Light theme soon"
+],
+[
+"Açık uygulama noktası",
+"Running app dot"
+],
+[
+"Açık uygulama noktası rengi",
+"Running app dot colour"
+],
+[
+"Açık uygulamanın pencereleri küçük resim olarak görünür.",
+"A running app's windows show as thumbnails."
+],
+[
+"Ağ hızı",
+"Network speed"
+],
+[
+"Ağ ve ses",
+"Network and sound"
+],
+[
+"Bağlanamadı",
+"Couldn't connect"
+],
+[
+"Bağlantı ve ses düzeyi. Tıklayınca Windows'un hızlı ayarları açılır.",
+"Connection and volume. A click opens Windows' quick settings."
+],
+[
+"Bağlantı ve ses; tekerlekle ses ayarı.",
+"Connection and sound; the wheel sets the volume."
+],
+[
+"Bağlanıyor",
+"Connecting"
+],
+[
+"Bağlanıyor…",
+"Connecting…"
+],
+[
+"Bağlı değil",
+"Not connected"
+],
+[
+"bağlı değil",
+"not connected"
+],
+[
+"Bağlı kulaklık ve farenin pili.",
+"Battery of connected headphones and mouse."
+],
+[
+"Başka bir renk seç",
+"Choose another colour"
+],
+[
+"Başlat menüsü kısayolu",
+"Start menu shortcut"
+],
+[
+"Bekleme",
+"Wait"
+],
+[
+"Berrak",
+"Clear"
+],
+[
+"Beyaz",
+"White"
+],
+[
+"Bildirim alanındaki simgeler, oka tıklayınca.",
+"Notification area icons, behind the arrow."
+],
+[
+"Bildirim alanındaki simgeler. Oka tıklayınca panel açılır.",
+"Notification area icons. A click on the arrow opens the panel."
+],
+[
+"Bir ekran bağlayınca dock orada kendiliğinden belirir.",
+"Plug in a screen and the dock appears there on its own."
+],
+[
+"Bir pencere dock'a değince dock aşağı çekilir. Fareyi ekranın altına götürünce geri gelir.",
+"When a window touches the dock, the dock slides down. Move the pointer to the bottom of the screen and it comes back."
+],
+[
+"Bir pencere ekranı doldurunca dock o uygulamanın rengine bürünür.",
+"When a window fills the screen, the dock takes on that app's colour."
+],
+[
+"Bir pencere ekranı doldurunca dock onun rengini alır.",
+"When a window fills the screen, the dock takes its colour."
+],
+[
+"Bluetooth pil",
+"Bluetooth battery"
+],
+[
+"Boyut",
+"Size"
+],
+[
+"Boyut, cam, karolar, ayraçlar.",
+"Size, glass, tiles, separators."
+],
+[
+"Boş alan",
+"Free space"
+],
+[
+"Bu dosya okunamadı; HotDock ayarları dosyası mı?",
+"This file couldn't be read; is it a HotDock settings file?"
+],
+[
+"Bu ekranda dock",
+"Dock on this screen"
+],
+[
+"Bu modda uygulama renkleri kapanır: pencere ekranı doldurunca dock zaten çekilir.",
+"App colours are off in this mode: when a window fills the screen, the dock steps away anyway."
+],
+[
+"Bugünü ve daha geniş ızgarayı gösterir.",
+"Shows today and a wider grid."
+],
+[
+"Buzlu",
+"Frosted"
+],
+[
+"Büyük",
+"Large"
+],
+[
+"CPU ve RAM çubuklarını gösterir.",
+"Shows the CPU and RAM bars."
+],
+[
+"Cam",
+"Glass"
+],
+[
+"Cam koyuluğu",
+"Glass darkness"
+],
+[
+"Claude Code oturum ve haftalık kullanım. Yalnızca okur.",
+"Claude Code session and weekly usage. Read only."
+],
+[
+"Claude Code'daki oturum ve haftalık kullanımın. Dar hâlde oturum ve kalan süre; üstüne gelince haftalık da görünür.",
+"Your session and weekly usage in Claude Code. Narrow, the session and time left; on hover, the week too."
+],
+[
+"Claude Code'u aç",
+"Open Claude Code"
+],
+[
+"Claude Code'un bu bilgisayardaki girişini yalnızca okur: yenilemez, hiçbir şey yazmaz. İnternette yalnızca api.anthropic.com ile konuşur. Varsayılan kapalı.",
+"Only reads Claude Code's sign-in on this computer: never refreshes it, never writes anything. On the internet it talks only to api.anthropic.com. Off by default."
+],
+[
+"Claude kullanımı",
+"Claude usage"
+],
+[
+"Daralma gecikmesi",
+"Narrowing delay"
+],
+[
+"Davranış",
+"Behaviour"
+],
+[
+"Davranış'ta değiştir",
+"Change in Behaviour"
+],
+[
+"Depolama",
+"Storage"
+],
+[
+"Dil",
+"Language"
+],
+[
+"Dil ve biçim",
+"Language and format"
+],
+[
+"Disklerdeki boş alan.",
+"Free space on your drives."
+],
+[
+"Diğer ekranlardaki dock",
+"Docks on other screens"
+],
+[
+"Dock aşağıdaki renklere bürünür.",
+"The dock takes on the colours below."
+],
+[
+"Dock gizli durur. Fareyi ekranın altına götürünce gelir.",
+"The dock stays hidden. Move the pointer to the bottom of the screen and it comes."
+],
+[
+"Dock hep görünür; ekranı dolduran pencereler dock'un üstünde biter.",
+"The dock is always visible; windows that fill the screen end above it."
+],
+[
+"Dock her zamanki camıyla kalır.",
+"The dock keeps its usual glass."
+],
+[
+"Dock'ta",
+"On the dock"
+],
+[
+"Dock'ta, soldan sağa",
+"On the dock, left to right"
+],
+[
+"Dock'taki widget'lar",
+"Widgets on the dock"
+],
+[
+"Dock'takiler",
+"On the dock"
+],
+[
+"Dock'tan kaldır",
+"Remove from dock"
+],
+[
+"Dock'u kilitle",
+"Lock the dock"
+],
+[
+"Dock'un arkası yumuşakça bulanıklaşır.",
+"What's behind the dock is softly blurred."
+],
+[
+"Dock'un arkası bulanıklaşmadan, olduğu gibi görünür.",
+"What's behind the dock shows as it is, not blurred."
+],
+[
+"Dock'un görünümü",
+"The dock's look"
+],
+[
+"Dock: barın boş yerleri · Arka: dock'un arkası",
+"Dock: the bar's empty parts · Back: behind the dock"
+],
+[
+"Dosya seç…",
+"Choose file…"
+],
+[
+"Dosya yazılamadı.",
+"The file couldn't be written."
+],
+[
+"Doygunluk ve parlaklık (oklarla)",
+"Saturation and brightness (arrow keys)"
+],
+[
+"Düzenle",
+"Edit"
+],
+[
+"Dışa aktar",
+"Export"
+],
+[
+"Ekle",
+"Add"
+],
+[
+"Ekle, kaldır, sırala; her birinin ayarları.",
+"Add, remove, reorder; each one's settings."
+],
+[
+"Ekran",
+"Screen"
+],
+[
+"Ekran düzeni",
+"Screen layout"
+],
+[
+"Ekran eklenince, çıkarılınca ya da çözünürlük değişince dock kendiliğinden yeniden yerleşir. Windows görev çubuğu dock'un olduğu her ekranda gizli kalır.",
+"When a screen is added, removed or changes resolution, the dock rearranges itself. The Windows taskbar stays hidden on every screen with a dock."
+],
+[
+"Ekran kartı",
+"Graphics card"
+],
+[
+"Ekran kartı sıcaklığı, işlemci ve bellek.",
+"Graphics card temperature, processor and memory."
+],
+[
+"Ekran kartının sıcaklığı, işlemci ve bellek. Üstüne gelince çubuklar da görünür.",
+"The graphics card's temperature, processor and memory. On hover, the bars too."
+],
+[
+"Ekrana yapışık",
+"On the screen's edge"
+],
+[
+"Ekranlar",
+"Screens"
+],
+[
+"Ekranı doldurunca",
+"When it fills the screen"
+],
+[
+"Fare geldikten ne kadar sonra.",
+"How long after the pointer arrives."
+],
+[
+"Fare tekerleği",
+"Mouse wheel"
+],
+[
+"Fare çekildikten ne kadar sonra.",
+"How long after the pointer leaves."
+],
+[
+"Galeri",
+"Gallery"
+],
+[
+"Gece",
+"Night"
+],
+[
+"Genişleme gecikmesi",
+"Widening delay"
+],
+[
+"GitHub anahtarı",
+"GitHub key"
+],
+[
+"GitHub etkinliği",
+"GitHub activity"
+],
+[
+"GitHub'a ulaşılamadı; biraz sonra yeniden denenecek",
+"Couldn't reach GitHub; it will try again soon"
+],
+[
+"GitHub'da Settings → Developer settings → Fine-grained tokens → Generate new token.",
+"On GitHub: Settings → Developer settings → Fine-grained tokens → Generate new token."
+],
+[
+"Gizleme",
+"Hiding"
+],
+[
+"Gizlensin",
+"Hide it"
+],
+[
+"Gizlilik",
+"Privacy"
+],
+[
+"Görünüm",
+"Appearance"
+],
+[
+"Göster",
+"Show"
+],
+[
+"Gün adı, tarih ve saat. Tıklayınca Windows'un takvimi açılır.",
+"Day, date and time. A click opens Windows' calendar."
+],
+[
+"Gün adı, tarih ve saat; tıklayınca takvim.",
+"Day, date and time; a click opens the calendar."
+],
+[
+"Günlük klasörünü aç",
+"Open the log folder"
+],
+[
+"Haftalık satırını gösterir.",
+"Shows the weekly row."
+],
+[
+"Hakkında",
+"About"
+],
+[
+"Hareket",
+"Motion"
+],
+[
+"Hata kayıtları yalnızca bu bilgisayarda durur.",
+"Error records stay on this computer only."
+],
+[
+"Hazır temalar",
+"Themes"
+],
+[
+"Hemen yeniden sorar",
+"Asks again at once"
+],
+[
+"Hepsi",
+"All"
+],
+[
+"Hep",
+"Always"
+],
+[
+"Her şey ilk açılıştaki hâline döner. Sabit uygulamalar kalır.",
+"Everything goes back to how it was the first time. Pinned apps stay."
+],
+[
+"Hesap",
+"Account"
+],
+[
+"Hesaplar",
+"Accounts"
+],
+[
+"Hiçbir şey çalmıyorken",
+"When nothing is playing"
+],
+[
+"Hiçbiri",
+"Nothing"
+],
+[
+"HotDock açık",
+"HotDock is on"
+],
+[
+"HotDock güncelleme denetlemez; yeni sürümler GitHub'da yayımlanır.",
+"HotDock doesn't check for updates; new versions are published on GitHub."
+],
+[
+"HotDock hiçbir veri göndermez, güncelleme denetlemez. İnternete yalnızca açtığın widget'lar çıkar:",
+"HotDock sends no data and doesn't check for updates. Only the widgets you turn on go online:"
+],
+[
+"HotDock kapalı",
+"HotDock is off"
+],
+[
+"HotDock: Ana sayfa",
+"HotDock: Home"
+],
+[
+"Inter yazı tipi",
+"Inter typeface"
+],
+[
+"Kaldır",
+"Remove"
+],
+[
+"Kapalı",
+"Off"
+],
+[
+"Kapalı · akıllı gizleme açık",
+"Off · smart hiding is on"
+],
+[
+"Kapalıyken diğer ekranlarda yalnızca uygulamalar olur.",
+"When off, other screens show apps only."
+],
+[
+"Kapat",
+"Close"
+],
+[
+"Karo koyuluğu",
+"Tile darkness"
+],
+[
+"Karo yerinde kalırsa uygulamalar kaymaz.",
+"If the tile stays, the apps don't shift."
+],
+[
+"Karoların genişlemesi, simgelerin kayması, logonun sallanması.",
+"Tiles widening, icons sliding, the logo's wiggle."
+],
+[
+"Kategori",
+"Category"
+],
+[
+"Katkı ızgaran, bu hafta ve serin.",
+"Your contribution grid, this week and your streak."
+],
+[
+"Katkı ızgaran, bu hafta ve serin. Üstüne gelince bugünkü katkılar da görünür.",
+"Your contribution grid, this week and your streak. On hover, today's contributions too."
+],
+[
+"Kaydedildi.",
+"Saved."
+],
+[
+"Kaydet",
+"Save"
+],
+[
+"Kaydettiğin dosyadan ayarları geri yükler.",
+"Loads settings back from a file you saved."
+],
+[
+"Kaydet…",
+"Save…"
+],
+[
+"Kaynak kodu",
+"Source code"
+],
+[
+"Kendi rengin",
+"Your own colour"
+],
+[
+"Kompakt",
+"Compact"
+],
+[
+"Kopyalandı",
+"Copied"
+],
+[
+"Koyu",
+"Dark"
+],
+[
+"Kulaklık",
+"Headphones"
+],
+[
+"Köşe yuvarlaklığı",
+"Corner roundness"
+],
+[
+"Listede olmayan uygulamalar",
+"Apps not on the list"
+],
+[
+"Masaüstü kısayolu",
+"Desktop shortcut"
+],
+[
+"Mavi",
+"Blue"
+],
+[
+"Medya",
+"Media"
+],
+[
+"Neredeyse opak; dikkat dağıtmaz.",
+"Almost opaque; nothing distracting."
+],
+[
+"Nokta opaklığı",
+"Dot strength"
+],
+[
+"Normal",
+"Normal"
+],
+[
+"Normal görünüm",
+"Normal look"
+],
+[
+"Odak",
+"Focus"
+],
+[
+"Odak zamanlayıcısı",
+"Focus timer"
+],
+[
+"Oluştur",
+"Create"
+],
+[
+"Orta",
+"Medium"
+],
+[
+"Orta tık",
+"Middle click"
+],
+[
+"Otomatik gizle",
+"Auto-hide"
+],
+[
+"Oturum açınca HotDock kendiliğinden gelir.",
+"HotDock comes up by itself when you sign in."
+],
+[
+"Oyun, video ve sunumlar dock'un üstüne çıkar.",
+"Games, videos and presentations come over the dock."
+],
+[
+"Panelde satır başına",
+"Per row in the panel"
+],
+[
+"Pembe",
+"Pink"
+],
+[
+"Pencere önizlemeleri",
+"Window previews"
+],
+[
+"Pencereyi kapat",
+"Close the window"
+],
+[
+"Rasmus Andersson",
+"Rasmus Andersson"
+],
+[
+"Renk değişimi",
+"Colour change"
+],
+[
+"Renk kodu",
+"Colour code"
+],
+[
+"Renk modu",
+"Colour mode"
+],
+[
+"Renk seç",
+"Choose a colour"
+],
+[
+"Renk ve cam",
+"Colour and glass"
+],
+[
+"Saat",
+"Clock"
+],
+[
+"Saat biçimi",
+"Clock format"
+],
+[
+"Sabitlenmiş ve açık uygulamalar. Dock'tan kaldırılamaz; sürükleyerek widget'ların arasında yerini seçebilirsin.",
+"Pinned and running apps. They can't be removed from the dock; drag them to choose their place among the widgets."
+],
+[
+"Sanatçı",
+"Artist"
+],
+[
+"Seçili widget",
+"Selected widget"
+],
+[
+"Shift + tık yeni pencere açar. Ctrl + Shift + tık yönetici olarak açar.",
+"Shift + click opens a new window. Ctrl + Shift + click opens as administrator."
+],
+[
+"Simgeler Windows'un kendi tepsisiyle aynı kalır.",
+"The icons stay the same as in Windows' own notification area."
+],
+[
+"Simgeler ve widget'lar sürüklenip yer değiştirmez.",
+"Icons and widgets can't be dragged to another place."
+],
+[
+"Sistem",
+"System"
+],
+[
+"Sistem göstergeleri",
+"System gauges"
+],
+[
+"Sorun bildir",
+"Report a problem"
+],
+[
+"Sorun giderme",
+"Troubleshooting"
+],
+[
+"Süre",
+"Duration"
+],
+[
+"Sürükleyerek sırala. Yeni widget'lar Galeri'den eklenir; ayraçları buradan ekleyip istediğin yere sürükle.",
+"Drag to reorder. New widgets come from the Gallery; add separators here and drag them where you like."
+],
+[
+"Sürüm bilgisini kopyala",
+"Copy version info"
+],
+[
+"Sürümler",
+"Releases"
+],
+[
+"Sıcak, kahve tonlu cam.",
+"Warm, brown-tinted glass."
+],
+[
+"Sıfırla",
+"Reset"
+],
+[
+"Sıfırla…",
+"Reset…"
+],
+[
+"Sıfırlandı",
+"Reset done"
+],
+[
+"Tam ekranda çekil",
+"Step behind full-screen apps"
+],
+[
+"Tamam",
+"Done"
+],
+[
+"Tarih ve saat",
+"Date and time"
+],
+[
+"Tema, Dock sayfasındaki cam, karo ve nokta ayarlarını birlikte değiştirir; sonra tek tek oynayabilirsin.",
+"A theme changes the Dock page's glass, tile and dot settings together; you can adjust each one afterwards."
+],
+[
+"Temalar",
+"Themes"
+],
+[
+"Tepsi",
+"Notification area"
+],
+[
+"Tercihler",
+"Preferences"
+],
+[
+"Turuncu",
+"Orange"
+],
+[
+"Tüm ayarları tek bir dosyaya kaydeder.",
+"Saves every setting into one file."
+],
+[
+"Tümü",
+"All"
+],
+[
+"Türkçe",
+"Türkçe"
+],
+[
+"Tıklama ve sürükleme",
+"Clicking and dragging"
+],
+[
+"Tıklayınca",
+"On click"
+],
+[
+"Uygulama rengine bürün",
+"Take on the app's colour"
+],
+[
+"Uygulama renkleri",
+"App colours"
+],
+[
+"Uygulamalar",
+"Apps"
+],
+[
+"Varsayılan arka rengi",
+"Default back colour"
+],
+[
+"Varsayılan dock rengi",
+"Default dock colour"
+],
+[
+"Varsayılan renk",
+"Default colour"
+],
+[
+"Varsayılan renkler",
+"Default colours"
+],
+[
+"Varsayılan. Koyu cam, turuncu noktalar.",
+"The default. Dark glass, orange dots."
+],
+[
+"Varsayılanlar şimdiki hâl: anında genişler, 120 ms sonra daralır.",
+"Defaults: widens at once, narrows after 120 ms."
+],
+[
+"Vazgeç",
+"Cancel"
+],
+[
+"Vurgu rengi",
+"Accent colour"
+],
+[
+"Widget ara",
+"Search widgets"
+],
+[
+"Widget ekle",
+"Add widget"
+],
+[
+"Widget galerisi",
+"Widget gallery"
+],
+[
+"Widget listesi",
+"Widget list"
+],
+[
+"Widget'lar",
+"Widgets"
+],
+[
+"Widget'lar'a git",
+"Go to Widgets"
+],
+[
+"Widget'ları düzenle",
+"Edit widgets"
+],
+[
+"Windows görev çubuğu geri geldi. Bu pencereyi kapatınca HotDock da kapanır.",
+"The Windows taskbar is back. Closing this window closes HotDock too."
+],
+[
+"Windows görev çubuğunun yerinde. Kapatırsan görev çubuğu ve tepsi hemen geri gelir.",
+"In place of the Windows taskbar. Turn it off and the taskbar and notification area come back at once."
+],
+[
+"Windows ile başlat",
+"Start with Windows"
+],
+[
+"Windows için açık kaynak dock. Görev çubuğunun yerine geçer; cam görünüm, widget'lar ve hızlı animasyonlar.",
+"An open source dock for Windows. It takes the taskbar's place: a glass look, widgets and quick animations."
+],
+[
+"Windows'a uy",
+"As Windows"
+],
+[
+"Windows'ta açıksa animasyonlar kısalır.",
+"If it's on in Windows, animations get shorter."
+],
+[
+"Windows'un \"hareketi azalt\" ayarına uy",
+"Follow Windows' \"reduce motion\" setting"
+],
+[
+"Windows'un ayarı",
+"Windows' setting"
+],
+[
+"Windows'un medya oturumunu okur; internete çıkmaz.",
+"Reads Windows' media session; doesn't go online."
+],
+[
+"Yakında",
+"Soon"
+],
+[
+"Yalnızca o ekrandakiler",
+"Only those on that screen"
+],
+[
+"Yeni anahtar",
+"New key"
+],
+[
+"Yeni pencere",
+"New window"
+],
+[
+"Yeni takılan ekranlarda da aç",
+"Also on newly plugged-in screens"
+],
+[
+"Yerinde kalsın",
+"Keep it in place"
+],
+[
+"Yeşil",
+"Green"
+],
+[
+"Yükleme",
+"Upload"
+],
+[
+"anahtar gerekir",
+"needs a key"
+],
+[
+"genişler",
+"widens"
+],
+[
+"sabit",
+"fixed"
+],
+[
+"itoa, memchr, syn ve diğerleri",
+"itoa, memchr, syn and others"
+],
+[
+"yeterli; başka izin gerekmez.",
+"is enough; no other permission is needed."
+],
+[
+"Çalan parça",
+"Now playing"
+],
+[
+"Çalan parça, kapak ve oynat düğmesi. Üstüne gelince önceki ve sonraki çıkar; birden çok kaynak varsa kapağın yanındaki okla seçilir.",
+"What's playing, the cover and a play button. On hover, previous and next appear; with more than one source, the arrow next to the cover picks one."
+],
+[
+"Çalan parça, kapak ve oynat düğmesi; üstüne gelince önceki ve sonraki.",
+"What's playing, the cover and a play button; on hover, previous and next."
+],
+[
+"Çalışma ve mola süreleri.",
+"Work and break times."
+],
+[
+"Çalışmayan uygulamaların adını gösterir.",
+"Shows the names of apps that aren't running."
+],
+[
+"Önceki ve sonraki düğmeleri gösterir.",
+"Shows the previous and next buttons."
+],
+[
+"Öndeki uygulamanın noktası her zaman tam renk.",
+"The app in front always has its dot in the full colour."
+],
+[
+"Öndeki uygulamaya tıklayınca küçült",
+"Minimize the app in front when clicked"
+],
+[
+"Önizleme",
+"Preview"
+],
+[
+"Önizleme: listede olmayan bir uygulama ekranı doldurduğunda",
+"Preview: when an app not on the list fills the screen"
+],
+[
+"Üstüne gelince",
+"On hover"
+],
+[
+"Üstüne gelince genişlesin",
+"Widen on hover"
+],
+[
+"İki öğe arasına ince bir çizgi. Sürükleyerek istediğin yere koy; istediğin kadar ekleyebilirsin.",
+"A thin line between two items. Drag it where you like; add as many as you want."
+],
+[
+"İkinci ekran",
+"Second screen"
+],
+[
+"İlerleme çizgisi rengi",
+"Progress line colour"
+],
+[
+"İnce cam; duvar kâğıdın öne çıkar.",
+"Thin glass; your wallpaper comes forward."
+],
+[
+"İndirme",
+"Download"
+],
+[
+"İnternette yalnızca api.github.com ile konuşur. Tıklayınca hemen yeniden sorar; anahtar yoksa buraya getirir.",
+"On the internet it talks only to api.github.com. A click asks again at once; with no key, it brings you here."
+],
+[
+"İsim etiketi",
+"Name label"
+],
+[
+"İstediğin kadar ayracı Widget'lar sayfasında ekleyip istediğin yere sürükleyebilirsin.",
+"Add as many separators as you like on the Widgets page and drag them anywhere."
+],
+[
+"İçe aktar",
+"Import"
+],
+[
+"İşlemci sıcaklığı çekirdek sürücüsü gerektirdiği için yok. Tıklayınca Görev Yöneticisi açılır.",
+"No processor temperature: it would need a kernel driver. A click opens Task Manager."
+],
+[
+"CUMARTESİ",
+"SATURDAY"
+],
+[
+"PAZAR",
+"SUNDAY"
+],
+[
+"PAZARTESİ",
+"MONDAY"
+],
+[
+"SALI",
+"TUESDAY"
+],
+[
+"ÇARŞAMBA",
+"WEDNESDAY"
+],
+[
+"PERŞEMBE",
+"THURSDAY"
+],
+[
+"CUMA",
+"FRIDAY"
+],
+[
+"Hiçbir şey çalmıyor",
+"Nothing playing"
+],
+[
+"Çalmıyor",
+"Not playing"
+],
+[
+"Simge yok",
+"No icons"
+]
+]);
+EN_WORDS.set("Ara", "Search");
+const EN_PATTERNS = [
+  [/^(.+) listeden çıkar$/, "Remove $1 from the list"],
+  [/^(.+): dock rengi$/, "$1: dock colour"],
+  [/^(.+): arka rengi$/, "$1: back colour"],
+  [/^Birincil ekran · (.+)$/, "Main screen · $1"],
+  [/^(\d+ × \d+) · %(\d+) · (\d+) Hz · solda$/, "$1 · $2% · $3 Hz · on the left"],
+  [/^(\d+ × \d+) · %(\d+) · (\d+) Hz · sağda$/, "$1 · $2% · $3 Hz · on the right"],
+  [/^(\d+ × \d+) · %(\d+) · (\d+) Hz$/, "$1 · $2% · $3 Hz"],
+  [/^Bağlı · (.+)$/, "Connected · $1"],
+  [/^Açık · (\d+) uygulama$/, "On · $1 apps"],
+  [/^Önizleme: (.+) ekranı doldurduğunda$/, "Preview: when $1 fills the screen"],
+  [/^Ekran (\d+)$/, "Screen $1"],
+  [/^(.+) · (\d+) paket$/, "$1 · $2 packages"],
+  [/^(\d+) paket$/, "$1 packages"],
+  [/^(\d+) simge$/, "$1 icons"],
+  [/^(\d+) seri$/, "$1 streak"],
+  [/^(\d+) hafta$/, "$1 week"],
+  [/^Sürüm (.+) · geliştirme sürümü$/, "Version $1 · development build"],
+  [/^%(\d+)$/, "$1%"],
+  [/^Sesi %(\d+) değiştirir$/, "Changes the volume by $1%"],
+  [/^Oturum(\s+)(\d+)s (\d+)dk$/, "Session$1$2h $3m"],
+  [/^Oturum(\s+)(\S+)(\s+)%(\d+)$/, "Session$1$2$3$4%"],
+  [/^Haftalık(\s+)(\S+)(\s+)%(\d+)$/, "Weekly$1$2$3$4%"]
+];
+
+function english() {
+  const choice = S["prefs.lang"];
+  return choice === 2 || (choice !== 1 && !/^tr\b/i.test(navigator.language || ""));
+}
+function inEnglish(text) {
+  const plain = text.trim();
+  if (!plain) return text;
+  let found = EN_WORDS.get(plain);
+  if (found === undefined) {
+    for (const [pattern, out] of EN_PATTERNS) {
+      if (pattern.test(plain)) { found = plain.replace(pattern, out); break; }
+    }
+  }
+  return found === undefined ? text : text.replace(plain, found);
+}
+// What the page says, in the language the user reads (for texts built outside drawing).
+const say = (text) => (english() ? inEnglish(text) : text);
+function translate(root) {
+  if (!english()) return;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) => (node.parentElement && node.parentElement.closest("script, style, input, textarea") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  let node;
+  while ((node = walker.nextNode())) {
+    const turned = inEnglish(node.nodeValue);
+    if (turned !== node.nodeValue) node.nodeValue = turned;
+  }
+  [root, ...root.querySelectorAll("[aria-label], [title], [placeholder], [alt]")].forEach((el) => {
+    if (!el.getAttribute) return;
+    for (const name of ["aria-label", "title", "placeholder", "alt"]) {
+      const value = el.getAttribute(name);
+      if (value) {
+        const turned = inEnglish(value);
+        if (turned !== value) el.setAttribute(name, turned);
+      }
+    }
+  });
+}
 
 // ---------------------------------------------------------------- colour picker
 
@@ -755,6 +2052,7 @@ function makePicker() {
 <div class="prow"><span class="pv"></span><input class="hex" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Renk kodu"><button class="btn" data-picker-done>Tamam</button></div>`;
   document.body.appendChild(el);
   picker.el = el;
+  translate(el);
 
   const sv = el.querySelector(".sv"), hue = el.querySelector(".hue"), hex = el.querySelector(".hex");
   const follow = (area, move) => (event) => {
