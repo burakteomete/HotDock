@@ -601,6 +601,9 @@ fn look() -> Look {
             Some("custom") => own.unwrap_or(look.dot),
             _ => look.dot,
         };
+        if let Some(opacity) = number("dock.dotOpacity") {
+            look.dot_opacity = (opacity.clamp(10.0, 100.0) * 255.0 / 100.0).round() as u8;
+        }
         if let Some(size) = number("dock.size") {
             look.size = (size.clamp(0.0, 2.0)) as usize;
         }

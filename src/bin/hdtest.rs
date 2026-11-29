@@ -17,7 +17,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEINPUT, VIRTUAL_KEY, VK_END, VK_ESCAPE, VK_HOME, VK_RETURN, VK_RIGHT, VK_UP,
+    MOUSEINPUT, VIRTUAL_KEY, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos,
@@ -968,46 +968,50 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         run.check("look", &format!("the dock's look could not be put back ({dot_was})"), look_back.is_some());
         scene["look"] = json!({ "dotWas": dot_was, "ownColour": own_colour, "dotsChangedAfterMs": dots_changed, "backAfterMs": look_back });
         // The sliders, from the keyboard (a click on a row's name puts the keys on its
-        // slider): glass, tiles and corner all the way up, then glass and corner all the way
-        // down, each bar captured; then each is put back to what it was, a step at a time.
+        // slider): glass, tiles, corner and the dots' strength all the way up, then all but
+        // tiles all the way down, each bar captured; then each is put back to what it was, a
+        // step at a time.
         let saved_number = |key: &str| -> Option<f64> {
             let text = std::fs::read_to_string(paths::data_dir().join("settings.json")).ok()?;
             let value: Value = serde_json::from_str(&text).ok()?;
             value["prefs"][key].as_f64()
         };
-        let sliders = [("dock.glass", 432.0, 0.0, 50.0), ("dock.tiles", 477.0, 0.0, 12.0), ("dock.corner", 522.0, 8.0, 20.0)];
-        let was: Vec<f64> = sliders.iter().map(|(key, _, _, default)| saved_number(key).unwrap_or(*default)).collect();
+        // Each: its setting, its row, its lowest and highest value, and its default.
+        let sliders = [("dock.glass", 432.0, 0.0, 100.0, 50.0), ("dock.tiles", 477.0, 0.0, 40.0, 12.0), ("dock.corner", 522.0, 8.0, 28.0, 20.0), ("dock.dotOpacity", 629.0, 10.0, 100.0, 100.0)];
+        let was: Vec<f64> = sliders.iter().map(|(key, _, _, _, default)| saved_number(key).unwrap_or(*default)).collect();
         let drawn_before = logged("dock's new look could not be drawn").is_none();
         let focus = |y: f32| {
             let (x, y) = at(320.0, y);
             click(x, y);
             sleep(150);
         };
-        for (_, y, _, _) in &sliders {
+        for (_, y, ..) in &sliders {
             focus(*y);
             press_key(VK_END);
             sleep(150);
         }
-        let strong = wait_until(3000, || logged("glass: 255, tiles: 102, corner: 28.0").is_some());
+        let strong = wait_until(3000, || logged("glass: 255, tiles: 102, corner: 28.0").is_some() && logged("dot_opacity: 255,").is_some());
         sleep(300);
         if let Some(state) = probe::take().dock_rect {
             probe::capture(state, &run.folder.join("look-strong.bmp"));
         }
-        for (_, y, _, _) in [sliders[0], sliders[2]] {
+        for (_, y, ..) in [sliders[0], sliders[2], sliders[3]] {
             focus(y);
             press_key(VK_HOME);
             sleep(150);
         }
-        let light = wait_until(3000, || logged("glass: 0, tiles: 102, corner: 8.0").is_some());
+        let light = wait_until(3000, || logged("glass: 0, tiles: 102, corner: 8.0").is_some() && logged("dot_opacity: 26,").is_some());
         sleep(300);
         if let Some(state) = probe::take().dock_rect {
             probe::capture(state, &run.folder.join("look-light.bmp"));
         }
-        for ((_, y, min, _), was) in sliders.iter().zip(&was) {
+        // From whichever end is nearer, since every step is a change the dock draws.
+        for ((_, y, min, max, _), was) in sliders.iter().zip(&was) {
             focus(*y);
-            press_key(VK_HOME);
-            for _ in 0..(was - min).round() as i32 {
-                press_key(VK_RIGHT);
+            let (end, step, steps) = if was - min <= max - was { (VK_HOME, VK_RIGHT, was - min) } else { (VK_END, VK_LEFT, max - was) };
+            press_key(end);
+            for _ in 0..steps.round() as i32 {
+                press_key(step);
                 sleep(15);
             }
             sleep(150);

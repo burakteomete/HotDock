@@ -24,7 +24,7 @@ const DEFAULTS = {
   "apps.on": true, "apps.rest": 0, "apps.restBar": "#1C1C20", "apps.restBack": "#1C1C20", "apps.list": [],
   "prefs.lang": 0, "prefs.clock": 0,
   "home.enabled": true, "home.startup": true,
-  "dock.size": 1, "dock.attached": true, "dock.glass": 50, "dock.tiles": 12, "dock.corner": 20, "dock.dot": "orange",
+  "dock.size": 1, "dock.attached": true, "dock.glass": 50, "dock.tiles": 12, "dock.corner": 20, "dock.dot": "orange", "dock.dotOpacity": 100,
   "dock.sepLeft": true, "dock.sepRight": true,
   "widgets.dock": ["sep:1", "media", "claude", "apps", "system", "sep:2", "tray", "status", "clock"],
   "widgets.media.colour": "white", "widgets.media.idle": "keep",
@@ -369,7 +369,9 @@ function drawDock() {
   const dotHex = { orange: "#FF9F0A", blue: "#0A84FF", white: "#F5F5F7", custom: S["dock.dotCustom"] }[S["dock.dot"]] || "#FF9F0A";
   const item = (w, h, r, bg, edge, dot) => `<span style="flex: none; width: ${w}; height: ${h}; border-radius: ${r}; background: ${bg}; box-shadow: ${edge}; position: relative"><span style="position: absolute; left: 50%; bottom: -${px(5)}; transform: translateX(-50%); width: 4px; height: 4px; border-radius: 2px; background: ${dot}"></span></span>`;
   const tile = (w) => item(px(w), px(fam.bar - 10), px(Math.max(corner - 4, 4)), `rgba(0,0,0,${S["dock.tiles"] / 100})`, "inset 0 0 0 1px rgba(255,255,255,0.18)", "transparent");
-  const app = (bg, running) => item(px(fam.icon), px(fam.icon), px(fam.icon * 0.24), bg, "none", running ? dotHex : "transparent");
+  // A running app's dot at the chosen strength; the one in front full and wider.
+  const runningDot = `color-mix(in srgb, ${dotHex} ${S["dock.dotOpacity"]}%, transparent)`;
+  const app = (bg, running) => item(px(fam.icon), px(fam.icon), px(fam.icon * 0.24), bg, "none", running ? runningDot : "transparent");
   const sep = item("2px", px(fam.bar * 0.5), "1px", "rgba(255,255,255,0.31)", "none", "transparent");
   const glyph = item(px(fam.icon * 0.7), px(fam.icon * 0.7), px(4), "rgba(245,245,247,0.85)", "none", "transparent");
   syncClaude();
@@ -379,13 +381,14 @@ function drawDock() {
   const attached = S["dock.attached"];
   const radius = attached ? `${px(corner)} ${px(corner)} 0 0` : px(corner);
   const main = screensInOrder()[0];
-  const slider = (key, label, min, max, shown) => `<label class="r"><span class="t">${label}</span><input type="range" min="${min}" max="${max}" value="${S[key]}" data-range="${key}" style="width: 220px; accent-color: #0A84FF"><span data-shown="${key}" style="width: 44px; text-align: right; font-size: 13px; color: #A1A1A6">${shown(S[key])}</span></label>`;
+  const slider = (key, label, min, max, shown, desc) => `<label class="r"><span class="t">${label}${desc ? `<span class="d" style="display: block">${desc}</span>` : ""}</span><input type="range" min="${min}" max="${max}" value="${S[key]}" data-range="${key}" style="width: 220px; accent-color: #0A84FF"><span data-shown="${key}" style="width: 44px; text-align: right; font-size: 13px; color: #A1A1A6">${shown(S[key])}</span></label>`;
   return `<div aria-label="Önizleme" class="dockpv"><div id="dockbar" style="position: absolute; left: 50%; bottom: ${attached ? "0px" : "10px"}; transform: translateX(-50%); height: ${px(fam.bar)}; display: flex; align-items: center; gap: ${px(8)}; padding: 0 ${px(7)}; border-radius: ${radius}; background: rgba(28,28,32,${(S["dock.glass"] / 100).toFixed(2)}); box-shadow: inset 0 1px 0 rgba(255,255,255,0.32), 0 6px 18px rgba(0,0,0,0.18)">${items}</div></div>
 ${card(seg("dock.size", "Boyut", ["Kompakt", "Orta", "Büyük"]) +
     sw("dock.attached", "Ekrana yapışık", "Altta boşluk kalmaz, ekran tarafındaki köşeler düz olur.") +
     `<div class="r"><div class="t">Ekran</div><span style="font-size: 13px; color: #A1A1A6">Birincil ekran · ${main.width} × ${main.height}</span></div>`)}
 ${card(slider("dock.glass", "Cam koyuluğu", 0, 100, (v) => "%" + v) + slider("dock.tiles", "Karo koyuluğu", 0, 40, (v) => "%" + v) + slider("dock.corner", "Köşe yuvarlaklığı", 8, 28, (v) => String(v)) +
-    `<div class="r"><div class="t">Açık uygulama noktası</div><div role="group" aria-label="Açık uygulama noktası rengi" style="display: flex; align-items: center; gap: 8px">${DOTS.map(([id, name, hex]) => `<button class="swatch-dot" data-set="dock.dot" data-value='"${id}"' aria-label="${name}" aria-pressed="${S["dock.dot"] === id}" style="background: ${hex}"></button>`).join("")}${customColour("dock.dot", "custom", "dock.dotCustom")}</div></div>`)}
+    `<div class="r"><div class="t">Açık uygulama noktası</div><div role="group" aria-label="Açık uygulama noktası rengi" style="display: flex; align-items: center; gap: 8px">${DOTS.map(([id, name, hex]) => `<button class="swatch-dot" data-set="dock.dot" data-value='"${id}"' aria-label="${name}" aria-pressed="${S["dock.dot"] === id}" style="background: ${hex}"></button>`).join("")}${customColour("dock.dot", "custom", "dock.dotCustom")}</div></div>` +
+    slider("dock.dotOpacity", "Nokta opaklığı", 10, 100, (v) => "%" + v, "Öndeki uygulamanın noktası her zaman tam renk."))}
 ${card(`<div class="r"><div class="t">Ayraçlar<div class="d">İstediğin kadar ayracı Widget'lar sayfasında ekleyip istediğin yere sürükleyebilirsin.</div></div><a class="btn" href="#widgets-dock">Widget'lar'a git</a></div>`)}`;
 }
 

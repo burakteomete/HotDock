@@ -194,9 +194,12 @@ pub struct Look {
     pub tiles: u8,
     /// The bar's corner, in design units; the tiles and plates follow it.
     pub corner: f32,
-    /// The dot under a running app: faint, and stronger under the app in front. Orange by
+    /// The dot under a running app, and under the app in front (wider there). Orange by
     /// default, as in the earlier HotDock.
     pub dot: (u8, u8, u8),
+    /// How strong the dot under a running app is; the app in front's dot is always the full
+    /// colour.
+    pub dot_opacity: u8,
     /// Compact (0), Medium (1) or Large (2).
     pub size: usize,
     /// On the screen's edge (only the top corners round), or floating a little above it.
@@ -243,7 +246,7 @@ pub fn window_height(dpi: u32, look: Look) -> i32 {
 
 impl Default for Look {
     fn default() -> Look {
-        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), size: 1, attached: true }
+        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), dot_opacity: 0xFF, size: 1, attached: true }
     }
 }
 
@@ -1271,12 +1274,11 @@ impl Ui {
         let wide = (m.dot * 3.5).round();
         let (r, g, b) = self.look.dot;
         match mark {
-            // Running and in front both in the full colour: the app in front stands out by
-            // its wider dot.
+            // The app in front: the full colour, and wider.
             Mark::Active => (wide, color(0xFF, r, g, b)),
             // Asking for attention stays orange whatever the dots' colour, so it stands out.
             Mark::Attention => (wide, color(0xFF, 0xFF, 0x9F, 0x0A)),
-            _ => (m.dot, color(0xFF, r, g, b)),
+            _ => (m.dot, color(self.look.dot_opacity, r, g, b)),
         }
     }
 
