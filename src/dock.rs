@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::apps::{self, Entry, Pin};
-use crate::ui::{Grow, MediaPart, Target, Ui};
+use crate::ui::{Grow, Look, MediaPart, Target, Ui};
 use crate::panels::{self, Panel};
 use crate::{instance, journal, log, taskbar, tracker, tray, watchdog, wide, words};
 
@@ -414,6 +414,66 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
     SAVE_PENDING.store(true, Ordering::SeqCst);
     unsafe {
         SetTimer(Some(window), SAVE_TIMER, 500, None);
+    }
+    if key.starts_with("dock.") {
+        apply_look(window);
+    }
+}
+
+/// The dock's look as the Dock page set it: what is not set (or not understood) stays as
+/// it was before the page existed.
+fn look() -> Look {
+    let mut look = Look::default();
+    PREFS.with(|prefs| {
+        let prefs = prefs.borrow();
+        let number = |key: &str| prefs.get(key).and_then(|value| value.as_f64());
+        let switch = |key: &str| prefs.get(key).and_then(|value| value.as_bool());
+        if let Some(glass) = number("dock.glass") {
+            look.glass = (glass.clamp(0.0, 100.0) * 255.0 / 100.0).round() as u8;
+        }
+        if let Some(tiles) = number("dock.tiles") {
+            look.tiles = (tiles.clamp(0.0, 40.0) * 255.0 / 100.0).round() as u8;
+        }
+        if let Some(corner) = number("dock.corner") {
+            look.corner = corner.clamp(8.0, 28.0) as f32;
+        }
+        let own = prefs.get("dock.dotCustom").and_then(|value| value.as_str()).and_then(hex_colour);
+        look.dot = match prefs.get("dock.dot").and_then(|value| value.as_str()) {
+            Some("blue") => (0x0A, 0x84, 0xFF),
+            Some("white") => (0xF5, 0xF5, 0xF7),
+            Some("custom") => own.unwrap_or(look.dot),
+            _ => look.dot,
+        };
+        look.separator_left = switch("dock.sepLeft").unwrap_or(true);
+        look.separator_right = switch("dock.sepRight").unwrap_or(true);
+    });
+    look
+}
+
+/// A colour written as the settings page's colour picker gives it: "#RRGGBB".
+fn hex_colour(text: &str) -> Option<(u8, u8, u8)> {
+    let digits = text.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.is_ascii() {
+        return None;
+    }
+    let part = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
+    Some((part(0)?, part(2)?, part(4)?))
+}
+
+/// Draws the bar with the look the Dock page set. If the dock is busy just now, a moment later.
+const LOOK_TIMER: usize = 13;
+fn apply_look(window: HWND) {
+    let look = look();
+    match with_ui(|ui| ui.set_look(look)) {
+        Some(Ok(true)) => {
+            log::info(&format!("Dock look changed: {look:?}."));
+            dump();
+        }
+        Some(Ok(false)) => {}
+        Some(Err(e)) => log::error(&format!("the dock's new look could not be drawn: {e}")),
+        None => unsafe {
+            SetTimer(Some(window), LOOK_TIMER, 60, None);
+        },
     }
 }
 
@@ -1078,6 +1138,12 @@ pub fn run() -> i32 {
             }
             crate::system::start(window, MESSAGE_SYSTEM_CHANGED);
             PINS.with(|pins| *pins.borrow_mut() = load_pins());
+            // Before the bar is first drawn, so that it comes up looking as set.
+            let look = look();
+            if look != Look::default() {
+                log::info(&format!("Dock look: {look:?}."));
+            }
+            with_ui(|ui| ui.set_look(look));
             if claude_on() {
                 start_claude(window);
                 let _ = with_ui(|ui| ui.set_claude(Some(crate::claude::state())));
@@ -1378,6 +1444,11 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_TIMER if wparam.0 == SAVE_TIMER => {
             save_if_pending(window);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == LOOK_TIMER => {
+            let _ = KillTimer(Some(window), LOOK_TIMER);
+            apply_look(window);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIP_TIMER => {

@@ -118,6 +118,15 @@ function drawSide() {
     `<div class="foot"><a class="nav" href="#prefs"${here("prefs")}>${icon("prefs", 14)}Tercihler</a><span class="bar" aria-hidden="true"></span><a class="nav" href="#about"${here("about")}>${icon("about", 14)}Hakkında</a></div>`;
 }
 
+// What has the keys, as a selector that finds it again once the page is drawn anew (a
+// slider moved with the arrow keys keeps them after each step).
+function focusKey(element) {
+  if (!element || !document.getElementById("content").contains(element)) return null;
+  const parts = [...element.attributes]
+    .filter((a) => a.name.startsWith("data-") || a.name === "aria-label")
+    .map((a) => `[${a.name}="${CSS.escape(a.value)}"]`);
+  return parts.length ? element.tagName.toLowerCase() + parts.join("") : null;
+}
 function draw() {
   const page = current();
   const info = PAGES[page];
@@ -125,11 +134,15 @@ function draw() {
   document.getElementById("title").textContent = info.title;
   drawSide();
   const content = document.getElementById("content");
-  const keep = content.dataset.page === page ? content.scrollTop : 0;
+  const same = content.dataset.page === page;
+  const keep = same ? content.scrollTop : 0;
+  const refocus = same ? focusKey(document.activeElement) : null;
   content.dataset.page = page;
   content.classList.toggle("full", !!info.full);
   content.innerHTML = info.draw ? info.draw() : `<div class="soon"><b>${info.title}</b>Bu sayfa bir sonraki adımda geliyor.</div>`;
   content.scrollTop = keep;
+  const again = refocus && content.querySelector(refocus);
+  if (again) again.focus({ preventScroll: true });
 }
 
 // ---------------------------------------------------------------- Ana sayfa

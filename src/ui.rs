@@ -140,8 +140,8 @@ const GROWN: &str = "(p.Media + p.Claude + p.System)";
 /// Stands for the wired network sign, which is drawn rather than taken from the font.
 const WIRED: char = '\u{0}';
 
-/// Widget tiles are a little darker than the bar.
-const TILE_SHADE: windows::UI::Color = windows::UI::Color { A: 0x1F, R: 0x00, G: 0x00, B: 0x00 };
+/// The dark of the empty cover slot on the media tile.
+const COVER_SHADE: windows::UI::Color = windows::UI::Color { A: 0x1F, R: 0x00, G: 0x00, B: 0x00 };
 /// The Claude usage bars: green, orange from 75%, red from 90% (as on the earlier tile).
 const USAGE_GREEN: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0x30, G: 0xD1, B: 0x58 };
 const USAGE_ORANGE: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xFF, G: 0x9F, B: 0x0A };
@@ -157,13 +157,34 @@ const SECONDARY_TEXT: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xA6
 /// The day's name on the date tile.
 const DAY_RED: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xFF, G: 0x69, B: 0x61 };
 
-/// How dark the bar's glass is tinted: about half, which is what the earlier HotDock
-/// measured at (its own setting said 35%, on a scale of its own).
-const BAR_TINT: u8 = 0x80;
-/// The colour of the dot under a running app, as in the earlier HotDock: a faint orange.
-const DOT_COLOUR: windows::UI::Color = windows::UI::Color { A: 0x50, R: 0xFF, G: 0x9F, B: 0x0A };
-/// The same, stronger, under the app in front.
-const ACTIVE_DOT_COLOUR: windows::UI::Color = windows::UI::Color { A: 0xD0, R: 0xFF, G: 0x9F, B: 0x0A };
+/// How the dock looks, as set on the settings window's Dock page. The defaults are the
+/// dock as it was before the page existed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    /// How dark the bar's glass is tinted. About half by default, which is what the
+    /// earlier HotDock measured at (its own setting said 35%, on a scale of its own).
+    pub glass: u8,
+    /// How much darker than the bar the widget tiles are.
+    pub tiles: u8,
+    /// The bar's corner, in design units; the tiles and plates follow it.
+    pub corner: f32,
+    /// The dot under a running app: faint, and stronger under the app in front. Orange by
+    /// default, as in the earlier HotDock.
+    pub dot: (u8, u8, u8),
+    /// The separator after Search, and the one before the notification area's arrow.
+    pub separator_left: bool,
+    pub separator_right: bool,
+}
+
+impl Default for Look {
+    fn default() -> Look {
+        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), separator_left: true, separator_right: true }
+    }
+}
+
+/// How strong the dot under a running app is, and under the app in front.
+const DOT_ALPHA: u8 = 0x50;
+const ACTIVE_DOT_ALPHA: u8 = 0xD0;
 
 /// Where a line of the dock's typeface goes so that its capitals' middle is at `middle`:
 /// Inter's capitals stand 0.73 of the size above the line, which is 0.97 below the top of
@@ -195,7 +216,7 @@ struct Metrics {
 }
 
 impl Metrics {
-    fn at(dpi: u32) -> Metrics {
+    fn at(dpi: u32, corner: f32) -> Metrics {
         let px = |dip: f32| (dip * dpi as f32 / 96.0).round();
         Metrics {
             scale: dpi as f32 / 96.0,
@@ -204,7 +225,7 @@ impl Metrics {
             inset: px(design::INSET),
             gap: px(design::CELL_GAP),
             icon: icon_pixels(design::ICON * dpi as f32 / 96.0),
-            corner: px(design::CORNER),
+            corner: px(corner),
             dot: px(design::DOT),
         }
     }
@@ -317,6 +338,8 @@ struct Tip {
 
 pub struct Ui {
     window: HWND,
+    dpi: u32,
+    look: Look,
     tip: Option<Tip>,
     tip_shown: bool,
     pill: Option<ContainerVisual>,
@@ -395,13 +418,15 @@ impl Ui {
         });
         Ok(Ui {
             window,
+            dpi,
+            look: Look::default(),
             tip,
             tip_shown: false,
             pill: None,
             pill_left: 0.0,
             drag: None,
             gfx,
-            metrics: Metrics::at(dpi),
+            metrics: Metrics::at(dpi, design::CORNER),
             window_width: window_width as f32,
             cells: Vec::new(),
             hovered: None,
@@ -440,7 +465,8 @@ impl Ui {
 
     /// The window moved to a screen of another size or scale.
     pub fn resize(&mut self, dpi: u32, window_width: i32) -> Result<()> {
-        self.metrics = Metrics::at(dpi);
+        self.dpi = dpi;
+        self.metrics = Metrics::at(dpi, self.look.corner);
         self.window_width = window_width as f32;
         self.icons.clear();
         let entries = self.entries();
@@ -455,6 +481,32 @@ impl Ui {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Changes how the dock looks. The bar is drawn again if it is up and the look changed.
+    pub fn set_look(&mut self, look: Look) -> Result<bool> {
+        if look == self.look {
+            return Ok(false);
+        }
+        self.look = look;
+        self.metrics = Metrics::at(self.dpi, look.corner);
+        if self.cells.is_empty() {
+            return Ok(false);
+        }
+        let entries = self.entries();
+        self.build(entries)?;
+        Ok(true)
+    }
+
+    pub fn look(&self) -> Look {
+        self.look
+    }
+
+    /// The round corner of a widget tile: concentric with the bar's, but never more than
+    /// half the tile's height.
+    fn tile_radius(&self) -> f32 {
+        let (top, height) = self.tile_box();
+        (self.metrics.corner - top).max(4.0).min(height / 2.0)
     }
 
     /// Shows these apps. Does nothing if they are what is shown already.
@@ -505,11 +557,12 @@ impl Ui {
         let system_width = self.system_width();
         let separator = (design::SEPARATOR_WIDTH * m.scale).round();
         let separator_gap = (design::SEPARATOR_GAP * m.scale).round();
+        // Between the system tile and the arrow: a separator, or (turned off) the room
+        // between two tiles.
+        let before_tray = if self.look.separator_right { separator_gap + separator + separator_gap } else { tile_gap };
         let tile_room = ((design::TILE_LEAD - design::INSET + design::TILE_END) * m.scale).round()
             + system_width
-            + separator_gap
-            + separator
-            + separator_gap
+            + before_tray
             + tray_width
             + tile_gap
             + status_width
@@ -519,10 +572,12 @@ impl Ui {
         // (when it is on).
         let media_width = (design::MEDIA_TILE * m.scale).round();
         let tile_lead = (design::TILE_LEAD * m.scale).round();
-        // Between Search and the media tile, a separator.
+        // Between Search and the media tile, a separator; turned off, the room there is
+        // between the apps and the system tile.
         let separator_lead = (design::SEPARATOR_LEAD * m.scale).round();
+        let before_media = if self.look.separator_left { separator_lead + separator + separator_gap } else { tile_lead };
         let claude_width = if self.claude.is_some() { self.claude_width() } else { 0.0 };
-        self.lead = separator_lead + separator + separator_gap + media_width + tile_lead
+        self.lead = before_media + media_width + tile_lead
             + if self.claude.is_some() { tile_gap + claude_width } else { 0.0 };
         // Claude's own icon, if the dock has the app.
         self.claude_icon = targets.iter().find_map(|target| match target {
@@ -558,7 +613,7 @@ impl Ui {
         self.gfx.growing(Some((&growth, GROWN)));
         let background = (
             self.gfx.glass(pill_width, m.bar, tall, m.corner),
-            self.gfx.rounded_rect(pill_width, tall, m.corner, color(BAR_TINT, 0x1C, 0x1C, 0x20)),
+            self.gfx.rounded_rect(pill_width, tall, m.corner, color(self.look.glass, 0x1C, 0x1C, 0x20)),
             self.gfx.liquid_edge(pill_width, m.bar, tall, m.corner),
         );
         self.gfx.growing(None);
@@ -590,7 +645,7 @@ impl Ui {
             cell.SetOffset(v3(left, m.inset))?;
 
             // Concentric with the bar's corner.
-            let plate = self.gfx.rounded_rect(m.cell, m.cell, (m.corner - m.inset).max(0.0), color(0x24, 0xFF, 0xFF, 0xFF))?;
+            let plate = self.gfx.rounded_rect(m.cell, m.cell, (m.corner - m.inset).clamp(0.0, m.cell / 2.0), color(0x24, 0xFF, 0xFF, 0xFF))?;
             plate.SetOpacity(0.0)?;
             cell.Children()?.InsertAtTop(&plate)?;
 
@@ -662,10 +717,12 @@ impl Ui {
         });
         let separator_height = (design::SEPARATOR_HEIGHT * m.scale).round();
         let separator_top = ((m.bar - separator_height) / 2.0).round();
-        let line = self.gfx.separator(separator, separator_height, SEPARATOR_COLOUR)?;
-        line.SetOffset(v3(system_left + system_width + separator_gap, separator_top))?;
-        far.Children()?.InsertAtTop(&line)?;
-        let tray_left = system_left + system_width + separator_gap + separator + separator_gap;
+        if self.look.separator_right {
+            let line = self.gfx.separator(separator, separator_height, SEPARATOR_COLOUR)?;
+            line.SetOffset(v3(system_left + system_width + separator_gap, separator_top))?;
+            far.Children()?.InsertAtTop(&line)?;
+        }
+        let tray_left = system_left + system_width + before_tray;
         let (tray, tray_plate) = self.tray_tile(tray_width)?;
         tray.SetOffset(v3(tray_left, self.tile_box().0))?;
         far.Children()?.InsertAtTop(&tray)?;
@@ -694,10 +751,12 @@ impl Ui {
             attention: None,
         });
         // Between Search and the media tile, a separator.
-        let line = self.gfx.separator(separator, separator_height, SEPARATOR_COLOUR)?;
-        line.SetOffset(v3(self.slot(2) - self.lead - m.gap + separator_lead, separator_top))?;
-        pill.Children()?.InsertAtTop(&line)?;
-        let media_left = self.slot(2) - self.lead - m.gap + separator_lead + separator + separator_gap;
+        if self.look.separator_left {
+            let line = self.gfx.separator(separator, separator_height, SEPARATOR_COLOUR)?;
+            line.SetOffset(v3(self.slot(2) - self.lead - m.gap + separator_lead, separator_top))?;
+            pill.Children()?.InsertAtTop(&line)?;
+        }
+        let media_left = self.slot(2) - self.lead - m.gap + before_media;
         let (media, media_plate) = self.media_tile(media_width)?;
         media.SetOffset(v3(media_left, self.tile_box().0))?;
         pill.Children()?.InsertAtTop(&media)?;
@@ -816,10 +875,12 @@ impl Ui {
     fn dot_look(&self, mark: Mark) -> (f32, windows::UI::Color) {
         let m = self.metrics;
         let wide = (m.dot * 3.5).round();
+        let (r, g, b) = self.look.dot;
         match mark {
-            Mark::Active => (wide, ACTIVE_DOT_COLOUR),
+            Mark::Active => (wide, color(ACTIVE_DOT_ALPHA, r, g, b)),
+            // Asking for attention stays orange whatever the dots' colour, so it stands out.
             Mark::Attention => (wide, color(0xFF, 0xFF, 0x9F, 0x0A)),
-            _ => (m.dot, DOT_COLOUR),
+            _ => (m.dot, color(DOT_ALPHA, r, g, b)),
         }
     }
 
@@ -833,7 +894,7 @@ impl Ui {
                 children.Remove(&plate)?;
             }
         } else if self.cells[index].attention.is_none() {
-            let plate = self.gfx.rounded_rect(m.cell, m.cell, (m.corner - m.inset).max(0.0), color(0x52, 0xFF, 0x9F, 0x0A))?;
+            let plate = self.gfx.rounded_rect(m.cell, m.cell, (m.corner - m.inset).clamp(0.0, m.cell / 2.0), color(0x52, 0xFF, 0x9F, 0x0A))?;
             let pulse = self.gfx.compositor.CreateScalarKeyFrameAnimation()?;
             pulse.InsertKeyFrame(0.0, 0.4)?;
             pulse.InsertKeyFrame(0.5, 1.0)?;
@@ -940,14 +1001,13 @@ impl Ui {
     /// An empty widget tile `width` wide: its visual and the plate shown while the pointer
     /// is on it.
     fn tile(&self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
-        let m = self.metrics;
-        let (top, height) = self.tile_box();
+        let (_, height) = self.tile_box();
         // Concentric with the bar's corner.
-        let radius = (m.corner - top).max(4.0);
+        let radius = self.tile_radius();
         let tile = self.gfx.compositor.CreateContainerVisual()?;
         tile.SetSize(v2(width, height))?;
         let children = tile.Children()?;
-        children.InsertAtTop(&self.gfx.rounded_rect(width, height, radius, TILE_SHADE)?)?;
+        children.InsertAtTop(&self.gfx.rounded_rect(width, height, radius, color(self.look.tiles, 0x00, 0x00, 0x00))?)?;
         let plate = self.gfx.rounded_rect(width, height, radius, color(0x14, 0xFF, 0xFF, 0xFF))?;
         plate.SetOpacity(0.0)?;
         children.InsertAtTop(&plate)?;
@@ -1175,10 +1235,10 @@ impl Ui {
         let base = self.tile(width);
         self.gfx.growing(None);
         let (tile, plate) = base?;
-        let (top, height) = self.tile_box();
+        let (_, height) = self.tile_box();
         let parts = self.gfx.compositor.CreateContainerVisual()?;
         parts.SetSize(v2(width, height))?;
-        let radius = (self.metrics.corner - top).max(4.0);
+        let radius = self.tile_radius();
         self.gfx.growing(self.growth.as_ref().map(|growth| (growth, "p.System")));
         let shape = self.gfx.rounded_geometry(width, height, radius);
         self.gfx.growing(None);
@@ -1322,11 +1382,11 @@ impl Ui {
         let base = self.tile(width);
         self.gfx.growing(None);
         let (tile, plate) = base?;
-        let (top, height) = self.tile_box();
+        let (_, height) = self.tile_box();
         let parts = self.gfx.compositor.CreateContainerVisual()?;
         parts.SetSize(v2(width, height))?;
         // Nothing in it is ever seen outside the tile, also while it widens or narrows.
-        let radius = (self.metrics.corner - top).max(4.0);
+        let radius = self.tile_radius();
         self.gfx.growing(self.growth.as_ref().map(|growth| (growth, "p.Claude")));
         let shape = self.gfx.rounded_geometry(width, height, radius);
         self.gfx.growing(None);
@@ -1503,10 +1563,10 @@ impl Ui {
         self.gfx.growing(None);
         let (tile, plate) = base?;
         let parts = self.gfx.compositor.CreateContainerVisual()?;
-        let (top, height) = self.tile_box();
+        let (_, height) = self.tile_box();
         parts.SetSize(v2(width, height))?;
         // Nothing in it is ever seen outside the tile, also while it widens or narrows.
-        let radius = (self.metrics.corner - top).max(4.0);
+        let radius = self.tile_radius();
         self.gfx.growing(self.growth.as_ref().map(|growth| (growth, "p.Media")));
         let shape = self.gfx.rounded_geometry(width, height, radius);
         self.gfx.growing(None);
@@ -1524,7 +1584,7 @@ impl Ui {
         let Some(container) = self.media_parts.clone() else { return Ok(()) };
         let m = self.metrics;
         let px = |units: f32| (units * m.scale).round();
-        let (top, height) = self.tile_box();
+        let (_, height) = self.tile_box();
         let width = px(design::MEDIA_TILE);
         let children = container.Children()?;
         children.RemoveAll()?;
@@ -1554,7 +1614,7 @@ impl Ui {
                 let slot = compositor.CreateContainerVisual()?;
                 slot.SetSize(v2(side, side))?;
                 slot.SetOffset(v3(inset, inset))?;
-                slot.Children()?.InsertAtTop(&self.gfx.rounded_rect(side, side, corner, TILE_SHADE)?)?;
+                slot.Children()?.InsertAtTop(&self.gfx.rounded_rect(side, side, corner, COVER_SHADE)?)?;
                 slot.Children()?.InsertAtTop(&self.gfx.edge_line(side, side, corner, &[(0.0, 0x4A), (0.3, 0x26), (0.7, 0x26), (1.0, 0x32)])?)?;
                 children.InsertAtTop(&slot)?;
             }
@@ -1654,7 +1714,7 @@ impl Ui {
             // How far the track has got: a pink line along the bottom with a round end, cut
             // by the tile's own round corners at the start, as on the earlier tile.
             if now.length > 0.0 {
-                let radius = (m.corner - top).max(4.0);
+                let radius = self.tile_radius();
                 let line = compositor.CreateShapeVisual()?;
                 line.SetSize(v2(width, height))?;
                 // Stretched along with the tile when it widens; a pixel thinner while the tile

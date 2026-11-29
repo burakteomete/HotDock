@@ -17,7 +17,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEINPUT, VIRTUAL_KEY, VK_ESCAPE, VK_RETURN, VK_UP,
+    MOUSEINPUT, VIRTUAL_KEY, VK_END, VK_ESCAPE, VK_HOME, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos,
@@ -930,6 +930,87 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         sleep(300);
         probe::capture([rect.left, rect.top, rect.right, rect.bottom], &run.folder.join("settings-dock.bmp"));
         run.check("settings", "a click in the side menu did not reach the page", dock_page.is_some());
+        // The Dock page's look reaches the dock: the dots turn blue and the separator before
+        // the notification area's arrow goes (the arrow moves), then both are put back.
+        let tray_x = |run: &Run| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("tray")).and_then(|cell| cell["x"].as_i64());
+        let saved_look = || -> Option<(String, bool)> {
+            let text = std::fs::read_to_string(paths::data_dir().join("settings.json")).ok()?;
+            let value: Value = serde_json::from_str(&text).ok()?;
+            Some((value["prefs"]["dock.dot"].as_str()?.to_string(), value["prefs"]["dock.sepRight"].as_bool()?))
+        };
+        let at = |x: f32, y: f32| (rect.left + (x * scale) as i32, rect.top + (y * scale) as i32);
+        let (blue, orange, separator) = (at(988.0, 571.0), at(952.0, 571.0), at(1050.0, 696.0));
+        let tray_before = tray_x(run);
+        click(blue.0, blue.1);
+        let dots_blue = wait_until(3000, || logged("dot: (10, 132, 255)").is_some());
+        click(separator.0, separator.1);
+        let separator_gone = wait_until(3000, || logged("separator_right: false").is_some());
+        sleep(300);
+        let tray_after = tray_x(run);
+        if let Some(state) = probe::take().dock_rect {
+            probe::capture(state, &run.folder.join("look-changed.bmp"));
+        }
+        click(separator.0, separator.1);
+        sleep(200);
+        click(orange.0, orange.1);
+        let look_back = wait_until(3000, || saved_look() == Some(("orange".into(), true)) && tray_x(run) == tray_before);
+        run.check("look", "the dots did not change colour from the Dock page", dots_blue.is_some());
+        run.check("look", "the separator could not be turned off from the Dock page", separator_gone.is_some());
+        run.check("look", &format!("the arrow did not move without the separator ({tray_before:?} -> {tray_after:?})"), tray_before.is_some() && tray_after != tray_before);
+        run.check("look", "the dock's look could not be put back", look_back.is_some());
+        scene["look"] = json!({ "dotsBlueAfterMs": dots_blue, "separatorGoneAfterMs": separator_gone, "trayBefore": tray_before, "trayAfter": tray_after, "backAfterMs": look_back });
+        // The sliders, from the keyboard (a click on a row's name puts the keys on its
+        // slider): glass, tiles and corner all the way up, then glass and corner all the way
+        // down, each bar captured; then each is put back to what it was, a step at a time.
+        let saved_number = |key: &str| -> Option<f64> {
+            let text = std::fs::read_to_string(paths::data_dir().join("settings.json")).ok()?;
+            let value: Value = serde_json::from_str(&text).ok()?;
+            value["prefs"][key].as_f64()
+        };
+        let sliders = [("dock.glass", 432.0, 0.0, 50.0), ("dock.tiles", 477.0, 0.0, 12.0), ("dock.corner", 522.0, 8.0, 20.0)];
+        let was: Vec<f64> = sliders.iter().map(|(key, _, _, default)| saved_number(key).unwrap_or(*default)).collect();
+        let drawn_before = logged("dock's new look could not be drawn").is_none();
+        let focus = |y: f32| {
+            let (x, y) = at(320.0, y);
+            click(x, y);
+            sleep(150);
+        };
+        for (_, y, _, _) in &sliders {
+            focus(*y);
+            press_key(VK_END);
+            sleep(150);
+        }
+        let strong = wait_until(3000, || logged("glass: 255, tiles: 102, corner: 28.0").is_some());
+        sleep(300);
+        if let Some(state) = probe::take().dock_rect {
+            probe::capture(state, &run.folder.join("look-strong.bmp"));
+        }
+        for (_, y, _, _) in [sliders[0], sliders[2]] {
+            focus(y);
+            press_key(VK_HOME);
+            sleep(150);
+        }
+        let light = wait_until(3000, || logged("glass: 0, tiles: 102, corner: 8.0").is_some());
+        sleep(300);
+        if let Some(state) = probe::take().dock_rect {
+            probe::capture(state, &run.folder.join("look-light.bmp"));
+        }
+        for ((_, y, min, _), was) in sliders.iter().zip(&was) {
+            focus(*y);
+            press_key(VK_HOME);
+            for _ in 0..(was - min).round() as i32 {
+                press_key(VK_RIGHT);
+                sleep(15);
+            }
+            sleep(150);
+        }
+        let sliders_back = wait_until(3000, || sliders.iter().zip(&was).all(|((key, ..), was)| saved_number(key) == Some(*was)));
+        let drawn = drawn_before && logged("dock's new look could not be drawn").is_none();
+        run.check("look", "the sliders did not reach the dock (all the way up)", strong.is_some());
+        run.check("look", "the sliders did not reach the dock (all the way down)", light.is_some());
+        run.check("look", "the dock could not be drawn with a look from the sliders", drawn);
+        run.check("look", "the sliders could not be put back", sliders_back.is_some());
+        scene["sliders"] = json!({ "was": was, "strongAfterMs": strong, "lightAfterMs": light, "backAfterMs": sliders_back });
         // A setting goes to the dock and into settings.json (half a second later): on the
         // Davranış page, "Dock'u kilitle" is turned on, checked, and turned off again.
         let saved_lock = || -> Option<bool> {
