@@ -200,6 +200,10 @@ pub struct Look {
     /// How strong the dot under a running app is; the app in front's dot is always the full
     /// colour.
     pub dot_opacity: u8,
+    /// The colour the glass is tinted with (a theme can make it warmer or darker).
+    pub tint: (u8, u8, u8),
+    /// Clear glass: the desktop behind shows sharp, not blurred.
+    pub clear: bool,
     /// Compact (0), Medium (1) or Large (2).
     pub size: usize,
     /// On the screen's edge (only the top corners round), or floating a little above it.
@@ -246,7 +250,7 @@ pub fn window_height(dpi: u32, look: Look) -> i32 {
 
 impl Default for Look {
     fn default() -> Look {
-        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), dot_opacity: 0xFF, size: 1, attached: true }
+        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), dot_opacity: 0xFF, tint: (0x1C, 0x1C, 0x20), clear: false, size: 1, attached: true }
     }
 }
 
@@ -742,7 +746,8 @@ impl Ui {
             brush.StartAnimation(&HSTRING::from("Color"), &animation)
         };
         if let Some(tint) = &self.tint {
-            change(tint, paint.map_or(color(self.look.glass, 0x1C, 0x1C, 0x20), |paint| colour(paint.bar)))?;
+            let (r, g, b) = self.look.tint;
+            change(tint, paint.map_or(color(self.look.glass, r, g, b), |paint| colour(paint.bar)))?;
         }
         if self.back.is_none() {
             let strip = self.make_strip()?;
@@ -1011,14 +1016,18 @@ impl Ui {
         // the top corners are round. Floating, it is a pill round all over.
         let tall = if self.look.attached { m.bar + m.corner } else { m.bar };
         self.gfx.growing(Some((&growth, GROWN)));
+        let (r, g, b) = self.look.tint;
         let background = (
-            self.gfx.glass(pill_width, m.bar, tall, m.corner),
-            self.gfx.rounded_rect(pill_width, tall, m.corner, color(self.look.glass, 0x1C, 0x1C, 0x20)),
+            // Clear glass: no blur behind, only the tint.
+            (!self.look.clear).then(|| self.gfx.glass(pill_width, m.bar, tall, m.corner)),
+            self.gfx.rounded_rect(pill_width, tall, m.corner, color(self.look.glass, r, g, b)),
             self.gfx.liquid_edge(pill_width, m.bar, tall, m.corner),
         );
         self.gfx.growing(None);
         let tint = background.1?;
-        pill.Children()?.InsertAtTop(&background.0?)?;
+        if let Some(glass) = background.0 {
+            pill.Children()?.InsertAtTop(&glass?)?;
+        }
         pill.Children()?.InsertAtTop(&tint)?;
         pill.Children()?.InsertAtTop(&background.2?)?;
         // The tint's brush, so that an app's colour can take its place.

@@ -1,7 +1,7 @@
 /* HotDock settings: the look drawn in the design canvas ("HotDock Ayarlar taslağı"). */
 @font-face { font-family: Inter; src: url("Inter.ttf") format("truetype"); font-weight: 100 900; font-display: block; }
 
-:root { --blue: #0A84FF; --blue-strong: #0A6CD9; --green: #30D158; --orange: #F2811D; }
+:root { --blue: #0A84FF; --blue-strong: #0A6CD9; --on-accent: #FFFFFF; --green: #30D158; --orange: #F2811D; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: #1C1C20; }
 body { font-family: Inter, "Segoe UI Variable Text", "Segoe UI", sans-serif; color: #F5F5F7; font-size: 14px; -webkit-font-smoothing: antialiased; user-select: none; cursor: default; }
@@ -95,7 +95,7 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 /* ---------------------------------------------------------------- page parts */
 .seg { display: flex; background: #1C1C20; border-radius: 9px; padding: 3px; gap: 2px; }
 .seg button { min-height: 30px; padding: 0 11px; border-radius: 7px; border: 0; font-size: 12px; font-weight: 600; background: transparent; }
-.seg button[aria-pressed="true"] { background: var(--blue-strong); color: #FFFFFF; }
+.seg button[aria-pressed="true"] { background: var(--blue-strong); color: var(--on-accent); }
 .seg button:not([aria-pressed="true"]):hover { background: #2E2E34; }
 .chip { font-size: 11px; font-weight: 600; color: #C7C7CC; background: #34343B; border-radius: 6px; padding: 3px 7px; }
 .chip.warn { color: #FFB340; }
@@ -186,7 +186,7 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 
 /* Galeri */
 .pillbtn { min-height: 34px; padding: 0 14px; border-radius: 17px; border: 0; background: #2E2E34; font-size: 13px; font-weight: 600; }
-.pillbtn[aria-pressed="true"] { background: var(--blue-strong); }
+.pillbtn[aria-pressed="true"] { background: var(--blue-strong); color: var(--on-accent); }
 .ggrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .gcard { background: #26262B; border-radius: 16px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .gcard.dim { opacity: .55; }
@@ -194,7 +194,7 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 .gstage .wpv { border-radius: 16px; padding: 4px; }
 .gstage .wtile { border-radius: 12px; font-size: 11px; gap: 7px; padding: 0 9px; }
 .gstage .wico { border-radius: 8px; font-size: 10px; }
-.gadd { min-height: 36px; border-radius: 10px; border: 0; background: var(--blue-strong); color: #FFFFFF; font-size: 13px; font-weight: 600; }
+.gadd { min-height: 36px; border-radius: 10px; border: 0; background: var(--blue-strong); color: var(--on-accent); font-size: 13px; font-weight: 600; }
 .gadd[aria-disabled="true"] { background: #2E2E34; color: #A1A1A6; cursor: default; }
 
 /* Colour picker */

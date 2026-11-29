@@ -20,7 +20,7 @@ const DEFAULTS = {
   "behaviour.minimize": true, "behaviour.middle": 0, "behaviour.lock": false,
   "behaviour.previews": true, "behaviour.delay": 2, "behaviour.labels": true,
   "screens.apps": 0, "screens.widgets": true, "screens.newScreens": true,
-  "themes.preset": 0, "themes.glass": 0, "themes.accent": 0, "themes.custom": "", "dock.dotCustom": "", "widgets.media.colourCustom": "",
+  "dock.tint": "#1C1C20", "themes.glass": 0, "themes.accent": 0, "themes.custom": "", "dock.dotCustom": "", "widgets.media.colourCustom": "",
   "apps.on": true, "apps.rest": 0, "apps.restBar": "#1C1C20", "apps.restBack": "#1C1C20", "apps.list": [],
   "prefs.lang": 0, "prefs.clock": 0,
   "home.enabled": true,
@@ -119,7 +119,21 @@ function focusKey(element) {
     .map((a) => `[${a.name}="${CSS.escape(a.value)}"]`);
   return parts.length ? element.tagName.toLowerCase() + parts.join("") : null;
 }
+// The accent colour: what the pages draw in blue by default.
+function applyAccent() {
+  const custom = S["themes.accent"] === 4 && /^#[0-9a-f]{6}$/i.test(S["themes.custom"] || "");
+  const hex = custom ? S["themes.custom"] : (ACCENTS[S["themes.accent"]] || ACCENTS[0])[1];
+  const n = parseInt(hex.slice(1), 16), r = n >> 16 & 255, g = n >> 8 & 255, b = n & 255;
+  const strong = "#" + [r, g, b].map((c) => Math.round(c * 0.85).toString(16).padStart(2, "0")).join("");
+  const light = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  const root = document.documentElement.style;
+  root.setProperty("--blue", hex);
+  root.setProperty("--blue-strong", hex === ACCENTS[0][1] ? "#0A6CD9" : strong);
+  root.setProperty("--on-accent", light > 0.62 ? "#1C1C20" : "#FFFFFF");
+}
+
 function draw() {
+  applyAccent();
   const page = current();
   const info = PAGES[page];
   document.title = `HotDock ayarları: ${info.title}`;
@@ -235,12 +249,21 @@ function drawScreens() {
 
 // ---------------------------------------------------------------- Temalar · Görünüm
 
+// A theme is a set of the Dock page's settings: glass strength and tint, tiles, dots.
 const PRESETS = [
-  ["HotDock", "Varsayılan. Koyu cam, turuncu noktalar.", "rgba(28,28,32,0.5)", "rgba(255,159,10,0.85)"],
-  ["Gece", "Neredeyse opak; dikkat dağıtmaz.", "rgba(16,16,18,0.88)", "#F5F5F7"],
-  ["Berrak", "İnce cam; duvar kâğıdın öne çıkar.", "rgba(28,28,32,0.18)", "#0A84FF"],
-  ["Kor", "Sıcak, kahve tonlu cam.", "rgba(64,34,22,0.66)", "#FF9F0A"],
+  ["HotDock", "Varsayılan. Koyu cam, turuncu noktalar.", { "dock.glass": 50, "dock.tint": "#1C1C20", "dock.tiles": 12, "dock.dot": "orange" }],
+  ["Gece", "Neredeyse opak; dikkat dağıtmaz.", { "dock.glass": 88, "dock.tint": "#101012", "dock.tiles": 20, "dock.dot": "white" }],
+  ["Berrak", "İnce cam; duvar kâğıdın öne çıkar.", { "dock.glass": 18, "dock.tint": "#1C1C20", "dock.tiles": 8, "dock.dot": "blue" }],
+  ["Kor", "Sıcak, kahve tonlu cam.", { "dock.glass": 66, "dock.tint": "#402216", "dock.tiles": 14, "dock.dot": "orange" }],
 ];
+const DOT_HEX = { orange: "#FF9F0A", blue: "#0A84FF", white: "#F5F5F7" };
+// The glass colour at a strength (0-100), as the page draws it.
+function glassColour(tint, strength) {
+  const n = parseInt(String(tint || "#1C1C20").slice(1), 16) || 0x1C1C20;
+  return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${(strength / 100).toFixed(2)})`;
+}
+// The theme whose settings are all as they are now, if any.
+const presetNow = () => PRESETS.findIndex(([, , set]) => Object.entries(set).every(([key, value]) => S[key] === value));
 const ACCENTS = [["Mavi", "#0A84FF"], ["Turuncu", "#FF9F0A"], ["Yeşil", "#30D158"], ["Pembe", "#FF6482"]];
 const PLUS = '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 1.5v9M1.5 6h9"/></svg>';
 // The "+" after a row of colours: any colour, which then joins the row as its last dot.
@@ -251,9 +274,10 @@ function customColour(pickKey, pickValue, customKey) {
   return dot + `<button class="plus" title="Başka bir renk seç" aria-label="Başka bir renk seç" aria-haspopup="dialog" data-pick="${esc(["custom", pickKey, value, customKey].join("|"))}">${PLUS}</button>`;
 }
 function drawThemes() {
-  const presets = PRESETS.map(([name, text, glass, dot], i) =>
-    `<button class="preset" data-set="themes.preset" data-value="${i}" aria-pressed="${S["themes.preset"] === i}">` +
-    `<span class="wall"><span class="mini" style="background: ${glass}; --dot: ${dot}"><i style="background: #4A90D9"></i><i style="background: #E8B04A"></i><i style="background: #D97757"></i><b></b><i style="background: #3C9A5F"></i></span></span>` +
+  const now = presetNow();
+  const presets = PRESETS.map(([name, text, set], i) =>
+    `<button class="preset" data-preset="${i}" aria-pressed="${now === i}">` +
+    `<span class="wall"><span class="mini" style="background: ${glassColour(set["dock.tint"], set["dock.glass"])}; --dot: ${DOT_HEX[set["dock.dot"]]}"><i style="background: #4A90D9"></i><i style="background: #E8B04A"></i><i style="background: #D97757"></i><b></b><i style="background: #3C9A5F"></i></span></span>` +
     `<span class="txt"><b>${name}</b><span>${text}</span></span></button>`).join("");
   const accents = ACCENTS.map(([name, hex], i) => `<button class="swatch-dot" data-set="themes.accent" data-value="${i}" aria-label="${name}" aria-pressed="${S["themes.accent"] === i}" style="background: ${hex}"></button>`).join("");
   const list = S["apps.list"] || [];
@@ -261,8 +285,8 @@ function drawThemes() {
   return `<section>${heading("Hazır temalar")}<div class="presets" role="group" aria-label="Hazır temalar">${presets}</div>
 <p class="muted" style="margin: 10px 4px 0">Tema, Dock sayfasındaki cam, karo ve nokta ayarlarını birlikte değiştirir; sonra tek tek oynayabilirsin.</p></section>
 <section>${heading("Renk ve cam")}${card(
-    seg("themes.glass", "Cam", ["Buzlu", "Berrak"], S["themes.glass"] === 0 ? "Arkadaki duvar kâğıdı yumuşakça bulanıklaşır." : "Duvar kâğıdı daha net görünür. Wallpaper Engine açıkken buzlu cama dönülür.") +
-    `<div class="r"><div class="t">Vurgu rengi<div class="d">Seçili öğeler ve odak halkası.</div></div><div role="group" aria-label="Vurgu rengi" style="display: flex; align-items: center; gap: 8px">${accents}${customColour("themes.accent", 4, "themes.custom")}</div></div>` +
+    seg("themes.glass", "Cam", ["Buzlu", "Berrak"], S["themes.glass"] === 0 ? "Dock'un arkası yumuşakça bulanıklaşır." : "Dock'un arkası bulanıklaşmadan, olduğu gibi görünür.") +
+    `<div class="r"><div class="t">Vurgu rengi<div class="d">Ayarlar'daki seçili öğeler, seçim düğmeleri, kaydırıcılar ve odak halkası.</div></div><div role="group" aria-label="Vurgu rengi" style="display: flex; align-items: center; gap: 8px">${accents}${customColour("themes.accent", 4, "themes.custom")}</div></div>` +
     `<div class="r"><div class="t">Uygulama renkleri<div class="d">Bir pencere ekranı doldurunca dock o uygulamanın rengine bürünür.</div></div>${chip}<a class="btn" href="#themes-apps">Düzenle</a></div>` +
     `<div class="r"><div class="t">Renk modu</div><span style="font-size: 13px; color: #C7C7CC">Koyu</span><span class="chip">Açık tema yakında</span></div>`)}</section>`;
 }
@@ -381,8 +405,8 @@ function drawDock() {
   const attached = S["dock.attached"];
   const radius = attached ? `${px(corner)} ${px(corner)} 0 0` : px(corner);
   const main = screensInOrder()[0];
-  const slider = (key, label, min, max, shown, desc) => `<label class="r"><span class="t">${label}${desc ? `<span class="d" style="display: block">${desc}</span>` : ""}</span><input type="range" min="${min}" max="${max}" value="${S[key]}" data-range="${key}" style="width: 220px; accent-color: #0A84FF"><span data-shown="${key}" style="width: 44px; text-align: right; font-size: 13px; color: #A1A1A6">${shown(S[key])}</span></label>`;
-  return `<div aria-label="Önizleme" class="dockpv"><div id="dockbar" style="position: absolute; left: 50%; bottom: ${attached ? "0px" : "10px"}; transform: translateX(-50%); height: ${px(fam.bar)}; display: flex; align-items: center; gap: ${px(8)}; padding: 0 ${px(7)}; border-radius: ${radius}; background: rgba(28,28,32,${(S["dock.glass"] / 100).toFixed(2)}); box-shadow: inset 0 1px 0 rgba(255,255,255,0.32), 0 6px 18px rgba(0,0,0,0.18)">${items}</div></div>
+  const slider = (key, label, min, max, shown, desc) => `<label class="r"><span class="t">${label}${desc ? `<span class="d" style="display: block">${desc}</span>` : ""}</span><input type="range" min="${min}" max="${max}" value="${S[key]}" data-range="${key}" style="width: 220px; accent-color: var(--blue)"><span data-shown="${key}" style="width: 44px; text-align: right; font-size: 13px; color: #A1A1A6">${shown(S[key])}</span></label>`;
+  return `<div aria-label="Önizleme" class="dockpv"><div id="dockbar" style="position: absolute; left: 50%; bottom: ${attached ? "0px" : "10px"}; transform: translateX(-50%); height: ${px(fam.bar)}; display: flex; align-items: center; gap: ${px(8)}; padding: 0 ${px(7)}; border-radius: ${radius}; background: ${glassColour(S["dock.tint"], S["dock.glass"])}; box-shadow: inset 0 1px 0 rgba(255,255,255,0.32), 0 6px 18px rgba(0,0,0,0.18)">${items}</div></div>
 ${card(seg("dock.size", "Boyut", ["Kompakt", "Orta", "Büyük"]) +
     sw("dock.attached", "Ekrana yapışık", "Altta boşluk kalmaz, ekran tarafındaki köşeler düz olur.") +
     `<div class="r"><div class="t">Ekran</div><span style="font-size: 13px; color: #A1A1A6">Birincil ekran · ${main.width} × ${main.height}</span></div>`)}
@@ -536,6 +560,14 @@ document.addEventListener("click", (event) => {
   const on = (selector) => event.target.closest(selector);
   let el;
   if ((el = on("[data-pick]"))) return openPicker(el);
+  if ((el = on("[data-preset]"))) {
+    const [, , values] = PRESETS[Number(el.dataset.preset)];
+    for (const [key, value] of Object.entries(values)) {
+      S[key] = value;
+      send("set", { key, value });
+    }
+    return draw();
+  }
   // Where Windows keeps it, not a setting: the dock answers with the new state.
   if ((el = on("[data-startup]"))) {
     F.startup = !F.startup;
@@ -629,7 +661,7 @@ document.addEventListener("input", (event) => {
     const shown = document.querySelector(`[data-shown="${key}"]`);
     if (shown) shown.textContent = key === "dock.corner" ? t.value : "%" + t.value;
     const bar = document.getElementById("dockbar");
-    if (bar && key === "dock.glass") bar.style.background = `rgba(28,28,32,${(S[key] / 100).toFixed(2)})`;
+    if (bar && key === "dock.glass") bar.style.background = glassColour(S["dock.tint"], S[key]);
   }
   if (t.matches("[data-gallery-search]")) {
     ui.query = t.value;

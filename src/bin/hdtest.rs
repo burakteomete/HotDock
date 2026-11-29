@@ -1395,6 +1395,21 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
                 sleep(250);
             };
             press(73.0, 379.0);
+            // Clear glass from the Themes page: the bar is drawn without the blur behind it
+            // (or with it, if the user has clear glass); then the user's choice comes back.
+            let clear_was = saved_prefs()["themes.glass"].as_u64() == Some(1);
+            let (there, back_there) = if clear_was { (981.0, 1041.0) } else { (1041.0, 981.0) };
+            press(there, 373.0);
+            let glass_switched = wait_until(3000, || logged(&format!("clear: {},", !clear_was)).is_some());
+            sleep(300);
+            if let Some(bar) = probe::take().dock_rect {
+                probe::capture(bar, &run.folder.join(if clear_was { "glass-frosted.bmp" } else { "glass-clear.bmp" }));
+            }
+            press(back_there, 373.0);
+            let glass_back = wait_until(3000, || saved_prefs()["themes.glass"].as_u64() == Some(clear_was as u64));
+            run.check("themes", "the Themes page's glass choice did not reach the dock", glass_switched.is_some());
+            run.check("themes", "the glass choice could not be put back", glass_back.is_some());
+            scene["glass"] = json!({ "clearWas": clear_was, "switchedAfterMs": glass_switched, "backAfterMs": glass_back });
             press(73.0, 458.0);
             let page = wait_until(3000, || logged("Settings page shown: themes-apps").is_some());
             if rest_was == 0 {

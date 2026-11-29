@@ -553,7 +553,7 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
     unsafe {
         SetTimer(Some(window), SAVE_TIMER, 500, None);
     }
-    if key.starts_with("dock.") {
+    if key.starts_with("dock.") || key == "themes.glass" {
         apply_look(window);
     }
     if key == "behaviour.hide" {
@@ -611,6 +611,10 @@ fn look() -> Look {
         if let Some(opacity) = number("dock.dotOpacity") {
             look.dot_opacity = (opacity.clamp(10.0, 100.0) * 255.0 / 100.0).round() as u8;
         }
+        if let Some(tint) = prefs.get("dock.tint").and_then(|value| value.as_str()).and_then(hex_colour) {
+            look.tint = tint;
+        }
+        look.clear = number("themes.glass") == Some(1.0);
         if let Some(size) = number("dock.size") {
             look.size = (size.clamp(0.0, 2.0)) as usize;
         }
