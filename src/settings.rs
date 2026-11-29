@@ -13,6 +13,10 @@ pub struct Settings {
     /// The pinned apps, left to right.
     #[serde(default)]
     pub pins: Vec<Pin>,
+    /// Where the user dragged the apps, pinned or not, left to right (by `Entry::key`);
+    /// apps not running keep their places here for when they come back.
+    #[serde(default)]
+    pub order: Vec<String>,
     /// Whether the Claude usage tile is on (off unless the user turns it on).
     #[serde(default)]
     pub claude_usage: bool,

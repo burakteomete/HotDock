@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, PtInRect,
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetCursorPos, KillTimer, RegisterClassExW, SetForegroundWindow,
+    CreateWindowExW, DefWindowProcW, GetCursorPos, GetForegroundWindow, KillTimer, RegisterClassExW, SetForegroundWindow,
     SetTimer, SetWindowPos, ShowWindow, CS_DBLCLKS, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SW_HIDE, WA_INACTIVE, WM_ACTIVATE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
@@ -27,6 +27,9 @@ const CLASS: PCWSTR = w!("HotDockTrayPanel");
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIP_TIMER: usize = 1;
 const TIP_DELAY_MS: u32 = 400;
+/// While an icon's own menu may be open: how often the panel looks whether it is gone.
+const MENU_TIMER: usize = 2;
+const MENU_CHECK_MS: u32 = 100;
 
 /// Sizes at 100% scale. Cells as far apart as in the Windows taskbar's own panel (50
 /// pixels at 125%), five to a row as there.
@@ -69,6 +72,9 @@ struct State {
     dpi: u32,
     show_tip: Option<ShowTip>,
     opened: Option<Opened>,
+    /// An icon was right-clicked: its app's menu may be up (the process behind it). The
+    /// panel stays open while it is, as the Windows taskbar's does.
+    menu: Option<u32>,
 }
 
 thread_local! {
@@ -306,6 +312,7 @@ fn release(state: &mut State) {
     state.hot = None;
     state.tracking = false;
     state.shown = false;
+    state.menu = None;
     if let Some(root) = &state.root {
         let _ = root.Children().and_then(|children| children.RemoveAll());
     }
@@ -314,6 +321,7 @@ fn release(state: &mut State) {
         crate::shadow::hide(popup);
         unsafe {
             let _ = KillTimer(Some(popup), TIP_TIMER);
+            let _ = KillTimer(Some(popup), MENU_TIMER);
             let _ = ShowWindow(popup, SW_HIDE);
         }
     }
@@ -350,11 +358,64 @@ fn icon_at(point: POINT) -> Option<(u64, POINT)> {
     })
 }
 
+/// Whether an icon's menu still has the front: a menu window is up, or the front window is
+/// the app's own hidden one (apps bring one forward for their menu), or a borderless popup
+/// of the app (a menu of its own making). A real window of the app, or any other program's,
+/// means the menu is done with.
+fn menu_up(front: HWND, owner: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClassNameW, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, GWL_STYLE, WS_CAPTION};
+    unsafe {
+        if FindWindowW(w!("#32768"), None).is_ok_and(|menu| IsWindowVisible(menu).as_bool()) {
+            return true;
+        }
+        if front.0.is_null() {
+            return true;
+        }
+        let mut name = [0u16; 16];
+        let length = GetClassNameW(front, &mut name).max(0) as usize;
+        if String::from_utf16_lossy(&name[..length]) == "#32768" {
+            return true;
+        }
+        let mut process = 0u32;
+        GetWindowThreadProcessId(front, Some(&mut process));
+        if process != owner {
+            return false;
+        }
+        let style = GetWindowLongW(front, GWL_STYLE) as u32;
+        !IsWindowVisible(front).as_bool() || (style & WS_POPUP.0 != 0 && style & WS_CAPTION.0 != WS_CAPTION.0)
+    }
+}
+
 unsafe extern "system" fn window_proc(popup: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
-        // Another window came to the front: a click elsewhere, an app's own menu, anything.
+        // Another window came to the front: a click elsewhere closes the panel; an icon's
+        // own menu does not (it is watched until it goes).
         WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
-            hide();
+            if STATE.with(|state| state.try_borrow().is_ok_and(|state| state.menu.is_some())) {
+                SetTimer(Some(popup), MENU_TIMER, MENU_CHECK_MS, None);
+            } else {
+                hide();
+            }
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            // In front again: no menu to wait for.
+            STATE.with(|state| {
+                if let Ok(mut state) = state.try_borrow_mut() {
+                    state.menu = None;
+                }
+            });
+            let _ = KillTimer(Some(popup), MENU_TIMER);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == MENU_TIMER => {
+            let owner = STATE.with(|state| state.try_borrow().ok().and_then(|state| state.menu));
+            let front = GetForegroundWindow();
+            if front == popup {
+                let _ = KillTimer(Some(popup), MENU_TIMER);
+            } else if owner.is_none() || !menu_up(front, owner.unwrap_or(0)) {
+                hide();
+            }
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
@@ -427,6 +488,13 @@ unsafe extern "system" fn window_proc(popup: HWND, message: u32, wparam: WPARAM,
                     WM_LBUTTONDBLCLK => Press::Double,
                     _ => Press::Right,
                 };
+                if press == Press::Right {
+                    STATE.with(|state| {
+                        if let Ok(mut state) = state.try_borrow_mut() {
+                            state.menu = crate::tray::process_of(serial);
+                        }
+                    });
+                }
                 crate::tray::press(serial, press, at);
             }
             LRESULT(0)

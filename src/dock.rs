@@ -356,6 +356,8 @@ thread_local! {
     /// The dock's contents. Only the window's thread touches it.
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     static PINS: RefCell<Vec<Pin>> = const { RefCell::new(Vec::new()) };
+    /// Where the user dragged the apps, pinned or not (by `Entry::key`).
+    static ORDER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// What the settings window's pages set (see `settings::Settings::prefs`).
     static PREFS: RefCell<serde_json::Map<String, serde_json::Value>> = RefCell::new(serde_json::Map::new());
 }
@@ -483,6 +485,7 @@ fn load_pins() -> Vec<Pin> {
     CLAUDE_SAVED.store(saved.as_ref().is_some_and(|saved| saved.claude_usage), Ordering::SeqCst);
     if let Some(saved) = &saved {
         PREFS.with(|prefs| *prefs.borrow_mut() = saved.prefs.clone());
+        ORDER.with(|order| *order.borrow_mut() = saved.order.clone());
     }
     match saved {
         Some(saved) if saved.import_version >= crate::import::VERSION => saved.pins,
@@ -492,6 +495,7 @@ fn load_pins() -> Vec<Pin> {
             crate::settings::save(&crate::settings::Settings {
                 import_version: crate::import::VERSION,
                 pins: pins.clone(),
+                order: Vec::new(),
                 claude_usage: CLAUDE_SAVED.load(Ordering::SeqCst),
                 prefs: PREFS.with(|prefs| prefs.borrow().clone()),
             });
@@ -509,6 +513,7 @@ fn save_settings() {
     crate::settings::save(&crate::settings::Settings {
         import_version: crate::import::VERSION,
         pins,
+        order: ORDER.with(|order| order.borrow().clone()),
         claude_usage: CLAUDE_SAVED.load(Ordering::SeqCst),
         prefs: PREFS.with(|prefs| prefs.borrow().clone()),
     });
@@ -1133,17 +1138,35 @@ fn save_if_pending(window: HWND) {
     }
 }
 
-/// A drag ended (or was cut short): keep the order the pins were left in.
+/// The apps' new order after a drag: those on the dock as they are now; those remembered but
+/// not running each go back right after the app they followed before.
+fn remembered_order(before: &[String], shown: Vec<String>) -> Vec<String> {
+    let mut order = shown;
+    for (at, key) in before.iter().enumerate() {
+        if order.contains(key) {
+            continue;
+        }
+        let after = before[..at].iter().rev().find_map(|earlier| order.iter().position(|known| known == earlier));
+        order.insert(after.map_or(0, |index| index + 1), key.clone());
+    }
+    order
+}
+
+/// A drag ended (or was cut short): keep the order the apps were left in.
 fn finish_drag() {
     if !DRAGGING.swap(false, Ordering::SeqCst) {
         return;
     }
-    if let Some(order) = with_ui(|ui| ui.drag_end()).flatten() {
+    if let Some((order, keys)) = with_ui(|ui| ui.drag_end()).flatten() {
         PINS.with(|pins| {
             let mut pins = pins.borrow_mut();
             if order.len() == pins.len() && order.iter().all(|index| *index < pins.len()) {
                 *pins = order.iter().map(|index| pins[*index].clone()).collect();
             }
+        });
+        ORDER.with(|order| {
+            let mut order = order.borrow_mut();
+            *order = remembered_order(&order, keys);
         });
         save_pins();
         dump();
@@ -1479,7 +1502,7 @@ fn refresh() {
     if let Ok(mut known) = KNOWN_WINDOWS.lock() {
         *known = windows.iter().map(|window| window.hwnd).collect();
     }
-    let entries = PINS.with(|pins| apps::entries(&pins.borrow(), &windows));
+    let entries = PINS.with(|pins| ORDER.with(|order| apps::entries(&pins.borrow(), &windows, &order.borrow())));
     // Which window is in front, and which ask for attention. While one of the dock's own
     // panels is in front (its menu), the app that was in front before stays marked.
     let front = unsafe { GetForegroundWindow() };

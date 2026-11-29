@@ -47,6 +47,11 @@ pub struct Entry {
 
 impl Entry {
     /// This app as a pin.
+    /// What the dock remembers this app's place by: its application id, else its program.
+    pub fn key(&self) -> String {
+        self.app_id.clone().unwrap_or_else(|| self.exe.clone()).to_lowercase()
+    }
+
     pub fn to_pin(&self) -> Pin {
         Pin { name: self.name.clone(), launch: self.launch.clone(), exe: self.exe.clone(), app_id: self.app_id.clone() }
     }
@@ -197,7 +202,9 @@ fn running_entry(window: &AppWindow) -> Entry {
 
 /// The dock's buttons: every pin, with its windows if it runs, then the running apps
 /// that are not pinned.
-pub fn entries(pins: &[Pin], windows: &[AppWindow]) -> Vec<Entry> {
+/// The dock's apps: the pins, then the running apps that are not pinned; in the order the
+/// user dragged them into (`order`, by `Entry::key`), apps it has no place for at the end.
+pub fn entries(pins: &[Pin], windows: &[AppWindow], order: &[String]) -> Vec<Entry> {
     let mut entries: Vec<Entry> = pins
         .iter()
         .enumerate()
@@ -228,5 +235,9 @@ pub fn entries(pins: &[Pin], windows: &[AppWindow]) -> Vec<Entry> {
     // A stable order: by name, not by which window happens to be in front.
     unpinned.sort_by_key(|(_, entry)| entry.name.to_lowercase());
     entries.extend(unpinned.into_iter().map(|(_, entry)| entry));
+    // Where the user put them, as the Windows taskbar remembers it, pinned or not.
+    if !order.is_empty() {
+        entries.sort_by_key(|entry| order.iter().position(|key| *key == entry.key()).unwrap_or(usize::MAX));
+    }
     entries
 }

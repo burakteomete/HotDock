@@ -2666,10 +2666,11 @@ impl Ui {
         self.drag.is_some()
     }
 
-    /// Starts dragging the cell at `index` if it is a pinned app. `pointer` is where the
-    /// button went down (window pixels from the left).
+    /// Starts dragging the cell at `index` if it is an app, pinned or not (it moves among
+    /// the apps, as on the Windows taskbar). `pointer` is where the button went down
+    /// (window pixels from the left).
     pub fn drag_begin(&mut self, index: usize, pointer: i32) -> bool {
-        let pinned = |cell: &Cell| matches!(&cell.target, Target::App(entry) if entry.pinned);
+        let pinned = |cell: &Cell| matches!(&cell.target, Target::App(_));
         let Some(cell) = self.cells.get(index).filter(|cell| pinned(cell)) else {
             return false;
         };
@@ -2721,22 +2722,24 @@ impl Ui {
     }
 
     /// The drag is over: the cell settles into its place. Returns the pins' former
-    /// positions in their new order.
-    pub fn drag_end(&mut self) -> Option<Vec<usize>> {
+    /// positions in their new order, and every app's key left to right.
+    pub fn drag_end(&mut self) -> Option<(Vec<usize>, Vec<String>)> {
         let drag = self.drag.take()?;
         let home = self.slot(drag.index);
         self.cells[drag.index].left = self.apps_origin() + home;
         let _ = self.slide(&self.cells[drag.index].visual, home, 140);
-        let mut order = Vec::new();
+        let mut pins = Vec::new();
+        let mut keys = Vec::new();
         for cell in &mut self.cells {
             if let Target::App(entry) = &mut cell.target {
+                keys.push(entry.key());
                 if let Some(former) = entry.pin {
-                    entry.pin = Some(order.len());
-                    order.push(former);
+                    entry.pin = Some(pins.len());
+                    pins.push(former);
                 }
             }
         }
-        Some(order)
+        Some((pins, keys))
     }
 
     /// The middle of a cell, in window pixels from the left.

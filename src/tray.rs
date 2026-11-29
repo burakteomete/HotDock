@@ -95,6 +95,7 @@ pub struct Shown {
     pub pixels: Option<Vec<u8>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Press {
     Left,
     Double,
@@ -377,6 +378,11 @@ fn tell(icon: (isize, u32, u32, u32), event: u32, at: POINT) {
     unsafe {
         let _ = SendNotifyMessageW(HWND(window as _), callback, WPARAM(wparam), LPARAM(lparam));
     }
+}
+
+/// The process of the app behind an icon.
+pub fn process_of(serial: u64) -> Option<u32> {
+    ICONS.with(|icons| icons.borrow().iter().find(|icon| icon.serial == serial).map(|icon| icon.process))
 }
 
 fn find_serial(serial: u64) -> Option<((isize, u32, u32, u32), u32)> {

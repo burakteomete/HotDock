@@ -525,6 +525,7 @@ fn clicks(run: &mut Run) {
     // The quick settings come from the same program as the calendar and count as it.
     panel_toggle(run, dock, "status", hotdock::panels::Panel::Calendar);
     drag_reorder(run, dock);
+    drag_unpinned(run, dock);
 }
 
 /// Windows of unlike shapes side by side in the previews: a narrow one, a wide one and a
@@ -2208,6 +2209,71 @@ fn drag_reorder(run: &mut Run, dock: [i32; 4]) {
         let _ = SetCursorPos(cursor.x, cursor.y);
     }
     run.scenes.push(json!({ "name": "drag", "before": names(&before), "after": names(&after), "restored": names(&restored) }));
+}
+
+/// An app that is not pinned moves too, as on the Windows taskbar, and keeps its place:
+/// the test's own window is dragged to the front of the apps, closed and opened again, and
+/// comes back at the front; then it is dragged back to the end.
+fn drag_unpinned(run: &mut Run, dock: [i32; 4]) {
+    let apps = |run: &Run| -> Vec<(String, i32)> {
+        shown_apps(run)
+            .into_iter()
+            .filter(|cell| cell["kind"] == json!("app"))
+            .map(|cell| (cell["name"].as_str().unwrap_or("").to_owned(), cell["x"].as_i64().unwrap_or(0) as i32))
+            .collect()
+    };
+    let ours = |list: &[(String, i32)]| list.iter().position(|(name, _)| name == "hdtest");
+    let Some(window) = open_test_window() else { return };
+    let shown = wait_until(4000, || ours(&apps(run)).is_some());
+    let before = apps(run);
+    let (Some(_), Some(at)) = (shown, ours(&before)) else {
+        unsafe {
+            let _ = DestroyWindow(window);
+        }
+        return;
+    };
+    if before.len() < 3 {
+        unsafe {
+            let _ = DestroyWindow(window);
+        }
+        return;
+    }
+    let y = (dock[1] + dock[3]) / 2;
+    let mut cursor = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut cursor);
+    }
+    drag((dock[0] + before[at].1, y), (dock[0] + before[0].1 - 4, y));
+    let moved = ours(&apps(run)) == Some(0);
+    unsafe {
+        let _ = DestroyWindow(window);
+    }
+    pump();
+    let gone = wait_until(4000, || ours(&apps(run)).is_none());
+    let again = open_test_window();
+    let back = wait_until(4000, || ours(&apps(run)).is_some());
+    let remembered = back.is_some() && ours(&apps(run)) == Some(0);
+    // Back to the end, where a new app appears.
+    let now = apps(run);
+    if let (Some(first), Some(last)) = (now.first(), now.last()) {
+        if ours(&now) == Some(0) {
+            drag((dock[0] + first.1, y), (dock[0] + last.1 + 4, y));
+        }
+    }
+    let at_end = ours(&apps(run)) == Some(apps(run).len().saturating_sub(1));
+    if let Some(window) = again {
+        unsafe {
+            let _ = DestroyWindow(window);
+        }
+    }
+    pump();
+    unsafe {
+        let _ = SetCursorPos(cursor.x, cursor.y);
+    }
+    run.check("dragUnpinned", "an app that is not pinned could not be dragged to the front", moved);
+    run.check("dragUnpinned", "the app was not back where it had been dragged after it opened again", gone.is_some() && remembered);
+    run.check("dragUnpinned", "the app could not be dragged back to the end", at_end);
+    run.scenes.push(json!({ "name": "dragUnpinned", "before": before.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(), "moved": moved, "remembered": remembered, "atEnd": at_end }));
 }
 
 fn press_escape() {
