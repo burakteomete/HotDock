@@ -883,8 +883,7 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
     use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, FindWindowW, GetWindowRect, IsWindowVisible, PostMessageW, WM_CLOSE};
     let find = || unsafe { FindWindowW(w!("HotDockSettings"), None).ok().filter(|window| IsWindowVisible(*window).as_bool()) };
     let logged = |needle: &str| -> Option<String> {
-        let text = std::fs::read(paths::log_file()).ok()?;
-        let text = String::from_utf8_lossy(&text[(log_from as usize).min(text.len())..]).into_owned();
+        let text = log_since(log_from);
         text.lines().find(|line| line.contains(needle)).map(str::to_string)
     };
     let appeared = wait_until(5000, || find().is_some());
@@ -1284,8 +1283,7 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         // colours while the test's own window fills the screen, and lets them go once it
         // closed. Then the setting goes back to what it was.
         let count_logged = |needle: &str| -> usize {
-            let text = std::fs::read(paths::log_file()).unwrap_or_default();
-            String::from_utf8_lossy(&text[(log_from as usize).min(text.len())..]).lines().filter(|line| line.contains(needle)).count()
+            log_since(log_from).lines().filter(|line| line.contains(needle)).count()
         };
         let prefs_now = saved_prefs();
         let rest_was = prefs_now["apps.rest"].as_u64().unwrap_or(0);
@@ -1347,6 +1345,11 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             sleep(200);
         }
         scene["colours"] = colours;
+        scene["screens"] = other_screen_docks(run, &at, &logged);
+        unsafe {
+            let _ = SetForegroundWindow(window);
+        }
+        sleep(200);
         // So do the keys: Esc closes the window.
         press_escape();
         let mut closed = wait_until(3000, || find().is_none());
@@ -1370,6 +1373,141 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         scene["processesGoneAfterMs"] = json!(gone);
     }
     run.scenes.push(scene);
+}
+
+/// What the dock logged since `from` (the log's length when the test started looking),
+/// across a turn of the log: past 2 MB it becomes log.old.txt and a new one starts.
+fn log_since(from: u64) -> String {
+    let current = std::fs::read(paths::log_file()).unwrap_or_default();
+    if current.len() as u64 >= from {
+        return String::from_utf8_lossy(&current[from as usize..]).into_owned();
+    }
+    let old = std::fs::read(paths::log_file().with_extension("old.txt")).unwrap_or_default();
+    let mut text = String::from_utf8_lossy(&old[(from as usize).min(old.len())..]).into_owned();
+    text.push_str(&String::from_utf8_lossy(&current));
+    text
+}
+
+/// Every screen but the main one: where it is and its work area just now.
+fn other_screens() -> Vec<([i32; 4], [i32; 4])> {
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut windows::Win32::Foundation::RECT, found: LPARAM) -> windows::core::BOOL {
+        let found = unsafe { &mut *(found.0 as *mut Vec<([i32; 4], [i32; 4])>) };
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() && info.dwFlags & 1 == 0 {
+            let (screen, work) = (info.rcMonitor, info.rcWork);
+            found.push(([screen.left, screen.top, screen.right, screen.bottom], [work.left, work.top, work.right, work.bottom]));
+        }
+        true.into()
+    }
+    let mut found = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut found as *mut _ as isize));
+    }
+    found
+}
+
+/// The docks on the other screens, as their windows are: visible ones only.
+fn mirror_windows() -> Vec<[i32; 4]> {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
+    let mut found = Vec::new();
+    let mut after: Option<HWND> = None;
+    unsafe {
+        while let Ok(window) = FindWindowExW(None, after, w!("HotDockMirror"), windows::core::PCWSTR::null()) {
+            if window.is_invalid() {
+                break;
+            }
+            after = Some(window);
+            let mut rect = windows::Win32::Foundation::RECT::default();
+            if IsWindowVisible(window).as_bool() && GetWindowRect(window, &mut rect).is_ok() {
+                found.push([rect.left, rect.top, rect.right, rect.bottom]);
+            }
+        }
+    }
+    found
+}
+
+/// The docks on the other screens (with the settings window open): each screen the dock is
+/// on for has one along its bottom that keeps its strip of the screen, it shows the same
+/// apps as the main dock, a right click on it opens the dock's menu on that screen, and
+/// (with Burak's two screens) the Screens page turns it off and on again.
+fn other_screen_docks(run: &mut Run, at: &dyn Fn(f32, f32) -> (i32, i32), logged: &dyn Fn(&str) -> Option<String>) -> Value {
+    let prefs = saved_prefs_root()["prefs"].clone();
+    let new_screens = prefs["screens.newScreens"].as_bool().unwrap_or(true);
+    let on_for = |screen: &[i32; 4]| prefs[format!("screens.dock.{}_{}", screen[0], screen[1]).as_str()].as_bool().unwrap_or(new_screens);
+    let screens = other_screens();
+    let expected: Vec<([i32; 4], [i32; 4])> = screens.iter().copied().filter(|(screen, _)| on_for(screen)).collect();
+    let mut result = json!({ "screens": screens.len(), "expected": expected.len() });
+    if expected.is_empty() {
+        return result;
+    }
+    let hiding = prefs["behaviour.hide"].as_u64().unwrap_or(0) != 0;
+    let along = |screen: &[i32; 4], rect: &[i32; 4]| rect[0] == screen[0] && rect[2] == screen[2] && rect[3] == screen[3];
+    let placed = wait_until(3000, || {
+        let windows = mirror_windows();
+        expected.iter().all(|(screen, _)| windows.iter().any(|rect| along(screen, rect)))
+    });
+    let windows = mirror_windows();
+    run.check("screens", &format!("not every other screen has its dock ({windows:?} for {expected:?})"), placed.is_some());
+    let fresh = other_screens();
+    let strips_kept = hiding
+        || expected.iter().all(|(screen, _)| {
+            let work = fresh.iter().find(|(other, _)| other == screen).map(|(_, work)| *work);
+            let rect = windows.iter().find(|rect| along(screen, rect));
+            matches!((work, rect), (Some(work), Some(rect)) if work[3] == rect[1])
+        });
+    run.check("screens", &format!("a dock on another screen does not keep its strip of the screen ({fresh:?})"), strips_kept);
+    // The same apps as the main dock, unless the page asks for only those on the screen.
+    let count_apps = |cells: &Value| cells.as_array().map_or(0, |cells| cells.iter().filter(|cell| cell["kind"] == json!("app")).count());
+    let main_apps = shown_apps(run).iter().filter(|cell| cell["kind"] == json!("app")).count();
+    let mirrors: Value = std::fs::read_to_string(run.folder.join("mirrors.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
+    let mirror_apps: Vec<usize> = mirrors.as_array().map(|list| list.iter().map(|mirror| count_apps(&mirror["cells"])).collect()).unwrap_or_default();
+    if prefs["screens.apps"].as_u64().unwrap_or(0) == 0 {
+        run.check("screens", &format!("a dock on another screen shows other apps ({mirror_apps:?} against {main_apps})"), !mirror_apps.is_empty() && mirror_apps.iter().all(|count| *count == main_apps));
+    }
+    // A right click on its empty part: the dock's menu, above it on that screen.
+    let mut menu_ok = None;
+    if let Some(rect) = windows.iter().find(|rect| along(&expected[0].0, rect)).copied() {
+        right_click(rect[0] + 12, (rect[1] + rect[3]) / 2);
+        let menu = wait_until(2000, || menu_rect().is_some()).and_then(|_| menu_rect());
+        if let Some(menu) = menu {
+            probe::capture([rect[0], menu[1] - 20, rect[2].min(rect[0] + 900), rect[3]], &run.folder.join("screens-menu.bmp"));
+        }
+        press_escape();
+        wait_until(1000, || menu_rect().is_none());
+        menu_ok = Some(menu.is_some_and(|menu| menu[0] >= rect[0] && menu[2] <= rect[2] && menu[3] <= rect[1] + 4));
+        run.check("screens", &format!("a right click on the other screen's dock did not open the menu above it ({menu:?}, dock {rect:?})"), menu_ok == Some(true));
+        probe::capture([rect[0], rect[1] - 20, rect[2], rect[3]], &run.folder.join("screens-dock.bmp"));
+    }
+    // Off and on again from the Screens page, with Burak's layout (the map's places are known).
+    let mut toggled = Value::Null;
+    if screens.len() == 1 && screens[0].0 == [-1920, 147, 0, 1227] {
+        let (screen, work_before) = screens[0];
+        let press = |x: f32, y: f32| {
+            let (x, y) = at(x, y);
+            click(x, y);
+            sleep(300);
+        };
+        press(73.0, 335.0);
+        let page = wait_until(3000, || logged("Settings page shown: screens").is_some());
+        press(398.0, 187.0);
+        press(1050.0, 267.0);
+        let off = wait_until(4000, || {
+            let work = other_screens().first().map(|(_, work)| *work);
+            !mirror_windows().iter().any(|rect| along(&screen, rect)) && work.is_some_and(|work| work[3] == screen[3])
+        });
+        press(1050.0, 267.0);
+        let on = wait_until(4000, || {
+            let work = other_screens().first().map(|(_, work)| *work);
+            mirror_windows().iter().any(|rect| along(&screen, rect)) && work == Some(work_before)
+        });
+        run.check("screens", "the Screens page did not open", page.is_some());
+        run.check("screens", "turning the dock off for the other screen did not take it away and give the strip back", off.is_some());
+        run.check("screens", "turning the dock on again for the other screen did not bring it back", on.is_some());
+        toggled = json!({ "offAfterMs": off, "onAfterMs": on });
+    }
+    result = json!({ "screens": screens.len(), "expected": expected.len(), "windows": windows, "placedAfterMs": placed, "mirrorApps": mirror_apps, "mainApps": main_apps, "menuAbove": menu_ok, "toggled": toggled });
+    result
 }
 
 /// The Widgets page's list as the page shows it: the saved one (or the default), with the

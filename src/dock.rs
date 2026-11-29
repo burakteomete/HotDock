@@ -49,6 +49,8 @@ use crate::ui::{Grow, Look, MediaPart, Paint, Target, Ui, Widget};
 use crate::panels::{self, Panel};
 use crate::{instance, journal, log, taskbar, tracker, tray, watchdog, wide, words};
 
+mod mirrors;
+
 pub const WINDOW_CLASS: PCWSTR = w!("HotDockBar");
 
 const KEEP_HIDDEN_TIMER: usize = 1;
@@ -183,7 +185,7 @@ fn toggle_claude(window: HWND) {
         crate::claude::stop();
     }
     let state = claude_on().then(crate::claude::state);
-    if let Some(Err(e)) = with_ui(|ui| ui.set_claude(state)) {
+    if let Some(Err(e)) = with_all(|ui| ui.set_claude(state)) {
         log::error(&format!("the Claude tile could not be drawn: {e}"));
     }
     dump();
@@ -201,7 +203,7 @@ static MENU_AT_PRESS: AtomicBool = AtomicBool::new(false);
 
 /// Opens the notification area's panel above its tile, whose middle is at `centre`.
 fn open_tray(window: HWND, centre: i32) {
-    let dpi = WINDOW_DPI.load(Ordering::SeqCst);
+    let dpi = dpi_of(window);
     let mut dock = RECT::default();
     unsafe {
         let _ = GetWindowRect(window, &mut dock);
@@ -213,7 +215,7 @@ fn open_tray(window: HWND, centre: i32) {
 
 /// The notification area's panel opened or closed: its arrow turns.
 fn tray_opened(open: bool) {
-    with_ui(|ui| ui.tray_opened(open));
+    with_all(|ui| ui.tray_opened(open));
 }
 
 /// Shows (or takes down) the tip of an icon on the notification area's panel, in the
@@ -321,7 +323,35 @@ static KNOWN_WINDOWS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::
 /// Runs `action` on the dock's contents, unless they are busy (a message arrived in the
 /// middle of another one) or not there.
 fn with_ui<T>(action: impl FnOnce(&mut Ui) -> T) -> Option<T> {
+    // On another screen's dock, its own bar.
+    let current = mirrors::CURRENT.with(|current| current.get());
+    if current != 0 && current != DOCK_WINDOW.load(Ordering::SeqCst) {
+        return mirrors::with(current, action);
+    }
+    with_main(action)
+}
+
+/// The main dock's bar, whichever dock the message being handled is for.
+fn with_main<T>(action: impl FnOnce(&mut Ui) -> T) -> Option<T> {
     UI.with(|ui| ui.try_borrow_mut().ok().and_then(|mut ui| ui.as_mut().map(action)))
+}
+
+/// Runs `action` on the main dock's bar and on every other screen's; returns the main
+/// one's answer.
+fn with_all<T>(mut action: impl FnMut(&mut Ui) -> T) -> Option<T> {
+    let main = with_main(&mut action);
+    mirrors::each(|mirror| {
+        action(&mut mirror.ui);
+    });
+    main
+}
+
+/// The scale of the screen a dock window is on.
+fn dpi_of(window: HWND) -> u32 {
+    match unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window) } {
+        0 => WINDOW_DPI.load(Ordering::SeqCst),
+        dpi => dpi,
+    }
 }
 
 /// Windows calls this (on the dock's thread) when any window opens, closes, hides, is
@@ -496,6 +526,11 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
     if key == "widgets.dock" {
         apply_widgets();
     }
+    if key.starts_with("screens.") {
+        mirrors::sync();
+        mirrors::restyle();
+        refresh();
+    }
     // Widening turned off for a tile that is wide just now: it narrows at once.
     for (which, _, timer) in GROWING {
         if key.starts_with("widgets.hover.") && !hover_of(which).0 && with_ui(|ui| ui.expanded(which)) == Some(true) {
@@ -555,7 +590,8 @@ fn hex_colour(text: &str) -> Option<(u8, u8, u8)> {
 const LOOK_TIMER: usize = 13;
 fn apply_look(window: HWND) {
     let look = look();
-    match with_ui(|ui| ui.set_look(look)) {
+    mirrors::restyle();
+    match with_main(|ui| ui.set_look(look)) {
         Some(Ok(true)) => {
             log::info(&format!("Dock look changed: {look:?}."));
             // A new size, or floating: the window and the strip of the screen it keeps.
@@ -620,6 +656,7 @@ fn apply_hiding(window: HWND) {
         reveal(window);
     } else {
         position(window);
+        mirrors::place_all();
     }
     log::info(&format!("Hiding: {}.", ["off", "smart", "always"][mode as usize]));
 }
@@ -634,7 +671,7 @@ fn bar_needed(window: HWND, mode: u64) -> bool {
     if panels::open().is_some() {
         return true;
     }
-    if !HIDDEN.load(Ordering::SeqCst) && pointer_on_dock(window) {
+    if !HIDDEN.load(Ordering::SeqCst) && (pointer_on_dock(window) || mirrors::pointer_on_any()) {
         return true;
     }
     mode == 1 && !window_on_bar()
@@ -698,24 +735,35 @@ fn hide(window: HWND) {
     if HIDDEN.swap(true, Ordering::SeqCst) {
         return;
     }
+    let window = main_window(window);
     UNNEEDED_SINCE.store(0, Ordering::SeqCst);
     dismiss();
-    if let Some(Err(e)) = with_ui(|ui| {
+    if let Some(Err(e)) = with_main(|ui| {
         ui.hover(None);
         ui.sink(true)
     }) {
         log::error(&format!("the bar could not slide away: {e}"));
     }
+    mirrors::sink_all(true);
     unsafe {
         SetTimer(Some(window), SHRINK_TIMER, crate::ui::SINK_MOTION.as_millis() as u32 + 30, None);
     }
     log::info("Dock hidden.");
 }
 
+/// The main dock's window (what a hiding change works on, whichever dock it came from).
+fn main_window(fallback: HWND) -> HWND {
+    match DOCK_WINDOW.load(Ordering::SeqCst) {
+        0 => fallback,
+        main => HWND(main as _),
+    }
+}
+
 fn reveal(window: HWND) {
     if !HIDDEN.swap(false, Ordering::SeqCst) {
         return;
     }
+    let window = main_window(window);
     unsafe {
         let _ = KillTimer(Some(window), SHRINK_TIMER);
         let _ = KillTimer(Some(window), REVEAL_TIMER);
@@ -724,9 +772,11 @@ fn reveal(window: HWND) {
     UNNEEDED_SINCE.store(0, Ordering::SeqCst);
     // The window first (its contents are still below its edge), then they slide up.
     position(window);
-    if let Some(Err(e)) = with_ui(|ui| ui.sink(false)) {
+    mirrors::place_all();
+    if let Some(Err(e)) = with_main(|ui| ui.sink(false)) {
         log::error(&format!("the bar could not slide back: {e}"));
     }
+    mirrors::sink_all(false);
     log::info("Dock shown.");
 }
 
@@ -740,7 +790,8 @@ fn widget_order() -> Vec<Widget> {
 
 fn apply_widgets() {
     let order = widget_order();
-    match with_ui(|ui| ui.set_widgets(order.clone())) {
+    mirrors::restyle();
+    match with_main(|ui| ui.set_widgets(order.clone())) {
         Some(Ok(true)) => {
             log::info(&format!("Widgets: {order:?}."));
             dump();
@@ -766,11 +817,10 @@ const PAINT_CHECK_MS: u32 = 300;
 const FILL_SLACK: i32 = 8;
 
 /// The colours the dock should wear now, if any.
-fn wanted_paint() -> Option<Paint> {
+fn wanted_paint(monitor: HMONITOR) -> Option<Paint> {
     if !paint_on() {
         return None;
     }
-    let (monitor, _) = primary_monitor();
     let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
         let _ = GetMonitorInfoW(monitor, &mut info);
@@ -817,12 +867,13 @@ fn wanted_paint() -> Option<Paint> {
 }
 
 fn apply_paint() {
-    let paint = wanted_paint();
-    match with_ui(|ui| ui.set_paint(paint)) {
+    let paint = wanted_paint(primary_monitor().0);
+    match with_main(|ui| ui.set_paint(paint)) {
         Some(Ok(true)) => log::info(&format!("App colours: {paint:?}.")),
         Some(Err(e)) => log::error(&format!("the app colours could not be drawn: {e}")),
         _ => {}
     }
+    mirrors::paint_all();
 }
 
 /// App colours were turned on or off, or their settings changed.
@@ -880,7 +931,7 @@ fn present(window: HWND, index: usize) {
             unsafe {
                 let _ = GetWindowRect(window, &mut dock);
             }
-            crate::preview::show(&entry.windows, dock.left + centre, dock.top, WINDOW_DPI.load(Ordering::SeqCst));
+            crate::preview::show(&entry.windows, dock.left + centre, dock.top, dpi_of(window));
         }
         _ => {
             crate::preview::hide();
@@ -1003,7 +1054,7 @@ fn context_menu(window: HWND, target: Option<Target>, centre: Option<i32>) {
         let _ = GetWindowRect(window, &mut dock);
     }
     let anchor = centre.map_or(pointer.x, |centre| dock.left + centre);
-    crate::menu::show(rows, anchor, dock.top, WINDOW_DPI.load(Ordering::SeqCst));
+    crate::menu::show(rows, anchor, dock.top, dpi_of(window));
 }
 
 /// An entry of the menu was chosen.
@@ -1151,13 +1202,17 @@ fn open_sources(now: &crate::media::Now, entries: &[Entry]) {
     }
     MENU_APP.with(|app| *app.borrow_mut() = None);
     MENU_SOURCES.with(|kept| *kept.borrow_mut() = sources.iter().map(|source| source.app.clone()).collect());
-    let window = HWND(DOCK_WINDOW.load(Ordering::SeqCst) as _);
+    // Above the dock it was asked from.
+    let window = match mirrors::CURRENT.with(|current| current.get()) {
+        0 => HWND(DOCK_WINDOW.load(Ordering::SeqCst) as _),
+        current => HWND(current as _),
+    };
     let mut dock = RECT::default();
     unsafe {
         let _ = GetWindowRect(window, &mut dock);
     }
     let anchor = with_ui(|ui| ui.media_sources_at()).flatten().map_or(dock.left, |x| dock.left + x);
-    crate::menu::show(rows, anchor, dock.top, WINDOW_DPI.load(Ordering::SeqCst));
+    crate::menu::show(rows, anchor, dock.top, dpi_of(window));
     // While the list is up the arrow points down, as the notification area's does.
     with_ui(|ui| ui.sources_open(true));
 }
@@ -1198,7 +1253,8 @@ fn refresh() {
             wanting.clone()
         })
         .unwrap_or_default();
-    let shown = with_ui(|ui| {
+    mirrors::show_apps(&entries, front, &wanting);
+    let shown = with_main(|ui| {
         let rebuilt = ui.show(entries)?;
         Ok::<bool, windows::core::Error>(ui.mark(Some(front), &wanting) || rebuilt)
     });
@@ -1221,7 +1277,7 @@ static LAST_FRONT: AtomicIsize = AtomicIsize::new(0);
 /// For the test program: with HOTDOCK_DUMP set to a file, what the dock shows is written there.
 fn dump() {
     let Some(path) = std::env::var_os("HOTDOCK_DUMP") else { return };
-    let Some(layout) = with_ui(|ui| ui.layout()) else { return };
+    let Some(layout) = with_main(|ui| ui.layout()) else { return };
     let list: Vec<serde_json::Value> = layout
         .iter()
         .map(|(target, x, mark)| match target {
@@ -1229,7 +1285,7 @@ fn dump() {
             Target::Search => serde_json::json!({ "kind": "search", "name": "Search", "pinned": false, "windows": 0, "x": x }),
             Target::App(e) => serde_json::json!({ "kind": "app", "name": e.name, "pinned": e.pinned, "windows": e.windows.len(), "x": x, "exe": e.exe, "appId": e.app_id, "mark": format!("{mark:?}") }),
             Target::Clock => {
-                let face = with_ui(|ui| ui.clock_face()).flatten().unwrap_or_default();
+                let face = with_main(|ui| ui.clock_face()).flatten().unwrap_or_default();
                 serde_json::json!({ "kind": "clock", "name": "Clock", "pinned": false, "windows": 0, "x": x, "day": face.day, "date": face.date, "time": face.time })
             }
             Target::Tray => {
@@ -1244,20 +1300,20 @@ fn dump() {
                 serde_json::json!({ "kind": "tray", "name": "Tray", "pinned": false, "windows": 0, "x": x, "open": crate::traypanel::is_shown(), "icons": icons })
             }
             Target::Media => {
-                let now = with_ui(|ui| ui.media().cloned()).flatten();
+                let now = with_main(|ui| ui.media().cloned()).flatten();
                 serde_json::json!({
                     "kind": "media", "name": "Media", "pinned": false, "windows": 0, "x": x,
                     "playing": now.as_ref().map(|now| now.playing), "title": now.as_ref().map(|now| now.title.clone()),
                     "artist": now.as_ref().map(|now| now.artist.clone()), "app": now.as_ref().map(|now| now.app.clone()),
                     "cover": now.as_ref().map(|now| now.cover.is_some()), "length": now.as_ref().map(|now| now.length),
-                    "expanded": with_ui(|ui| ui.media_expanded()).unwrap_or(false),
+                    "expanded": with_main(|ui| ui.media_expanded()).unwrap_or(false),
                     "sources": now.as_ref().map_or(0, |now| now.sources.len()),
-                    "sourcesX": with_ui(|ui| ui.media_sources_at()).flatten()
+                    "sourcesX": with_main(|ui| ui.media_sources_at()).flatten()
                 })
             }
             Target::Claude => {
                 use crate::claude::State;
-                let state = with_ui(|ui| ui.claude()).flatten();
+                let state = with_main(|ui| ui.claude()).flatten();
                 let (kind, usage) = match state {
                     None => ("off", None),
                     Some(State::Waiting) => ("waiting", None),
@@ -1271,21 +1327,21 @@ fn dump() {
                     "kind": "claude", "name": "Claude", "pinned": false, "windows": 0, "x": x, "state": kind,
                     "session": usage.map(|usage| usage.session.used), "weekly": usage.map(|usage| usage.weekly.used),
                     "resetsKnown": usage.map(|usage| usage.session.resets.is_some() && usage.weekly.resets.is_some()),
-                    "expanded": with_ui(|ui| ui.claude_expanded()).unwrap_or(false)
+                    "expanded": with_main(|ui| ui.claude_expanded()).unwrap_or(false)
                 })
             }
             Target::System => {
-                let reading = with_ui(|ui| ui.system().cloned()).flatten();
+                let reading = with_main(|ui| ui.system().cloned()).flatten();
                 serde_json::json!({
                     "kind": "system", "name": "System", "pinned": false, "windows": 0, "x": x,
                     "cpu": reading.as_ref().map(|reading| reading.cpu), "ram": reading.as_ref().map(|reading| reading.ram),
                     "gpu": reading.as_ref().and_then(|reading| reading.gpu),
-                    "expanded": with_ui(|ui| ui.system_expanded()).unwrap_or(false)
+                    "expanded": with_main(|ui| ui.system_expanded()).unwrap_or(false)
                 })
             }
             Target::Status => {
                 use crate::status::Network;
-                let (network, sound) = with_ui(|ui| ui.status().clone()).unwrap_or((Network::None, None));
+                let (network, sound) = with_main(|ui| ui.status().clone()).unwrap_or((Network::None, None));
                 let (kind, internet, bars) = match network {
                     Network::None => ("none", false, 0),
                     Network::Wired { internet, .. } => ("wired", internet, 0),
@@ -1299,7 +1355,8 @@ fn dump() {
             }
         })
         .collect();
-    let _ = std::fs::write(path, serde_json::to_string_pretty(&list).unwrap_or_default());
+    let _ = std::fs::write(&path, serde_json::to_string_pretty(&list).unwrap_or_default());
+    mirrors::dump(&std::path::Path::new(&path).with_file_name("mirrors.json"));
 }
 
 /// A click on an app: open it, bring it to the front, or (if it is in front) minimize it.
@@ -1534,6 +1591,9 @@ pub fn run() -> i32 {
     register_appbar(window);
     position(window);
     watch_paint(window);
+    // The docks on the other screens.
+    mirrors::sync();
+    refresh();
     // A hiding mode starts looking now; the strip of the screen above already went with it.
     if hide_mode() != 0 {
         unsafe {
@@ -1749,6 +1809,7 @@ fn clean_up(window: HWND) {
             let mut data = appbar_data(window);
             tray::aside(|| SHAppBarMessage(ABM_REMOVE, &mut data));
         }
+        mirrors::remove_all();
     }
     save_if_pending(window);
     panels::restore_moved();
@@ -1763,6 +1824,26 @@ fn clean_up(window: HWND) {
 }
 
 unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Another screen's dock takes the pointer and its own timers like the main one; the
+    // rest of what the main dock handles is the main dock's alone.
+    if mirrors::is_mirror(window) {
+        let handled = (WM_MOUSEFIRST..=WM_MOUSELAST).contains(&message) || matches!(message, WM_MOUSELEAVE | WM_CAPTURECHANGED | WM_TIMER);
+        if message == MESSAGE_APPBAR {
+            if wparam.0 as u32 == ABN_POSCHANGED {
+                mirrors::place_all();
+                return LRESULT(0);
+            }
+        } else if !handled {
+            return DefWindowProcW(window, message, wparam, lparam);
+        }
+    }
+    let before = mirrors::CURRENT.with(|current| current.replace(window.0 as isize));
+    let answer = dock_proc(window, message, wparam, lparam);
+    mirrors::CURRENT.with(|current| current.set(before));
+    answer
+}
+
+unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // While the bar is away the window is the strip along the screen's edge: the pointer
     // resting on it brings the bar back, and nothing else the mouse does counts.
     if HIDDEN.load(Ordering::SeqCst) && (WM_MOUSEFIRST..=WM_MOUSELAST).contains(&message) {
@@ -1787,7 +1868,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             let pressed = PRESSED_CELL.load(Ordering::SeqCst);
             if wparam.0 & 0x0001 != 0 && pressed >= 0 && !DRAGGING.load(Ordering::SeqCst) {
                 let from = PRESSED_AT.load(Ordering::SeqCst);
-                let slack = 6 * WINDOW_DPI.load(Ordering::SeqCst) as i32 / 96;
+                let slack = 6 * dpi_of(window) as i32 / 96;
                 if (x - from).abs() > slack && with_ui(|ui| ui.drag_begin(pressed as usize, from)) == Some(true) {
                     DRAGGING.store(true, Ordering::SeqCst);
                     let _ = KillTimer(Some(window), TIP_TIMER);
@@ -1861,6 +1942,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             let _ = KillTimer(Some(window), SHRINK_TIMER);
             if HIDDEN.load(Ordering::SeqCst) {
                 position(window);
+                mirrors::place_all();
             }
             LRESULT(0)
         }
@@ -1906,7 +1988,8 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_TIMER if wparam.0 == PREVIEW_CLOSE_TIMER => {
             let _ = KillTimer(Some(window), PREVIEW_CLOSE_TIMER);
-            let on_dock = with_ui(|ui| ui.hovered().is_some()) == Some(true);
+            let mut on_dock = false;
+            with_all(|ui| on_dock |= ui.hovered().is_some());
             if !on_dock && !crate::preview::pointer_inside() {
                 crate::preview::hide();
             }
@@ -2022,7 +2105,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         MESSAGE_SYSTEM_CHANGED => {
             crate::system::acknowledge();
-            if let Some(Err(e)) = with_ui(|ui| ui.set_system(crate::system::reading())) {
+            if let Some(Err(e)) = with_all(|ui| ui.set_system(crate::system::reading())) {
                 log::error(&format!("the system tile could not be drawn: {e}"));
             }
             dump();
@@ -2031,7 +2114,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         MESSAGE_CLAUDE_CHANGED => {
             crate::claude::acknowledge();
             if claude_on() {
-                if let Some(Err(e)) = with_ui(|ui| ui.set_claude(Some(crate::claude::state()))) {
+                if let Some(Err(e)) = with_all(|ui| ui.set_claude(Some(crate::claude::state()))) {
                     log::error(&format!("the Claude tile could not be drawn: {e}"));
                 }
                 dump();
@@ -2041,7 +2124,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         MESSAGE_MEDIA_CHANGED => {
             crate::media::acknowledge();
             let now = crate::media::now();
-            if let Some(Err(e)) = with_ui(|ui| ui.set_media(now)) {
+            if let Some(Err(e)) = with_all(|ui| ui.set_media(now.clone())) {
                 log::error(&format!("the media tile could not be drawn: {e}"));
             }
             dump();
@@ -2050,7 +2133,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         MESSAGE_STATUS_CHANGED => {
             crate::status::acknowledge();
             let (network, sound) = (crate::status::network(), crate::status::sound());
-            if let Some(Ok(true)) = with_ui(|ui| ui.set_status(network, sound)) {
+            if let Some(Ok(true)) = with_all(|ui| ui.set_status(network.clone(), sound)) {
                 dump();
             }
             LRESULT(0)
@@ -2076,10 +2159,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == CLOCK_TIMER => {
-            if let Some(Ok(true)) = with_ui(|ui| ui.tick()) {
+            if let Some(Ok(true)) = with_all(|ui| ui.tick()) {
                 dump();
             }
-            if let Some(Err(e)) = with_ui(|ui| ui.claude_tick()) {
+            if let Some(Err(e)) = with_all(|ui| ui.claude_tick()) {
                 log::error(&format!("the Claude tile could not be drawn: {e}"));
             }
             SetTimer(Some(window), CLOCK_TIMER, crate::clock::until_next_minute(), None);
@@ -2119,6 +2202,9 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_DISPLAYCHANGE => {
             position(window);
+            // A screen came or went: the docks on the other screens follow.
+            mirrors::sync();
+            refresh_soon();
             LRESULT(0)
         }
         MESSAGE_EXIT => {

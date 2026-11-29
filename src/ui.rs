@@ -516,7 +516,15 @@ struct ClockParts {
 
 impl Ui {
     pub fn new(window: HWND, tip_window: Option<HWND>, dpi: u32, window_width: i32) -> Result<Ui> {
-        let gfx = Gfx::new(window)?;
+        Ui::drawn_by(Gfx::new(window)?, window, tip_window, dpi, window_width)
+    }
+
+    /// A bar in another window (another screen's dock), drawn by the main bar's compositor.
+    pub fn beside(main: &Gfx, window: HWND, tip_window: Option<HWND>, dpi: u32, window_width: i32) -> Result<Ui> {
+        Ui::drawn_by(main.for_window(window)?, window, tip_window, dpi, window_width)
+    }
+
+    fn drawn_by(gfx: Gfx, window: HWND, tip_window: Option<HWND>, dpi: u32, window_width: i32) -> Result<Ui> {
         let tip = tip_window.and_then(|tip_window| {
             let (target, root) = gfx.attach(tip_window).ok()?;
             Some(Tip { window: tip_window, _target: target, root })

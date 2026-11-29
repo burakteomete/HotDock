@@ -110,6 +110,17 @@ pub struct Gfx {
 }
 
 impl Gfx {
+    /// The same compositor and devices drawing into another window of the same thread, with
+    /// a root of its own (a thread can only have one compositor set up for it).
+    pub fn for_window(&self, window: HWND) -> Result<Gfx> {
+        let (target, root) = self.attach(window)?;
+        let mut other = self.clone();
+        other._target = target;
+        other.root = root;
+        other.growth = std::cell::RefCell::new(None);
+        Ok(other)
+    }
+
     /// Sets the compositor up for `window`. Must run on the window's thread.
     pub fn new(window: HWND) -> Result<Gfx> {
         let options = DispatcherQueueOptions {
