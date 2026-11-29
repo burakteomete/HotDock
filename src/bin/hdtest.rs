@@ -922,8 +922,43 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         // The window with a bit of the desktop around it: the corners and the shadow.
         probe::capture([rect.left - 40, rect.top - 40, rect.right + 40, rect.bottom + 40], &run.folder.join("settings.bmp"));
         let processes = dock_pid.map(probe::webview_processes).unwrap_or_default();
-        // The mouse reaches the page: a click on "Dock" in the side menu opens that page.
         let scale = (rect.right - rect.left) as f32 / 1120.0;
+        // "Start with Windows" on the Home page (where the window opens): the switch writes
+        // the Run value for this very program, and takes it away again; the user's own state
+        // comes back. When the value starts something else, it is left alone. Anything else
+        // that would start a dock when Windows starts is reported (its name and command).
+        let ours = format!("\"{}\"", run.exe.display());
+        let startup_was = hotdock::startup::saved_command();
+        let mut startup_test = json!({ "was": startup_was.as_ref().map(|command| if command.eq_ignore_ascii_case(&ours) { "this HotDock" } else { "something else" }) });
+        if startup_was.as_ref().is_none_or(|command| command.eq_ignore_ascii_case(&ours)) {
+            let was_on = startup_was.is_some();
+            let switch = (rect.left + (1050.0 * scale) as i32, rect.top + (244.0 * scale) as i32);
+            click(switch.0, switch.1);
+            let flipped = wait_until(3000, || hotdock::startup::saved_command().is_some() != was_on);
+            let now = hotdock::startup::saved_command();
+            sleep(400);
+            click(switch.0, switch.1);
+            let back = wait_until(3000, || hotdock::startup::saved_command().is_some() == was_on);
+            run.check("settings", "\"Start with Windows\" did not change what Windows starts", flipped.is_some());
+            run.check("settings", "\"Start with Windows\" did not write this HotDock's path", was_on || now.as_ref().is_some_and(|command| command.eq_ignore_ascii_case(&ours)));
+            run.check("settings", "\"Start with Windows\" could not be put back", back.is_some());
+            startup_test["flippedAfterMs"] = json!(flipped);
+            startup_test["backAfterMs"] = json!(back);
+        }
+        let entries: Vec<Value> = hotdock::startup::related_entries().into_iter().map(|(place, name, command)| json!({ "place": place, "name": name, "command": command })).collect();
+        let startup_folder = std::env::var("APPDATA").map(|appdata| Path::new(&appdata).join(r"Microsoft\Windows\Start Menu\Programs\Startup")).ok();
+        let shortcuts: Vec<String> = startup_folder
+            .and_then(|folder| std::fs::read_dir(folder).ok())
+            .map(|entries| entries.flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).filter(|name| name.to_lowercase().contains("hotdock") || name.to_lowercase().contains("opentaskbar")).collect())
+            .unwrap_or_default();
+        let tasks: Vec<String> = std::process::Command::new("schtasks")
+            .args(["/query", "/fo", "csv", "/nh"])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).lines().filter(|line| line.to_lowercase().contains("hotdock") || line.to_lowercase().contains("opentaskbar")).map(str::to_string).collect())
+            .unwrap_or_default();
+        startup_test["others"] = json!({ "run": entries, "startupFolder": shortcuts, "tasks": tasks });
+        scene["startup"] = startup_test;
+        // The mouse reaches the page: a click on "Dock" in the side menu opens that page.
         click(rect.left + (73.0 * scale) as i32, rect.top + (203.0 * scale) as i32);
         let dock_page = wait_until(3000, || logged("Settings page shown: dock").is_some());
         sleep(300);

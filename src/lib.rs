@@ -28,6 +28,7 @@ pub mod settings;
 pub mod settings_pages;
 pub mod settings_window;
 pub mod shadow;
+pub mod startup;
 pub mod status;
 pub mod system;
 pub mod taskbar;

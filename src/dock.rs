@@ -541,6 +541,13 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
         }
         return;
     }
+    // Kept where Windows looks for it, not in the settings file; the page is told how it
+    // came out.
+    if key == "home.startup" {
+        crate::startup::set(value.as_bool().unwrap_or(false));
+        crate::settings_window::refresh();
+        return;
+    }
     PREFS.with(|prefs| prefs.borrow_mut().insert(key.to_string(), value));
     SAVE_PENDING.store(true, Ordering::SeqCst);
     unsafe {

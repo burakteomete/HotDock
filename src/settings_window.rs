@@ -302,7 +302,8 @@ fn arrived(window: HWND, text: &str) {
     }
 }
 
-/// What the pages show but do not set: HotDock's version, the screens, the pinned apps.
+/// What the pages show but do not keep in the settings file: HotDock's version, the
+/// screens, the pinned apps, the widgets' states, whether it starts with Windows.
 fn facts() -> serde_json::Value {
     let apps: Vec<serde_json::Value> = crate::dock::pinned_apps()
         .into_iter()
@@ -327,7 +328,8 @@ fn facts() -> serde_json::Value {
     };
     serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "screens": screens(), "apps": apps, "gpu": gpu, "claude": claude,
-        "github": { "state": github, "login": login, "key": crate::github::has_key() }
+        "github": { "state": github, "login": login, "key": crate::github::has_key() },
+        "startup": crate::startup::enabled()
     })
 }
 
