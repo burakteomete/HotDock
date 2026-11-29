@@ -8,7 +8,7 @@ use windows::core::{Interface, Result, HSTRING};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
     AnimationIterationBehavior, CompositionColorBrush, CompositionRoundedRectangleGeometry,
-    CompositionSurfaceBrush, ContainerVisual, ShapeVisual,
+    CompositionSpriteShape, CompositionSurfaceBrush, ContainerVisual, ShapeVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -192,6 +192,19 @@ impl Look {
     }
 }
 
+/// The colours the dock takes on while an app fills the screen (App colours): the bar's
+/// empty places, and the strip behind the dock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Paint {
+    pub bar: (u8, u8, u8),
+    pub back: (u8, u8, u8),
+}
+
+/// How long the strip behind the dock takes to spread from the middle, or to draw back.
+const PAINT_SPREAD: Duration = Duration::from_millis(220);
+/// How long the colours take to change from one app's to another's.
+const PAINT_CHANGE: Duration = Duration::from_millis(160);
+
 /// How tall the dock's window is at this scale and look: the bar, and the air under it
 /// when it floats.
 pub fn window_height(dpi: u32, look: Look) -> i32 {
@@ -372,6 +385,11 @@ pub struct Ui {
     window: HWND,
     dpi: u32,
     look: Look,
+    /// The app colours shown just now, the brush of the bar's tint, and the strip behind
+    /// the dock with its brush.
+    paint: Option<Paint>,
+    tint: Option<CompositionColorBrush>,
+    back: Option<(SpriteVisual, CompositionColorBrush)>,
     tip: Option<Tip>,
     tip_shown: bool,
     pill: Option<ContainerVisual>,
@@ -454,6 +472,9 @@ impl Ui {
             window,
             dpi,
             look: Look::default(),
+            paint: None,
+            tint: None,
+            back: None,
             tip,
             tip_shown: false,
             pill: None,
@@ -547,6 +568,60 @@ impl Ui {
         let width = self.pill_width + self.extra;
         let left = ((self.window_width - width) / 2.0).round();
         (left, left + width)
+    }
+
+    /// Takes on an app's colours (or gives them back, `None`): the bar's empty places
+    /// change colour, and the strip behind the dock spreads from the middle to the edges.
+    /// Between two apps the colours change over.
+    pub fn set_paint(&mut self, paint: Option<Paint>) -> Result<bool> {
+        if paint == self.paint {
+            return Ok(false);
+        }
+        let before = self.paint;
+        self.paint = paint;
+        let compositor = self.gfx.compositor.clone();
+        let colour = |rgb: (u8, u8, u8)| color(0xFF, rgb.0, rgb.1, rgb.2);
+        let change = |brush: &CompositionColorBrush, to: windows::UI::Color| -> Result<()> {
+            let animation = compositor.CreateColorKeyFrameAnimation()?;
+            animation.InsertKeyFrame(1.0, to)?;
+            animation.SetDuration(PAINT_CHANGE.into())?;
+            brush.StartAnimation(&HSTRING::from("Color"), &animation)
+        };
+        if let Some(tint) = &self.tint {
+            change(tint, paint.map_or(color(self.look.glass, 0x1C, 0x1C, 0x20), |paint| colour(paint.bar)))?;
+        }
+        if self.back.is_none() {
+            let brush = compositor.CreateColorBrush()?;
+            let back = compositor.CreateSpriteVisual()?;
+            back.SetBrush(&brush)?;
+            back.SetScale(windows_numerics::Vector3 { X: 0.0, Y: 1.0, Z: 1.0 })?;
+            let (width, height) = (self.window_width, window_height(self.dpi, self.look) as f32);
+            back.SetSize(v2(width, height))?;
+            back.SetCenterPoint(v3(width / 2.0, 0.0))?;
+            self.gfx.root.Children()?.InsertAtBottom(&back)?;
+            self.back = Some((back, brush));
+        }
+        let Some((back, brush)) = &self.back else { return Ok(true) };
+        let spread = |to: f32, ease: windows::UI::Composition::CompositionEasingFunction| -> Result<()> {
+            let animation = compositor.CreateScalarKeyFrameAnimation()?;
+            animation.InsertKeyFrameWithEasingFunction(1.0, to, &ease)?;
+            animation.SetDuration(PAINT_SPREAD.into())?;
+            back.StartAnimation(&HSTRING::from("Scale.X"), &animation)
+        };
+        match (before, paint) {
+            (None, Some(paint)) => {
+                brush.SetColor(colour(paint.back))?;
+                spread(1.0, compositor.CreateCubicBezierEasingFunction(v2(0.2, 0.8), v2(0.2, 1.0))?.cast()?)?;
+            }
+            (Some(_), Some(paint)) => change(brush, colour(paint.back))?,
+            (Some(_), None) => spread(0.0, compositor.CreateCubicBezierEasingFunction(v2(0.4, 0.0), v2(1.0, 1.0))?.cast()?)?,
+            (None, None) => {}
+        }
+        Ok(true)
+    }
+
+    pub fn paint(&self) -> Option<Paint> {
+        self.paint
     }
 
     /// Slides everything below the window's bottom edge (`down`), out of sight, or back up
@@ -681,9 +756,16 @@ impl Ui {
             self.gfx.liquid_edge(pill_width, m.bar, tall, m.corner),
         );
         self.gfx.growing(None);
+        let tint = background.1?;
         pill.Children()?.InsertAtTop(&background.0?)?;
-        pill.Children()?.InsertAtTop(&background.1?)?;
+        pill.Children()?.InsertAtTop(&tint)?;
         pill.Children()?.InsertAtTop(&background.2?)?;
+        // The tint's brush, so that an app's colour can take its place.
+        let tint_brush: CompositionColorBrush = tint.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.FillBrush()?.cast()?;
+        if let Some(paint) = self.paint {
+            tint_brush.SetColor(color(0xFF, paint.bar.0, paint.bar.1, paint.bar.2))?;
+        }
+        self.tint = Some(tint_brush);
         // Each tile that widens moves over what comes after it: the Claude tile follows the
         // media tile, the apps and the system tile follow both, and what comes after the
         // system tile follows all three.
@@ -871,6 +953,13 @@ impl Ui {
         self.hide_tip();
         let root = self.gfx.root.Children()?;
         root.RemoveAll()?;
+        // The strip behind the dock, under everything, as wide and tall as the window.
+        if let Some((back, _)) = &self.back {
+            let (width, height) = (self.window_width, window_height(self.dpi, self.look) as f32);
+            back.SetSize(v2(width, height))?;
+            back.SetCenterPoint(v3(width / 2.0, 0.0))?;
+            root.InsertAtTop(back)?;
+        }
         root.InsertAtTop(&pill)?;
         self.pill = Some(pill);
         self.right = Some(right);

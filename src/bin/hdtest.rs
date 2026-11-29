@@ -22,7 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos,
     GetForegroundWindow, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, PeekMessageW,
-    RegisterClassW, SetCursorPos, ShowWindow, TranslateMessage, MSG, PM_REMOVE, SW_MINIMIZE,
+    RegisterClassW, SetCursorPos, SetForegroundWindow, ShowWindow, TranslateMessage, MSG, PM_REMOVE, SW_MAXIMIZE, SW_MINIMIZE,
     SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
@@ -1229,6 +1229,8 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
                 let now = probe::take();
                 height(&now) == full && now.work_area == shown_state.work_area
             });
+            // Written half a second after the last change.
+            wait_until(3000, || saved_hide().unwrap_or(0) == 0);
             run.check("hiding", "the bar did not hide with \"Hep\" (or the screen strip stayed)", always_hid.is_some());
             run.check("hiding", "the pointer on the screen's edge did not bring the bar back", came.is_some());
             run.check("hiding", "the bar did not hide again after the pointer left", went_again.is_some());
@@ -1243,6 +1245,73 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             run.errors.push(format!("hiding: not tried (hiding was {hide_was} before the test, or no dock)"));
         }
         scene["hiding"] = hiding;
+        // App colours: with "Varsayılan renk" for apps not on the list, the dock takes those
+        // colours while the test's own window fills the screen, and lets them go once it
+        // closed. Then the setting goes back to what it was.
+        let count_logged = |needle: &str| -> usize {
+            let text = std::fs::read(paths::log_file()).unwrap_or_default();
+            String::from_utf8_lossy(&text[(log_from as usize).min(text.len())..]).lines().filter(|line| line.contains(needle)).count()
+        };
+        let prefs_now = saved_prefs();
+        let rest_was = prefs_now["apps.rest"].as_u64().unwrap_or(0);
+        let saved_rest = || saved_prefs()["apps.rest"].as_u64().unwrap_or(0);
+        let mut colours = json!({ "restWas": rest_was });
+        if prefs_now["apps.on"].as_bool().unwrap_or(true) && prefs_now["behaviour.hide"].as_u64().unwrap_or(0) != 1 {
+            let rgb = |key: &str| -> (u8, u8, u8) {
+                let text = prefs_now[key].as_str().unwrap_or("#1C1C20").trim_start_matches('#').to_string();
+                let part = |at: usize| u8::from_str_radix(text.get(at..at + 2).unwrap_or("1C"), 16).unwrap_or(0x1C);
+                (part(0), part(2), part(4))
+            };
+            let (bar, back) = (rgb("apps.restBar"), rgb("apps.restBack"));
+            let expected = format!("App colours: Some(Paint {{ bar: {bar:?}, back: {back:?} }})");
+            let press = |x: f32, y: f32| {
+                let (x, y) = at(x, y);
+                click(x, y);
+                sleep(250);
+            };
+            press(73.0, 379.0);
+            press(73.0, 458.0);
+            let page = wait_until(3000, || logged("Settings page shown: themes-apps").is_some());
+            if rest_was == 0 {
+                press(458.0, 461.0);
+            }
+            let rest_on = wait_until(3000, || saved_rest() == 1);
+            let painted_before = count_logged(&expected);
+            let any_before = count_logged("App colours:");
+            let filler = open_test_window_at(200, 200, 800, 600);
+            if let Some(filler) = filler {
+                unsafe {
+                    let _ = ShowWindow(filler, SW_MAXIMIZE);
+                }
+            }
+            let painted = wait_until(3000, || count_logged(&expected) > painted_before);
+            sleep(400);
+            if let Some(bar) = probe::take().dock_rect {
+                probe::capture([bar[0], bar[1] - 20, bar[2], bar[3]], &run.folder.join("app-colours.bmp"));
+            }
+            let any_painted = count_logged("App colours:");
+            if let Some(filler) = filler {
+                unsafe {
+                    let _ = DestroyWindow(filler);
+                }
+            }
+            let let_go = wait_until(3000, || count_logged("App colours:") > any_painted);
+            if rest_was == 0 {
+                press(341.0, 461.0);
+            }
+            let rest_back = wait_until(3000, || saved_rest() == rest_was);
+            run.check("colours", "the App colours page did not open", page.is_some());
+            run.check("colours", "\"Varsayılan renk\" was not saved", rest_on.is_some());
+            run.check("colours", &format!("the dock did not take the default colours under a window filling the screen ({expected})"), painted.is_some());
+            run.check("colours", "the dock kept the colours after the window closed", let_go.is_some());
+            run.check("colours", "the App colours setting could not be put back", rest_back.is_some());
+            colours = json!({ "restWas": rest_was, "paintedAfterMs": painted, "letGoAfterMs": let_go, "before": any_before, "backAfterMs": rest_back });
+            unsafe {
+                let _ = SetForegroundWindow(window);
+            }
+            sleep(200);
+        }
+        scene["colours"] = colours;
         // So do the keys: Esc closes the window.
         press_escape();
         let mut closed = wait_until(3000, || find().is_none());

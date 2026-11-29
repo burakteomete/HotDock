@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::apps::{self, Entry, Pin};
-use crate::ui::{Grow, Look, MediaPart, Target, Ui};
+use crate::ui::{Grow, Look, MediaPart, Paint, Target, Ui};
 use crate::panels::{self, Panel};
 use crate::{instance, journal, log, taskbar, tracker, tray, watchdog, wide, words};
 
@@ -444,7 +444,25 @@ static SAVE_PENDING: AtomicBool = AtomicBool::new(false);
 pub fn prefs() -> serde_json::Map<String, serde_json::Value> {
     let mut all = PREFS.with(|prefs| prefs.borrow().clone());
     all.insert("claude".into(), serde_json::Value::Bool(CLAUDE_SAVED.load(Ordering::SeqCst)));
+    all.entry("apps.list").or_insert_with(default_app_colours);
     all
+}
+
+/// The App colours list until the page changes it: the earlier HotDock's colours, with the
+/// app's badge colour (`icon`) and the colour of its window in the page's preview (`win`).
+/// This is the one place they are written down; the page gets them with the settings.
+const DEFAULT_APP_COLOURS: &str = r##"[
+    { "name": "Spotify", "exe": "spotify.exe", "icon": "#1DB954", "win": "#121212", "bar": "#121212", "back": "#000000" },
+    { "name": "Photoshop", "exe": "photoshop.exe", "icon": "#31A8FF", "win": "#323232", "bar": "#323232", "back": "#323232" },
+    { "name": "Dosya Gezgini", "exe": "explorer.exe", "icon": "#E8B04A", "win": "#1C1C1C", "bar": "#1C1C1C", "back": "#1C1C1C" },
+    { "name": "Steam", "exe": "steam.exe", "icon": "#2A475E", "win": "#171D25", "bar": "#171D25", "back": "#171D25" },
+    { "name": "Unity", "exe": "unity.exe", "icon": "#4C4C4C", "win": "#141414", "bar": "#141414", "back": "#141414" },
+    { "name": "VS Code", "exe": "code.exe", "icon": "#007ACC", "win": "#191920", "bar": "#191920", "back": "#191920" },
+    { "name": "Claude", "exe": "claude.exe", "icon": "#D97757", "win": "#191919", "bar": "#191919", "back": "#191919" }
+]"##;
+
+fn default_app_colours() -> serde_json::Value {
+    serde_json::from_str(DEFAULT_APP_COLOURS).unwrap_or_else(|_| serde_json::Value::Array(Vec::new()))
 }
 
 /// The pinned apps, as the settings window lists them: name and program.
@@ -471,6 +489,9 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
     }
     if key == "behaviour.hide" {
         apply_hiding(window);
+    }
+    if key == "behaviour.hide" || key.starts_with("apps.") {
+        watch_paint(window);
     }
     // Widening turned off for a tile that is wide just now: it narrows at once.
     for (which, _, timer) in GROWING {
@@ -704,6 +725,93 @@ fn reveal(window: HWND) {
         log::error(&format!("the bar could not slide back: {e}"));
     }
     log::info("Dock shown.");
+}
+
+/// App colours (Themes → App colours): while an app's window fills the screen, the bar's
+/// empty places and the strip behind the dock take that app's colours. Off while smart
+/// hiding is on: the bar goes away then anyway.
+fn paint_on() -> bool {
+    let on = PREFS.with(|prefs| prefs.borrow().get("apps.on").and_then(|on| on.as_bool()).unwrap_or(true));
+    on && hide_mode() != 1
+}
+
+/// While app colours are on: looks a few times a second which app fills the screen (a
+/// window can be maximized or restored without anything else happening).
+const PAINT_TIMER: usize = 17;
+const PAINT_CHECK_MS: u32 = 300;
+/// How far from the work area's edges a window may stop and still fill the screen.
+const FILL_SLACK: i32 = 8;
+
+/// The colours the dock should wear now, if any.
+fn wanted_paint() -> Option<Paint> {
+    if !paint_on() {
+        return None;
+    }
+    let (monitor, _) = primary_monitor();
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let _ = GetMonitorInfoW(monitor, &mut info);
+    }
+    let work = info.rcWork;
+    // The front-most app window that fills the screen; smaller ones in front of it do not
+    // change what the dock sits against.
+    let filling = tracker::snapshot().into_iter().find(|app| unsafe {
+        let shown = HWND(app.hwnd as _);
+        if IsIconic(shown).as_bool() {
+            return false;
+        }
+        let mut frame = RECT::default();
+        if DwmGetWindowAttribute(shown, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
+            return false;
+        }
+        frame.left <= work.left + FILL_SLACK && frame.right >= work.right - FILL_SLACK && frame.top <= work.top + FILL_SLACK && frame.bottom >= work.bottom - FILL_SLACK
+    })?;
+    let file = |path: &str| path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase();
+    let exe = file(&filling.exe);
+    let pins = PINS.with(|pins| pins.borrow().clone());
+    PREFS.with(|prefs| {
+        let prefs = prefs.borrow();
+        let colour = |value: Option<&serde_json::Value>, default: (u8, u8, u8)| value.and_then(|value| value.as_str()).and_then(hex_colour).unwrap_or(default);
+        let list = prefs.get("apps.list").cloned().unwrap_or_else(default_app_colours);
+        let own = list.as_array().into_iter().flatten().find(|entry| {
+            let wanted = entry["exe"].as_str().map(file).unwrap_or_default();
+            !wanted.is_empty()
+                && (wanted == exe
+                    // A pinned app whose shortcut names another program than its windows
+                    // (Spotify from the Store): matched by its application id.
+                    || pins.iter().any(|pin| file(&pin.exe) == wanted && pin.app_id.is_some() && pin.app_id == filling.app_id))
+        });
+        if let Some(entry) = own {
+            let base = (0x1C, 0x1C, 0x20);
+            return Some(Paint { bar: colour(entry.get("bar"), base), back: colour(entry.get("back"), base) });
+        }
+        // Apps not on the list: the dock's own look, or the default colours.
+        (prefs.get("apps.rest").and_then(|rest| rest.as_u64()) == Some(1)).then(|| Paint {
+            bar: colour(prefs.get("apps.restBar"), (0x1C, 0x1C, 0x20)),
+            back: colour(prefs.get("apps.restBack"), (0x1C, 0x1C, 0x20)),
+        })
+    })
+}
+
+fn apply_paint() {
+    let paint = wanted_paint();
+    match with_ui(|ui| ui.set_paint(paint)) {
+        Some(Ok(true)) => log::info(&format!("App colours: {paint:?}.")),
+        Some(Err(e)) => log::error(&format!("the app colours could not be drawn: {e}")),
+        _ => {}
+    }
+}
+
+/// App colours were turned on or off, or their settings changed.
+fn watch_paint(window: HWND) {
+    unsafe {
+        if paint_on() {
+            SetTimer(Some(window), PAINT_TIMER, PAINT_CHECK_MS, None);
+        } else {
+            let _ = KillTimer(Some(window), PAINT_TIMER);
+        }
+    }
+    apply_paint();
 }
 
 fn save_if_pending(window: HWND) {
@@ -1078,6 +1186,10 @@ fn refresh() {
         // Busy: try again shortly.
         None => refresh_soon(),
     }
+    // A window came forward or went: the app filling the screen may be another one now.
+    if paint_on() {
+        apply_paint();
+    }
 }
 
 /// The app window that was last in front.
@@ -1397,6 +1509,7 @@ pub fn run() -> i32 {
     taskbar_unsettled();
     register_appbar(window);
     position(window);
+    watch_paint(window);
     // A hiding mode starts looking now; the strip of the screen above already went with it.
     if hide_mode() != 0 {
         unsafe {
@@ -1702,6 +1815,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_TIMER if wparam.0 == SAVE_TIMER => {
             save_if_pending(window);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == PAINT_TIMER => {
+            apply_paint();
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == HIDE_TIMER => {

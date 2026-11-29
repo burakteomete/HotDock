@@ -14,22 +14,14 @@ const esc = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 
 // Every setting a page offers, with what it is until the user changes it. The dock keeps
 // the changed ones (settings.json, "prefs") and uses those it already knows.
-const DEFAULT_APPS = [
-  { name: "Spotify", exe: "spotify.exe", icon: "#1DB954", win: "#121212", bar: "#121212", back: "#000000" },
-  { name: "Photoshop", exe: "photoshop.exe", icon: "#31A8FF", win: "#323232", bar: "#323232", back: "#323232" },
-  { name: "Dosya Gezgini", exe: "explorer.exe", icon: "#E8B04A", win: "#1C1C1C", bar: "#1C1C1C", back: "#1C1C1C" },
-  { name: "Steam", exe: "steam.exe", icon: "#2A475E", win: "#171D25", bar: "#171D25", back: "#171D25" },
-  { name: "Unity", exe: "unity.exe", icon: "#4C4C4C", win: "#141414", bar: "#141414", back: "#141414" },
-  { name: "VS Code", exe: "code.exe", icon: "#007ACC", win: "#191920", bar: "#191920", back: "#191920" },
-  { name: "Claude", exe: "claude.exe", icon: "#D97757", win: "#191919", bar: "#191919", back: "#191919" },
-];
+// The App colours list comes from the dock with the other settings (it keeps the defaults).
 const DEFAULTS = {
   "behaviour.hide": 0, "behaviour.fullscreen": true, "behaviour.motion": true, "behaviour.reduce": true,
   "behaviour.minimize": true, "behaviour.middle": 0, "behaviour.lock": false,
   "behaviour.previews": true, "behaviour.delay": 2, "behaviour.labels": true,
   "screens.apps": 0, "screens.widgets": true, "screens.newScreens": true,
   "themes.preset": 0, "themes.glass": 0, "themes.accent": 0, "themes.custom": "", "dock.dotCustom": "", "widgets.media.colourCustom": "",
-  "apps.on": true, "apps.rest": 0, "apps.restBar": "#1C1C20", "apps.restBack": "#1C1C20", "apps.list": DEFAULT_APPS,
+  "apps.on": true, "apps.rest": 0, "apps.restBar": "#1C1C20", "apps.restBack": "#1C1C20", "apps.list": [],
   "prefs.lang": 0, "prefs.clock": 0,
   "home.enabled": true, "home.startup": true,
   "dock.size": 1, "dock.attached": true, "dock.glass": 50, "dock.tiles": 12, "dock.corner": 20, "dock.dot": "orange",
