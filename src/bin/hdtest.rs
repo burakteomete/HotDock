@@ -2385,10 +2385,11 @@ fn groups(run: &mut Run, dock: [i32; 4]) {
         let gx = x_of(&group);
         wait_until(300, || false);
         probe::capture([gx - 60, dock[1] - 6, gx + 60, dock[3]], &run.folder.join("group-tile.bmp"));
-        // The app on its right, dragged half onto the group and held there, goes into it.
+        // The app on its right, dragged onto the middle of the group and held there, goes
+        // into it, as on iOS.
         if let Some(second) = &second {
             let sx = x_of(second);
-            drag_and_hold((sx, y), ((gx + sx) / 2, y), 800);
+            drag_and_hold((sx, y), (gx, y), 800);
             let added = wait_until(3000, || ours(run).is_some_and(|group| group["apps"] == json!([first["name"], second["name"]])));
             run.check("groups", "an app dragged onto the group and held there did not go into it", added.is_some());
             scene["addedAfterMs"] = json!(added);
