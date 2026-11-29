@@ -70,6 +70,51 @@ pub fn webview_processes(of: u32) -> Vec<u32> {
         .collect()
 }
 
+/// The programs that started a process (its parent, and theirs, up to `depth`) and installed
+/// it beside themselves: an ancestor counts only if the process's program lies in the
+/// ancestor's own folder, outside Windows' folder. Steam's windows belong to
+/// `steamwebhelper.exe` (in `Steam\bin\cef\…`), started by `Steam\steam.exe`; Explorer,
+/// which starts almost everything, never counts. File names, lower case.
+pub fn launchers(pid: u32, depth: usize) -> Vec<String> {
+    let all = all_processes();
+    let Some(program) = program_path(pid) else { return Vec::new() };
+    let program = program.to_lowercase();
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()).to_lowercase();
+    let mut names = Vec::new();
+    let mut current = pid;
+    for _ in 0..depth {
+        let Some(&(_, parent, _)) = all.iter().find(|(id, _, _)| *id == current) else { break };
+        if parent == 0 || parent == current {
+            break;
+        }
+        let Some(path) = program_path(parent) else { break };
+        let path = path.to_lowercase();
+        if let Some((folder, name)) = path.rsplit_once('\\') {
+            let beside = program.starts_with(&format!("{folder}\\"));
+            if beside && !folder.starts_with(&system) {
+                names.push(name.to_string());
+            }
+        }
+        current = parent;
+    }
+    names
+}
+
+/// The full path of a process's program.
+fn program_path(pid: u32) -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buffer = [0u16; 1024];
+        let mut length = buffer.len() as u32;
+        let result = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut length);
+        let _ = CloseHandle(process);
+        result.ok()?;
+        Some(String::from_utf16_lossy(&buffer[..length as usize]))
+    }
+}
+
 /// Every process: id, parent's id, program name.
 fn all_processes() -> Vec<(u32, u32, String)> {
     let mut found = Vec::new();

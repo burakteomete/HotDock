@@ -49,6 +49,7 @@ use crate::ui::{Grow, Look, MediaPart, Paint, Target, Ui, Widget};
 use crate::panels::{self, Panel};
 use crate::{instance, journal, log, taskbar, tracker, tray, watchdog, wide, words};
 
+mod gap;
 mod groups;
 mod grouppanel;
 mod mirrors;
@@ -567,9 +568,16 @@ fn default_app_colours() -> serde_json::Value {
     serde_json::from_str(DEFAULT_APP_COLOURS).unwrap_or_else(|_| serde_json::Value::Array(Vec::new()))
 }
 
-/// The pinned apps, as the settings window lists them: name and program.
+/// The pinned apps and the ones open now, as the settings window lists them: name and program.
 pub fn pinned_apps() -> Vec<(String, String)> {
-    PINS.with(|pins| pins.borrow().iter().map(|pin| (pin.name.clone(), pin.exe.clone())).collect())
+    let mut apps: Vec<(String, String)> = PINS.with(|pins| pins.borrow().iter().map(|pin| (pin.name.clone(), pin.exe.clone())).collect());
+    // And the apps open now that are not pinned (App colours can take any of them).
+    for entry in dock_entries(&tracker::snapshot()) {
+        if entry.pin.is_none() && entry.group.is_none() && !entry.exe.is_empty() && !apps.iter().any(|(_, exe)| exe.eq_ignore_ascii_case(&entry.exe)) {
+            apps.push((entry.name.clone(), entry.exe.clone()));
+        }
+    }
+    apps
 }
 
 /// A setting changed in the settings window. Where the dock knows it, it takes effect now.
@@ -1084,6 +1092,34 @@ const FILL_SLACK: i32 = 8;
 
 /// The colours the dock should wear now, if any.
 fn wanted_paint(monitor: HMONITOR) -> Option<Paint> {
+    filling_and_paint(monitor).map(|(_, paint)| paint)
+}
+
+/// The programs a window's process was started by and installed beside (cached by process:
+/// they do not change).
+fn started_by(window: isize) -> Vec<String> {
+    thread_local! {
+        static KNOWN: RefCell<std::collections::HashMap<u32, Vec<String>>> = RefCell::new(std::collections::HashMap::new());
+    }
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(HWND(window as _), Some(&mut pid));
+    }
+    if pid == 0 {
+        return Vec::new();
+    }
+    KNOWN.with(|known| {
+        let mut known = known.borrow_mut();
+        if known.len() > 64 {
+            known.clear();
+        }
+        known.entry(pid).or_insert_with(|| crate::probe::launchers(pid, 3)).clone()
+    })
+}
+
+/// The window filling the screen (its visible frame and the screen's work area) and the
+/// colours the dock takes on for it.
+fn filling_and_paint(monitor: HMONITOR) -> Option<((RECT, RECT), Paint)> {
     if !paint_on() {
         return None;
     }
@@ -1094,21 +1130,25 @@ fn wanted_paint(monitor: HMONITOR) -> Option<Paint> {
     let work = info.rcWork;
     // The front-most app window that fills the screen; smaller ones in front of it do not
     // change what the dock sits against.
-    let filling = tracker::snapshot().into_iter().find(|app| unsafe {
+    let (filling, frame) = tracker::snapshot().into_iter().find_map(|app| unsafe {
         let shown = HWND(app.hwnd as _);
         if IsIconic(shown).as_bool() {
-            return false;
+            return None;
         }
         let mut frame = RECT::default();
         if DwmGetWindowAttribute(shown, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
-            return false;
+            return None;
         }
-        frame.left <= work.left + FILL_SLACK && frame.right >= work.right - FILL_SLACK && frame.top <= work.top + FILL_SLACK && frame.bottom >= work.bottom - FILL_SLACK
+        let fills = frame.left <= work.left + FILL_SLACK && frame.right >= work.right - FILL_SLACK && frame.top <= work.top + FILL_SLACK && frame.bottom >= work.bottom - FILL_SLACK;
+        fills.then_some((app, frame))
     })?;
     let file = |path: &str| path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase();
     let exe = file(&filling.exe);
     let pins = PINS.with(|pins| pins.borrow().clone());
-    PREFS.with(|prefs| {
+    // A helper program's window counts as the program that started it and lives in the
+    // folder it lies in (Steam's windows are `steamwebhelper.exe`'s, started by `steam.exe`).
+    let parents = started_by(filling.hwnd);
+    let paint = PREFS.with(|prefs| {
         let prefs = prefs.borrow();
         let colour = |value: Option<&serde_json::Value>, default: (u8, u8, u8)| value.and_then(|value| value.as_str()).and_then(hex_colour).unwrap_or(default);
         let list = prefs.get("apps.list").cloned().unwrap_or_else(default_app_colours);
@@ -1116,6 +1156,7 @@ fn wanted_paint(monitor: HMONITOR) -> Option<Paint> {
             let wanted = entry["exe"].as_str().map(file).unwrap_or_default();
             !wanted.is_empty()
                 && (wanted == exe
+                    || parents.contains(&wanted)
                     // A pinned app whose shortcut names another program than its windows
                     // (Spotify from the Store): matched by its application id.
                     || pins.iter().any(|pin| file(&pin.exe) == wanted && pin.app_id.is_some() && pin.app_id == filling.app_id))
@@ -1129,16 +1170,30 @@ fn wanted_paint(monitor: HMONITOR) -> Option<Paint> {
             bar: colour(prefs.get("apps.restBar"), (0x1C, 0x1C, 0x20)),
             back: colour(prefs.get("apps.restBack"), (0x1C, 0x1C, 0x20)),
         })
-    })
+    })?;
+    Some(((frame, work), paint))
 }
 
 fn apply_paint() {
-    let paint = wanted_paint(primary_monitor().0);
-    match with_main(|ui| ui.set_paint(paint)) {
-        Some(Ok(true)) => log::info(&format!("App colours: {paint:?}.")),
-        Some(Err(e)) => log::error(&format!("the app colours could not be drawn: {e}")),
-        _ => {}
-    }
+    let found = filling_and_paint(primary_monitor().0);
+    let paint = found.map(|(_, paint)| paint);
+    let changed = match with_main(|ui| ui.set_paint(paint)) {
+        Some(Ok(true)) => {
+            log::info(&format!("App colours: {paint:?}."));
+            true
+        }
+        Some(Err(e)) => {
+            log::error(&format!("the app colours could not be drawn: {e}"));
+            false
+        }
+        _ => false,
+    };
+    // A window that stops a little short of the dock (Steam leaves a pixel): the colour of
+    // the strip behind the dock fills the line between them, once the strip has spread.
+    let gap = found.and_then(|((frame, work), paint)| {
+        (frame.bottom < work.bottom).then(|| (RECT { left: frame.left.max(work.left), top: frame.bottom, right: frame.right.min(work.right), bottom: work.bottom }, paint.back))
+    });
+    gap::set(gap, changed);
     mirrors::paint_all();
 }
 
@@ -1963,6 +2018,7 @@ fn step_aside(window: HWND) {
     crate::menu::hide();
     crate::traypanel::hide();
     grouppanel::hide();
+    gap::set(None, false);
     unsafe {
         for timer in [KEEP_HIDDEN_TIMER, UNSETTLED_TIMER, PANEL_TIMER, TRAY_TIMER, HIDE_TIMER, REVEAL_TIMER, SHRINK_TIMER, PAINT_TIMER] {
             let _ = KillTimer(Some(window), timer);
@@ -2319,6 +2375,7 @@ fn clean_up(window: HWND) {
     // Explorer's taskbar has every icon already; it simply gets them first again.
     crate::traypanel::hide();
     grouppanel::hide();
+    gap::set(None, false);
     tray::close();
     taskbar::restore();
     watchdog::mark_clean_exit(CLEAN_EXIT_EVENT.load(Ordering::SeqCst));

@@ -512,6 +512,7 @@ fn clicks(run: &mut Run) {
     shapes(run, dock);
     marks(run, dock);
     one_more_window(run, dock);
+    big_windows(run);
     clock(run, dock);
     tray(run, dock);
     status(run, dock);
@@ -1566,6 +1567,30 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             if let Some(bar) = probe::take().dock_rect {
                 probe::capture([bar[0], bar[1] - 20, bar[2], bar[3]], &run.folder.join("app-colours.bmp"));
             }
+            // A window ending a pixel short of the dock, as Steam's does: the line between
+            // them takes the strip's colour.
+            let mut short = None;
+            if let Some(filler) = filler {
+                use windows::Win32::Foundation::RECT;
+                use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+                use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE};
+                unsafe {
+                    let _ = ShowWindow(filler, SW_RESTORE);
+                    sleep(300);
+                    let (mut rect, mut frame) = (RECT::default(), RECT::default());
+                    let _ = GetWindowRect(filler, &mut rect);
+                    let _ = DwmGetWindowAttribute(filler, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32);
+                    let work = probe::primary_monitor().1;
+                    let (left, top, right, bottom) = (frame.left - rect.left, frame.top - rect.top, rect.right - frame.right, rect.bottom - frame.bottom);
+                    let _ = SetWindowPos(filler, None, work.left - left, work.top - top, work.right - work.left + left + right, work.bottom - 1 - work.top + top + bottom, SWP_NOACTIVATE | SWP_NOZORDER);
+                }
+                short = wait_until(3000, || logged("stops 1 pixel(s) short of the dock").is_some());
+                sleep(500);
+                if let Some(bar) = probe::take().dock_rect {
+                    probe::capture([bar[0], bar[1] - 12, bar[0] + 400, bar[1] + 12], &run.folder.join("app-colours-gap.bmp"));
+                }
+            }
+            run.check("colours", "the line under a window a pixel short of the dock was not covered", filler.is_none() || short.is_some());
             let any_painted = count_logged("App colours:");
             if let Some(filler) = filler {
                 unsafe {
@@ -1582,7 +1607,7 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             run.check("colours", &format!("the dock did not take the default colours under a window filling the screen ({expected})"), painted.is_some());
             run.check("colours", "the dock kept the colours after the window closed", let_go.is_some());
             run.check("colours", "the App colours setting could not be put back", rest_back.is_some());
-            colours = json!({ "restWas": rest_was, "paintedAfterMs": painted, "letGoAfterMs": let_go, "before": any_before, "backAfterMs": rest_back });
+            colours = json!({ "restWas": rest_was, "paintedAfterMs": painted, "shortAfterMs": short, "letGoAfterMs": let_go, "before": any_before, "backAfterMs": rest_back });
             unsafe {
                 let _ = SetForegroundWindow(window);
             }
@@ -2328,6 +2353,48 @@ fn drag_unpinned(run: &mut Run, dock: [i32; 4]) {
     run.check("dragUnpinned", "the app was not back where it had been dragged after it opened again", gone.is_some() && remembered);
     run.check("dragUnpinned", "the app could not be dragged back to the end", at_end);
     run.scenes.push(json!({ "name": "dragUnpinned", "before": before.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(), "moved": moved, "remembered": remembered, "atEnd": at_end }));
+}
+
+/// The user's own windows that (nearly) fill the main screen while the dock is up: their
+/// program's file name, class, whether maximized, window and visible frame, and the work
+/// area, for App colours (a window must fill the work area for the dock to take its colour).
+/// No titles are written.
+fn big_windows(run: &mut Run) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowRect, IsZoomed};
+    let mut list = Vec::new();
+    for app in hotdock::tracker::snapshot() {
+        let window = HWND(app.hwnd as _);
+        unsafe {
+            if IsIconic(window).as_bool() {
+                continue;
+            }
+            let (mut rect, mut frame) = (RECT::default(), RECT::default());
+            let _ = GetWindowRect(window, &mut rect);
+            let _ = DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32);
+            let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &mut info);
+            let work = info.rcWork;
+            let (width, height) = (work.right - work.left, work.bottom - work.top);
+            if (frame.right - frame.left) * 10 < width * 6 || (frame.bottom - frame.top) * 10 < height * 6 {
+                continue;
+            }
+            let mut class = [0u16; 128];
+            let length = GetClassNameW(window, &mut class).max(0) as usize;
+            let file = app.exe.rsplit(['\\', '/']).next().unwrap_or("").to_string();
+            let mut pid = 0u32;
+            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(window, Some(&mut pid));
+            list.push(json!({
+                "launchers": probe::launchers(pid, 3),
+                "exe": file, "appId": app.app_id, "class": String::from_utf16_lossy(&class[..length]), "zoomed": IsZoomed(window).as_bool(),
+                "rect": [rect.left, rect.top, rect.right, rect.bottom], "frame": [frame.left, frame.top, frame.right, frame.bottom],
+                "work": [work.left, work.top, work.right, work.bottom],
+            }));
+        }
+    }
+    run.scenes.push(json!({ "name": "bigWindows", "windows": list }));
 }
 
 /// Groups of apps: one made from a pinned app's menu, a second app dragged onto it and held
