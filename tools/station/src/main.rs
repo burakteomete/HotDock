@@ -292,7 +292,7 @@ impl Station {
                 let folder = format!("test-{id}");
                 let report = self.folder.join(&folder);
                 let file = format!("test-{id}.txt");
-                let ran = run(&tester, &[&report.to_string_lossy()], &self.root, Some(&self.folder.join(&file)), Duration::from_secs(4 * 60));
+                let ran = run(&tester, &[&report.to_string_lossy()], &self.root, Some(&self.folder.join(&file)), Duration::from_secs(6 * 60));
                 // Whatever happened, the dock must not be left over without anyone using it.
                 let left_over = self.dock_runs().then(|| self.stop_dock());
                 json!({ "ok": ran.code == Some(0), "exitCode": ran.code, "error": ran.note, "folder": folder, "file": file, "dockStopped": stopped, "leftOver": left_over })

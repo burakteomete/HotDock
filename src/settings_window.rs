@@ -408,6 +408,9 @@ fn arrived(window: HWND, text: &str) {
                 ShellExecuteW(None, w!("open"), PCWSTR(folder.as_ptr()), None, None, SW_SHOWNORMAL);
             }
         }
+        // The Home page's "Kur" and "Kaldır".
+        "install" => crate::dock::install_now(),
+        "uninstall" => crate::dock::uninstall_now(message["keep"].as_bool().unwrap_or(true)),
         "reset" => {
             crate::dock::reset_prefs();
             refresh();
@@ -478,8 +481,25 @@ fn facts() -> serde_json::Value {
         "shortcuts": {
             "desktop": crate::startup::has_shortcut(crate::startup::Place::Desktop),
             "start": crate::startup::has_shortcut(crate::startup::Place::StartMenu)
+        },
+        "install": {
+            "state": match crate::install::state() {
+                crate::install::State::None => "none",
+                crate::install::State::Here => "here",
+                crate::install::State::Elsewhere => "elsewhere",
+            },
+            "version": crate::install::installed_version(),
+            "folder": crate::install::folder().display().to_string()
         }
     })
+}
+
+/// "Kur" did not work: the Home page says why.
+pub fn install_failed(why: &str) {
+    let webview = HOST.with(|host| host.try_borrow().ok().and_then(|host| host.as_ref().and_then(|host| host.webview.clone())));
+    if let Some(webview) = webview {
+        webview::post(&webview, &serde_json::json!({ "kind": "install", "ok": false, "error": why }).to_string());
+    }
 }
 
 /// Every screen: place and size in pixels, scale in percent, refresh rate, whether main.

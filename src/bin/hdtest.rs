@@ -359,6 +359,7 @@ fn main() {
         run.errors.push("the Windows taskbar is not visible to begin with".into());
     } else {
         scenes(&mut run, &baseline);
+        install_cli(&mut run);
     }
 
     // Whatever happened above, never leave the machine without a taskbar.
@@ -3440,4 +3441,51 @@ fn dock_editing(run: &mut Run, at: &dyn Fn(f32, f32) -> (i32, i32), shown: &[Str
         result["behind"] = json!({ "offAfterMs": off, "backAfterMs": again });
     }
     result
+}
+
+/// `hotdock.exe --install` and, from the installed copy, `--uninstall --quiet`, as Windows'
+/// list of installed apps runs it: into a test folder under a test name
+/// (`HOTDOCK_INSTALL_TEST`), so the user's own installation, settings, starting with
+/// Windows and desktop stay as they are. The program is copied, a Start menu shortcut and
+/// the listing appear; then all of it goes again.
+fn install_cli(run: &mut Run) {
+    let scene = "install";
+    if !probe::processes().is_empty() {
+        run.errors.push(format!("{scene}: not tried, a HotDock still runs"));
+        return;
+    }
+    let folder = std::env::temp_dir().join("HotDock install test");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::env::set_var("HOTDOCK_INSTALL_TEST", &folder);
+    let run_and_wait = |exe: &Path, arguments: &[&str]| -> Option<u32> {
+        let (_, handle) = process::spawn(exe, arguments).ok()?;
+        let mut code = 0u32;
+        unsafe {
+            let ended = WaitForSingleObject(handle, 15000) == WAIT_OBJECT_0;
+            let _ = GetExitCodeProcess(handle, &mut code);
+            let _ = CloseHandle(handle);
+            ended.then_some(code)
+        }
+    };
+    let copy = folder.join("hotdock.exe");
+    let link = hotdock::startup::shortcut_path(hotdock::startup::Place::StartMenu).map(|path| path.with_file_name("HotDock install test.lnk"));
+    let installed = run_and_wait(&run.exe, &["--install"]);
+    let same = std::fs::metadata(&copy).ok().map(|meta| meta.len()) == std::fs::metadata(&run.exe).ok().map(|meta| meta.len());
+    let listed = hotdock::install::listed();
+    let linked = link.as_ref().is_some_and(|link| link.is_file());
+    run.check(scene, &format!("--install did not finish well ({installed:?})"), installed == Some(0));
+    run.check(scene, "the program was not copied into the folder", same);
+    run.check(scene, "HotDock was not listed among the installed apps", listed);
+    run.check(scene, "no Start menu shortcut was made", linked);
+    let uninstalled = if copy.is_file() { run_and_wait(&copy, &["--uninstall", "--quiet"]) } else { None };
+    let gone = wait_until(9000, || !folder.exists() && !hotdock::install::listed() && !link.as_ref().is_some_and(|link| link.exists()));
+    run.check(scene, &format!("--uninstall did not finish well ({uninstalled:?})"), uninstalled == Some(0));
+    run.check(scene, "the folder, the listing or the shortcut stayed after uninstalling", gone.is_some());
+    // Never leave the test's own pieces behind.
+    if gone.is_none() {
+        hotdock::install::uninstall(true);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    std::env::remove_var("HOTDOCK_INSTALL_TEST");
+    run.scenes.push(json!({ "name": scene, "copied": same, "listed": listed, "shortcut": linked, "goneAfterMs": gone }));
 }

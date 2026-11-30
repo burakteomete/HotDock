@@ -1,0 +1,24 @@
+# Every push to main (and every pull request): GitHub builds HotDock from source on a
+# clean Windows machine. Nothing is published; the commit gets a green tick or a red cross.
+# The real tests need a screen, a taskbar and a mouse, so they run on Burak's computer.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Build
+        run: cargo build --release --locked

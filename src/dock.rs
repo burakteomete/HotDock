@@ -2168,6 +2168,48 @@ pub fn stepped_aside() -> bool {
     STEPPED_ASIDE.load(Ordering::SeqCst)
 }
 
+/// "Kur" on the Home page: this program is installed, and the installed copy takes over
+/// from it (it starts, waits for this one to end, and shows its Home page).
+pub fn install_now() {
+    let installed = match crate::install::install() {
+        Ok(installed) => installed,
+        Err(e) => {
+            log::warn(&format!("Install failed: {e}"));
+            crate::settings_window::install_failed(&e);
+            return;
+        }
+    };
+    if crate::install::running_installed() {
+        crate::settings_window::refresh();
+        return;
+    }
+    match crate::process::spawn(&installed, &["--wait-for", &std::process::id().to_string(), "--show-home"]) {
+        Ok((_, handle)) => {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(handle);
+            }
+            log::info("Install: the installed copy takes over.");
+            quit();
+        }
+        Err(e) => {
+            log::warn(&format!("Install: the installed copy could not be started: {e}"));
+            crate::settings_window::install_failed(&e);
+        }
+    }
+}
+
+/// "Kaldır" on the Home page: the installation goes; if this is the installed copy, it
+/// ends too (giving the taskbar back), and its folder goes once it has.
+pub fn uninstall_now(keep_settings: bool) {
+    let here = crate::install::running_installed();
+    crate::install::uninstall(keep_settings);
+    if here {
+        quit();
+    } else {
+        crate::settings_window::refresh();
+    }
+}
+
 /// Ends HotDock (as its menu's "HotDock'u kapat" does).
 pub fn quit() {
     let window = DOCK_WINDOW.load(Ordering::SeqCst);
@@ -2187,6 +2229,11 @@ pub fn run() -> i32 {
         // Already running: ask that one to show its Home page and leave (not when Windows
         // starts this at sign-in: nobody asked for a window then).
         log::info("HotDock is already running; this start leaves it to that one.");
+        // The installed copy runs and this is another (a newer download): it may take its place.
+        let running = unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(WINDOW_CLASS, w!("HotDock")) }.ok().and_then(crate::tracker::program_of);
+        if !at_sign_in && running.is_some_and(|running| crate::install::offer_update(std::path::Path::new(&running))) {
+            return 0;
+        }
         if !at_sign_in {
             instance::signal(instance::SHOW_HOME_EVENT);
         }
@@ -2317,6 +2364,10 @@ pub fn run() -> i32 {
     instance::listen(instance::EXIT_EVENT, window, MESSAGE_EXIT);
     instance::listen(instance::SHOW_HOME_EVENT, window, MESSAGE_SHOW_HOME);
     log::info("Taskbar taken over; dock is up.");
+    // Just installed (or updated): the Home page says so.
+    if std::env::args().any(|argument| argument == "--show-home") {
+        crate::settings_window::open("home");
+    }
 
     let mut message = MSG::default();
     unsafe {

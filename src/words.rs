@@ -251,6 +251,33 @@ pub fn github_label(login: &str, today: u32) -> String {
     if turkish() { format!("@{login} · bugün {today} katkı") } else { format!("@{login} · {today} contributions today") }
 }
 
+/// What `hotdock.exe --uninstall` asks (from Windows' list of installed apps): whether to
+/// uninstall, whether the settings go too, and that it is done.
+pub fn uninstall_questions() -> (&'static str, &'static str, &'static str) {
+    if turkish() {
+        (
+            "HotDock kaldırılsın mı?\n\nWindows görev çubuğun geri gelir; HotDock artık Windows ile başlamaz ve kısayolları silinir.",
+            "Ayarların da silinsin mi?\n\n\"Hayır\" dersen yeniden kurduğunda kaldığın yerden devam edersin.",
+            "HotDock kaldırıldı.",
+        )
+    } else {
+        (
+            "Uninstall HotDock?\n\nThe Windows taskbar comes back; HotDock no longer starts with Windows and its shortcuts go.",
+            "Delete your settings too?\n\nSay \"No\" to pick up where you left off if you install it again.",
+            "HotDock has been uninstalled.",
+        )
+    }
+}
+
+/// A HotDock started while the installed one runs: may it take the installed one's place?
+pub fn update_question(this: &str, installed: &str) -> String {
+    if turkish() {
+        format!("Bu HotDock ({this}) kurulu olanın ({installed}) yerine geçsin mi?\n\nKurulu HotDock kapanır, bu kopya onun yerine kurulur ve açılır.")
+    } else {
+        format!("Should this HotDock ({this}) take the place of the installed one ({installed})?\n\nThe installed HotDock closes, and this copy is installed in its place and started.")
+    }
+}
+
 pub fn new_group() -> &'static str {
     if turkish() { "Yeni grup" } else { "New group" }
 }

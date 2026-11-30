@@ -182,6 +182,25 @@ function shortcutRow(place, title) {
   const has = !!(F.shortcuts || {})[place];
   return `<div class="r"><div class="t">${title}</div><button class="btn" data-shortcut="${place}">${has ? "Kaldır" : "Oluştur"}</button></div>`;
 }
+// Installing HotDock for this user, or taking it away.
+function installCard() {
+  const inst = F.install || { state: "none" };
+  if (inst.state === "here") {
+    if (ui.uninstall) {
+      return card(`<div class="r"><div class="t">HotDock kaldırılsın mı?<div class="d">Windows görev çubuğun geri gelir; HotDock artık Windows ile başlamaz, kısayolları ve klasörü silinir.</div></div></div>
+<div class="r"><div class="t">Ayarlarımı da sil<div class="d">Kapalıysa yeniden kurduğunda kaldığın yerden devam edersin.</div></div><button class="sw" role="switch" aria-checked="${!!ui.wipe}" data-wipe aria-label="Ayarlarımı da sil"><span></span></button></div>
+<div class="r" style="justify-content: flex-end; gap: 8px"><button class="btn" data-uninstall="cancel">Vazgeç</button><button class="btn" data-uninstall="go" style="background: #C4352B; color: #FFFFFF">Evet, kaldır</button></div>`);
+    }
+    return card(`<div class="r"><div class="t">Kurulu · sürüm ${esc(inst.version || "")}<div class="d">${esc(inst.folder || "")}</div></div><button class="btn" data-uninstall="ask" style="color: #FF6961">Kaldır…</button></div>`);
+  }
+  const elsewhere = inst.state === "elsewhere";
+  const title = elsewhere ? `Kurulu sürüm ${esc(inst.version || "")}` : "Bu bilgisayara kur";
+  const text = elsewhere ? `Bu pencere başka bir kopyadan açıldı (sürüm ${esc(F.version || "")}). Kurarsan kurulu olanın yerine geçer.`
+    : "HotDock şu an indirildiği yerden çalışıyor. Kurunca kendi klasörüne taşınır, Başlat menüsüne ve Windows'un Yüklü uygulamalar listesine eklenir. Yönetici izni gerekmez.";
+  const label = ui.installing ? "Kuruluyor…" : elsewhere ? "Bunu kur" : "Kur";
+  const failed = ui.installError ? `<div class="d" style="color: #FF6961">Kurulamadı: ${esc(ui.installError)}</div>` : "";
+  return card(`<div class="r"><div class="t">${title}<div class="d">${text}</div>${failed}</div><button class="btn" data-install${ui.installing ? ' aria-disabled="true"' : ""} style="background: #0A6CD9; color: #FFFFFF; flex: none">${label}</button></div>`);
+}
 function drawHome() {
   const on = F.enabled !== false;
   return `
@@ -191,6 +210,7 @@ function drawHome() {
 ${card(`<div class="r"><div class="t">Windows ile başlat<div class="d">Oturum açınca HotDock kendiliğinden gelir.</div></div><button class="sw warm" role="switch" aria-checked="${!!F.startup}" data-startup aria-label="Windows ile başlat"><span></span></button></div>
 ${shortcutRow("desktop", "Masaüstü kısayolu")}
 ${shortcutRow("start", "Başlat menüsü kısayolu")}`)}
+${installCard()}
 <div class="tiles">
 <a class="tile" href="#widgets-dock"><b>Widget'ları düzenle</b><span>Ekle, kaldır, sırala; her birinin ayarları.</span></a>
 <a class="tile" href="#dock"><b>Dock'un görünümü</b><span>Boyut, cam, karolar, ayraçlar.</span></a>
@@ -699,6 +719,21 @@ document.addEventListener("click", (event) => {
   }
   if (on("[data-toggle-add]")) { ui.adding = !ui.adding; return draw(); }
   if ((el = on("[data-app]")) && !on("label, button")) { ui.app = Number(el.dataset.app); return draw(); }
+  if ((el = on("[data-install]"))) {
+    if (ui.installing) return;
+    ui.installing = true;
+    ui.installError = "";
+    send("install");
+    return draw();
+  }
+  if ((el = on("[data-uninstall]"))) {
+    const what = el.dataset.uninstall;
+    if (what === "go") send("uninstall", { keep: !ui.wipe });
+    ui.uninstall = what === "ask";
+    if (what !== "ask") ui.wipe = false;
+    return draw();
+  }
+  if ((el = on("[data-wipe]"))) { ui.wipe = !ui.wipe; return draw(); }
   if ((el = on("[data-reset]"))) {
     ui.reset = el.dataset.reset;
     if (ui.reset === "done") send("reset");
@@ -1773,6 +1808,50 @@ const EN_WORDS = new Map([
 "Cancel"
 ],
 [
+"Bu bilgisayara kur",
+"Install on this computer"
+],
+[
+"HotDock şu an indirildiği yerden çalışıyor. Kurunca kendi klasörüne taşınır, Başlat menüsüne ve Windows'un Yüklü uygulamalar listesine eklenir. Yönetici izni gerekmez.",
+"HotDock is running from where it was downloaded. Installed, it moves to a folder of its own and joins the Start menu and Windows' list of installed apps. No administrator rights needed."
+],
+[
+"Kur",
+"Install"
+],
+[
+"Kuruluyor…",
+"Installing…"
+],
+[
+"Bunu kur",
+"Install this one"
+],
+[
+"Kaldır…",
+"Uninstall…"
+],
+[
+"HotDock kaldırılsın mı?",
+"Uninstall HotDock?"
+],
+[
+"Windows görev çubuğun geri gelir; HotDock artık Windows ile başlamaz, kısayolları ve klasörü silinir.",
+"The Windows taskbar comes back; HotDock no longer starts with Windows, and its shortcuts and folder are deleted."
+],
+[
+"Ayarlarımı da sil",
+"Delete my settings too"
+],
+[
+"Kapalıysa yeniden kurduğunda kaldığın yerden devam edersin.",
+"Off, you pick up where you left off if you install it again."
+],
+[
+"Evet, kaldır",
+"Yes, uninstall"
+],
+[
 "Vurgu rengi",
 "Accent colour"
 ],
@@ -2023,6 +2102,10 @@ const EN_WORDS = new Map([
 ]);
 EN_WORDS.set("Ara", "Search");
 const EN_PATTERNS = [
+  [/^Kurulu · sürüm (.*)$/, "Installed · version $1"],
+  [/^Kurulu sürüm (.*)$/, "Installed version $1"],
+  [/^Bu pencere başka bir kopyadan açıldı \(sürüm (.*)\)\. Kurarsan kurulu olanın yerine geçer\.$/, "This window comes from another copy (version $1). Installed, it takes the place of the installed one."],
+  [/^Kurulamadı: (.*)$/, "Couldn't install: $1"],
   [/^(.+) listeden çıkar$/, "Remove $1 from the list"],
   [/^(.+): dock rengi$/, "$1: dock colour"],
   [/^(.+): arka rengi$/, "$1: back colour"],
@@ -2323,6 +2406,11 @@ if (host) {
       ui.fileTimer = setTimeout(() => { ui.file = null; if (current() === "prefs") draw(); }, 6000);
     } else if (message.kind === "page" && PAGES[message.page]) {
       location.hash = message.page;
+    } else if (message.kind === "install") {
+      // "Kur" did not work (when it does, the installed copy takes over).
+      ui.installing = false;
+      ui.installError = message.error || "?";
+      draw();
     } else if (message.kind === "select" && widgetOf(message.widget)) {
       // A widget clicked on the dock while it is being edited: its settings.
       ui.widget = message.widget;

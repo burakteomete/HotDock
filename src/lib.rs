@@ -13,6 +13,7 @@ pub mod gfx;
 pub mod github;
 pub mod icons;
 pub mod import;
+pub mod install;
 pub mod instance;
 pub mod journal;
 pub mod jumplist;

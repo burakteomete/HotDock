@@ -300,9 +300,6 @@ pub fn has_shortcut(place: Place) -> bool {
 
 /// Makes the shortcut (to this program, wherever it is now) or takes it away.
 pub fn set_shortcut(place: Place, on: bool) -> bool {
-    use windows::core::{Interface, HSTRING};
-    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
-    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
     let Some(path) = shortcut_path(place) else {
         return false;
     };
@@ -314,6 +311,15 @@ pub fn set_shortcut(place: Place, on: bool) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
+    make_shortcut(&path, &exe)
+}
+
+/// Makes (or makes again) a shortcut at `path` to the program `exe`.
+pub fn make_shortcut(path: &Path, exe: &Path) -> bool {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    let exe = normalized(exe);
     let made = unsafe {
         (|| -> windows::core::Result<()> {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
@@ -327,8 +333,15 @@ pub fn set_shortcut(place: Place, on: bool) -> bool {
         })()
     };
     match &made {
-        Ok(()) => crate::log::info(&format!("Shortcut ({place:?}) made.")),
-        Err(e) => crate::log::warn(&format!("Shortcut ({place:?}) could not be made: {e}")),
+        Ok(()) => crate::log::info(&format!("Shortcut made: {}.", path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())),
+        Err(e) => crate::log::warn(&format!("Shortcut could not be made: {e}")),
     }
     made.is_ok()
+}
+
+/// Points "Start with Windows" at `exe` (the installed copy), keeping whether it is on.
+pub fn point_to(exe: &Path) {
+    if text(HKEY_CURRENT_USER, RUN, NAME).is_some() && write_text(RUN, NAME, &format!("\"{}\" {AUTOSTART}", normalized(exe).display())) {
+        crate::log::info("Start with Windows: now starts the installed copy.");
+    }
 }

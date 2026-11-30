@@ -1,0 +1,51 @@
+# A tag like v0.1.0: GitHub builds HotDock from source, packs hotdock.exe with the licence
+# and the readme into a zip, writes its SHA-256 beside it, and prepares a draft release
+# with both. Burak looks at the draft and publishes it himself.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: The tag matches the version in Cargo.toml
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if ("v$version" -ne $tag) { throw "The tag $tag does not match the version $version in Cargo.toml." }
+      - name: Build
+        run: cargo build --release --locked --bin hotdock
+      - name: Pack
+        shell: pwsh
+        run: |
+          $name = "HotDock-${{ github.ref_name }}"
+          New-Item -ItemType Directory -Path $name | Out-Null
+          Copy-Item target/release/hotdock.exe, LICENSE, README.md -Destination $name
+          Compress-Archive -Path "$name/*" -DestinationPath "$name.zip"
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
+      - name: Draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $name = "HotDock-$tag"
+          $notes = "release-notes/$tag.md"
+          if (Test-Path $notes) {
+            gh release create $tag "$name.zip" "$name.zip.sha256" --draft --title "HotDock $tag" --notes-file $notes
+          } else {
+            gh release create $tag "$name.zip" "$name.zip.sha256" --draft --title "HotDock $tag" --generate-notes
+          }
