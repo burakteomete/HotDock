@@ -932,10 +932,17 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
         // the Run value for this very program, and takes it away again; the user's own state
         // comes back. When the value starts something else, it is left alone. Anything else
         // that would start a dock when Windows starts is reported (its name and command).
-        let ours = format!("\"{}\"", run.exe.display());
+        let dock_exe = run.exe.clone();
+        let ours = |command: &str| hotdock::startup::starts(command, &dock_exe);
         let startup_was = hotdock::startup::saved_command();
-        let mut startup_test = json!({ "was": startup_was.as_ref().map(|command| if command.eq_ignore_ascii_case(&ours) { "this HotDock" } else { "something else" }) });
-        if startup_was.as_ref().is_none_or(|command| command.eq_ignore_ascii_case(&ours)) {
+        let turned_off = hotdock::startup::approved_byte("HotDock").is_some_and(|byte| byte & 1 == 1);
+        let mut startup_test = json!({
+            "was": startup_was.as_ref().map(|command| if ours(command) { "this HotDock" } else { "something else" }),
+            "command": startup_was,
+            "state": hotdock::startup::describe_for(&run.exe),
+        });
+        // Turned off in Task Manager: switching it here would undo that, so it is left alone.
+        if !turned_off && startup_was.as_ref().is_none_or(|command| ours(command)) {
             let was_on = startup_was.is_some();
             let switch = (rect.left + (1050.0 * scale) as i32, rect.top + (244.0 * scale) as i32);
             click(switch.0, switch.1);
@@ -945,12 +952,25 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             click(switch.0, switch.1);
             let back = wait_until(3000, || hotdock::startup::saved_command().is_some() == was_on);
             run.check("settings", "\"Start with Windows\" did not change what Windows starts", flipped.is_some());
-            run.check("settings", "\"Start with Windows\" did not write this HotDock's path", was_on || now.as_ref().is_some_and(|command| command.eq_ignore_ascii_case(&ours)));
+            run.check("settings", "\"Start with Windows\" did not write this HotDock's path", was_on || now.as_ref().is_some_and(|command| ours(command) && command.ends_with(hotdock::startup::AUTOSTART)));
             run.check("settings", "\"Start with Windows\" could not be put back", back.is_some());
             startup_test["flippedAfterMs"] = json!(flipped);
             startup_test["backAfterMs"] = json!(back);
         }
-        let entries: Vec<Value> = hotdock::startup::related_entries().into_iter().map(|(place, name, command)| json!({ "place": place, "name": name, "command": command })).collect();
+        let entries: Vec<Value> = hotdock::startup::related_entries()
+            .into_iter()
+            .map(|(place, name, command)| {
+                let approved = (place == "user").then(|| hotdock::startup::approved_byte(&name)).flatten();
+                json!({
+                    "place": place,
+                    "name": name,
+                    "programFound": hotdock::startup::program_found(&command),
+                    "taskManager": approved.map(|byte| if byte & 1 == 1 { "off" } else { "on" }),
+                    "command": command,
+                })
+            })
+            .collect();
+        startup_test["signIns"] = json!(sign_in_events());
         let startup_folder = std::env::var("APPDATA").map(|appdata| Path::new(&appdata).join(r"Microsoft\Windows\Start Menu\Programs\Startup")).ok();
         let shortcuts: Vec<String> = startup_folder
             .and_then(|folder| std::fs::read_dir(folder).ok())
@@ -2973,4 +2993,156 @@ fn scenes(run: &mut Run, baseline: &Probe) {
     run.scenes.push(json!({
         "name": "cleanExit", "closedAfterMs": gone, "state": state, "timeline": timeline, "claudeHover": claude_hover
     }));
+    run.check("cleanExit", "the sign-in safety net was left in place after a normal exit", !hotdock::startup::rescue_armed());
+
+    session_end(run, baseline);
+}
+
+/// Windows ends the session (sign out, restart, shut down): the dock puts the taskbar
+/// back at once, keeps its journal and the sign-in safety net, and the watchdog neither
+/// restores nor restarts when Windows then ends the process. At the next sign-in, with no
+/// dock starting, `hotdock --after-sign-in` puts the taskbar back and takes the net away.
+fn session_end(run: &mut Run, baseline: &Probe) {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, ENDSESSION_LOGOFF, SMTO_ABORTIFHUNG, WM_ENDSESSION, WM_QUERYENDSESSION};
+    let scene = "sessionEnd";
+    let _ = std::fs::remove_file(paths::restarts_file());
+    if run.start_dock(scene).is_none() {
+        return;
+    }
+    run.settle(scene, 3000);
+    let running = probe::take();
+    run.check_running(scene, &running);
+    run.check(scene, "no sign-in safety net while the dock runs", hotdock::startup::rescue_armed());
+    let (Some(window), Some(pid)) = (probe::dock_window(), probe::dock_pid()) else {
+        run.errors.push(format!("{scene}: no dock window"));
+        return;
+    };
+    let mut answer = 0usize;
+    let agreed = unsafe { SendMessageTimeoutW(window, WM_QUERYENDSESSION, WPARAM(0), LPARAM(ENDSESSION_LOGOFF as isize), SMTO_ABORTIFHUNG, 5000, Some(&mut answer)) }.0 != 0 && answer != 0;
+    run.check(scene, "the dock did not agree to the session ending", agreed);
+    let begun = Instant::now();
+    let handled = unsafe { SendMessageTimeoutW(window, WM_ENDSESSION, WPARAM(1), LPARAM(ENDSESSION_LOGOFF as isize), SMTO_ABORTIFHUNG, 8000, Some(&mut answer)) }.0 != 0;
+    let ended_ms = begun.elapsed().as_millis() as u64;
+    run.check(scene, "the dock did not answer the session ending", handled);
+    run.check(scene, &format!("the dock took {ended_ms} ms over the session ending"), ended_ms < 2000);
+    let ended = probe::take();
+    let journal = hotdock::journal::read();
+    run.check(
+        scene,
+        &format!("{} of {} Windows taskbars on screen after the session ending", ended.taskbars_visible, baseline.taskbars_visible),
+        ended.taskbars_visible == baseline.taskbars_visible,
+    );
+    run.check(
+        scene,
+        &format!("taskbar state {} after the session ending, {} before", ended.taskbar_state, baseline.taskbar_state),
+        ended.taskbar_state == baseline.taskbar_state,
+    );
+    run.check(scene, "the journal was not kept (marked) for the next sign-in", journal.as_ref().is_some_and(|j| j.session_ended));
+    run.check(scene, "the sign-in safety net is gone at the session ending", hotdock::startup::rescue_armed());
+    // Windows ends the process now. The watchdog was told all is well: it leaves quietly.
+    let killed = process::kill(pid);
+    run.check(scene, "the dock could not be ended", killed);
+    let quiet = wait_until(4000, || probe::processes().is_empty());
+    run.check(scene, &format!("processes left after the session ending: {:?}", probe::processes()), quiet.is_some());
+    let restarted = wait_until(2000, || probe::dock_window().is_some());
+    run.check(scene, "the watchdog started HotDock again at the session ending", restarted.is_none());
+    run.check(scene, "the watchdog cleared the kept journal", hotdock::journal::exists());
+
+    // The next sign-in, without a dock: the safety net's command (told not to wait).
+    let log_from = std::fs::metadata(paths::log_file()).map(|m| m.len()).unwrap_or(0);
+    let mut signed_in = None;
+    let sign_in_begun = Instant::now();
+    match process::spawn(&run.exe, &[hotdock::startup::AFTER_SIGN_IN, "0"]) {
+        Ok((_, handle)) => unsafe {
+            if WaitForSingleObject(handle, 15000) == WAIT_OBJECT_0 {
+                signed_in = Some(sign_in_begun.elapsed().as_millis() as u64);
+            }
+            let _ = CloseHandle(handle);
+        },
+        Err(e) => run.errors.push(format!("{scene}: the sign-in check did not start: {e}")),
+    }
+    run.check(scene, "the sign-in check did not finish", signed_in.is_some());
+    let said = log_since(log_from);
+    run.check(scene, "the sign-in check did not put the taskbar back", said.contains("Sign-in check: no dock came"));
+    let state = run.check_restored("signIn", baseline);
+    run.check("signIn", "the sign-in safety net is still in place", !hotdock::startup::rescue_armed());
+    run.scenes.push(json!({
+        "name": scene,
+        "endedInMs": ended_ms,
+        "afterEnd": ended,
+        "journalKept": journal.map(|j| j.session_ended),
+        "signInDoneAfterMs": signed_in,
+        "state": state,
+    }));
+}
+
+/// What Windows' own logs say about the last sign-ins and shutdowns: which startup
+/// commands Explorer ran (only HotDock's, and the keys it went through), and why the
+/// machine went down. Newest first. All of it stays on this machine, in the report.
+fn sign_in_events() -> Value {
+    let shell = events(
+        "Microsoft-Windows-Shell-Core/Operational",
+        "*[System[(EventID=9705 or EventID=9706 or EventID=9707 or EventID=9708)]]",
+        400,
+    );
+    let related = |event: &Value| {
+        let id = event["id"].as_u64().unwrap_or(0);
+        let text = event["data"].to_string().to_lowercase();
+        let key = text.contains("\\run") || text.contains("runonce");
+        ((id == 9705 || id == 9706) && key) || text.contains("hotdock") || text.contains("opentaskbar")
+    };
+    let shell: Vec<Value> = shell.into_iter().filter(related).take(40).collect();
+    let system: Vec<Value> = events("System", "*[System[(EventID=1074 or EventID=6005 or EventID=6006 or EventID=6008 or EventID=41 or EventID=42 or EventID=1)]]", 30)
+        .into_iter()
+        .map(|mut event| {
+            // The shutdown record's last fields name the user and the machine: not needed.
+            if let Some(data) = event["data"].as_array_mut() {
+                data.truncate(5);
+            }
+            event
+        })
+        .take(16)
+        .collect();
+    json!({ "shell": shell, "system": system })
+}
+
+/// Events from a Windows log (newest first) as time, id and their data fields.
+fn events(log: &str, query: &str, count: u32) -> Vec<Value> {
+    let Ok(output) = std::process::Command::new("wevtutil")
+        .args(["qe", log, &format!("/q:{query}"), &format!("/c:{count}"), "/rd:true", "/f:xml"])
+        .output()
+    else {
+        return vec![json!({ "error": "wevtutil could not be run" })];
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    if !output.status.success() {
+        return vec![json!({ "error": String::from_utf8_lossy(&output.stderr).trim().to_string() })];
+    }
+    let between = |text: &str, start: &str, end: &str| -> Option<String> {
+        let from = text.find(start)? + start.len();
+        let to = text[from..].find(end)? + from;
+        Some(text[from..to].to_string())
+    };
+    text.split("<Event ")
+        .skip(1)
+        .map(|event| {
+            let id = between(event, "<EventID", "</EventID>").and_then(|part| part.rsplit('>').next().and_then(|n| n.trim().parse::<u64>().ok()));
+            let time = between(event, "SystemTime='", "'");
+            let mut data = Vec::new();
+            let mut rest = event;
+            while let Some(at) = rest.find("<Data") {
+                rest = &rest[at..];
+                let Some(close) = rest.find('>') else { break };
+                if rest[..close].ends_with('/') {
+                    rest = &rest[close + 1..];
+                    continue;
+                }
+                let body = &rest[close + 1..];
+                let Some(end) = body.find("</Data>") else { break };
+                data.push(body[..end].replace("&amp;", "&").replace("&quot;", "\"").replace("&apos;", "'"));
+                rest = &body[end..];
+            }
+            json!({ "time": time, "id": id, "data": data })
+        })
+        .collect()
 }

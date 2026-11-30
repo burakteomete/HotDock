@@ -1,7 +1,12 @@
 //! Where HotDock can be started from: "Start with Windows" (a value under the user's own
 //! Run key, the way Windows itself lists programs that start when you sign in; Task
 //! Manager's Startup apps shows it), and shortcuts on the desktop and in the Start menu.
-//! Nothing is written until the user asks for it in Settings.
+//! Nothing is written there until the user asks for it in Settings.
+//!
+//! One more value, under RunOnce, is HotDock's own safety net: it is there only while the
+//! dock has the Windows taskbar taken over, and taken away the moment the taskbar is put
+//! back. If a session ends without that (the power goes, Windows ends the dock before it
+//! is done), Windows runs it once at the next sign-in and the taskbar is put back.
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS};
@@ -10,26 +15,139 @@ use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, REG_SAM_FLAGS, REG_SZ, RRF_RT_REG_SZ,
 };
 
+use std::path::{Path, PathBuf};
+
 use crate::wide;
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Where Task Manager keeps which startup apps were turned off there.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+const RUN_ONCE: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
 const NAME: &str = "HotDock";
+const RESCUE_NAME: &str = "HotDock.Rescue";
+/// What Windows passes when it starts HotDock at sign-in, so the log can say so.
+pub const AUTOSTART: &str = "--autostart";
+/// The safety net's command: put the taskbar back if no dock does it.
+pub const AFTER_SIGN_IN: &str = "--after-sign-in";
 
-/// This program's path, as the Run value holds it (quoted, since it may have spaces).
+/// A path without "." steps ("C:\a\.\b" is "C:\a\b"), so the same program always reads
+/// the same.
+fn normalized(path: &Path) -> PathBuf {
+    path.components().collect()
+}
+
+/// This program, wherever it is now.
+fn program() -> Option<PathBuf> {
+    std::env::current_exe().ok().map(|exe| normalized(&exe))
+}
+
+/// The program a command starts: the quoted part, or everything up to the first space.
+fn program_of(command: &str) -> Option<PathBuf> {
+    let command = command.trim();
+    let path = match command.strip_prefix('"') {
+        Some(rest) => rest.split('"').next()?,
+        None => command.split(' ').next()?,
+    };
+    (!path.is_empty()).then(|| normalized(Path::new(path)))
+}
+
+fn same_program(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+/// What the Run value holds for this program (quoted, since the path may have spaces).
 fn command() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    Some(format!("\"{}\"", exe.display()))
+    Some(format!("\"{}\" {AUTOSTART}", program()?.display()))
+}
+
+/// Whether `command` starts the program `exe`, in whatever form it was written.
+pub fn starts(command: &str, exe: &Path) -> bool {
+    program_of(command).is_some_and(|program| same_program(&program, &normalized(exe)))
+}
+
+/// Whether the Run value starts this very program.
+fn ours(saved: &str) -> bool {
+    program().is_some_and(|exe| starts(saved, &exe))
 }
 
 /// Whether HotDock starts when the user signs in: our value is there, it starts this very
 /// program, and it was not turned off in Task Manager.
 pub fn enabled() -> bool {
-    let (Some(saved), Some(ours)) = (text(HKEY_CURRENT_USER, RUN, NAME), command()) else {
-        return false;
+    text(HKEY_CURRENT_USER, RUN, NAME).is_some_and(|saved| ours(&saved)) && !turned_off_in_task_manager()
+}
+
+/// A Run value that starts this program but was written in an older form (without the
+/// sign-in mark, or with "." in its path) is written again in today's form. What the
+/// user chose does not change, nor does a "turned off" in Task Manager.
+pub fn tidy() {
+    let (Some(saved), Some(wanted)) = (text(HKEY_CURRENT_USER, RUN, NAME), command()) else {
+        return;
     };
-    saved.trim().eq_ignore_ascii_case(&ours) && !turned_off_in_task_manager()
+    if saved.trim() == wanted || !ours(&saved) {
+        return;
+    }
+    if write_text(RUN, NAME, &wanted) {
+        crate::log::info("Start with Windows: its entry was written again in the current form.");
+    }
+}
+
+/// How Windows treats our Run value at sign-in, in words (for the log and the test):
+/// whether it is there, whether it starts this program, whether that program is on disk,
+/// and whether it was turned off in Task Manager.
+pub fn describe() -> String {
+    program().map(|exe| describe_for(&exe)).unwrap_or_default()
+}
+
+/// The same, for the program `exe` (the test asks about the dock next to it).
+pub fn describe_for(exe: &Path) -> String {
+    let Some(saved) = text(HKEY_CURRENT_USER, RUN, NAME) else {
+        return "off (no entry)".into();
+    };
+    let program = program_of(&saved);
+    let found = program.as_ref().is_some_and(|path| path.is_file());
+    let this = starts(&saved, exe);
+    let approved = match approved_byte(NAME) {
+        None => "never touched in Task Manager",
+        Some(byte) if byte & 1 == 1 => "TURNED OFF in Task Manager",
+        Some(_) => "on in Task Manager",
+    };
+    format!(
+        "{} ({}; {}; {approved})",
+        if this && found && approved_byte(NAME).is_none_or(|byte| byte & 1 == 0) { "on" } else { "off" },
+        if this { "starts this HotDock" } else { "starts another program" },
+        if found { "program found" } else { "PROGRAM MISSING" },
+    )
+}
+
+/// Whether the program a command starts is on disk (for the test).
+pub fn program_found(command: &str) -> bool {
+    program_of(command).is_some_and(|path| path.is_file())
+}
+
+/// Puts the safety net in place (the dock has just taken the taskbar over).
+pub fn arm_rescue() {
+    if let Some(exe) = program() {
+        let _ = write_text(RUN_ONCE, RESCUE_NAME, &format!("\"{}\" {AFTER_SIGN_IN}", exe.display()));
+    }
+}
+
+/// Takes the safety net away (the taskbar has been put back).
+pub fn disarm_rescue() {
+    let (key, name) = (wide(RUN_ONCE), wide(RESCUE_NAME));
+    let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr())) };
+}
+
+/// Whether the safety net is in place (for the test).
+pub fn rescue_armed() -> bool {
+    text(HKEY_CURRENT_USER, RUN_ONCE, RESCUE_NAME).is_some()
+}
+
+fn write_text(key: &str, name: &str, value: &str) -> bool {
+    let (key, name, data) = (wide(key), wide(name), wide(value));
+    let written = unsafe {
+        RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), REG_SZ.0, Some(data.as_ptr().cast()), (data.len() * 2) as u32)
+    };
+    written.is_ok()
 }
 
 /// What our Run value starts, if there is one (for the station test).
@@ -44,12 +162,8 @@ pub fn set(on: bool) -> bool {
         let Some(ours) = command() else {
             return false;
         };
-        let data = wide(&ours);
-        let written = unsafe {
-            RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), REG_SZ.0, Some(data.as_ptr().cast()), (data.len() * 2) as u32)
-        };
-        if written.is_err() {
-            crate::log::warn(&format!("Start with Windows could not be turned on ({written:?})."));
+        if !write_text(RUN, NAME, &ours) {
+            crate::log::warn("Start with Windows could not be turned on.");
             return false;
         }
         // Turned off in Task Manager earlier: the user has now asked for it again. Without
@@ -73,14 +187,19 @@ pub fn set(on: bool) -> bool {
 /// Task Manager writes 12 bytes for each startup app it has seen; an odd first byte means
 /// it was turned off there.
 fn turned_off_in_task_manager() -> bool {
-    let (key, name) = (wide(APPROVED), wide(NAME));
+    approved_byte(NAME).is_some_and(|byte| byte & 1 == 1)
+}
+
+/// The first of Task Manager's bytes for a Run value of the user's, if it wrote any.
+pub fn approved_byte(name: &str) -> Option<u8> {
+    let (key, name) = (wide(APPROVED), wide(name));
     let mut data = [0u8; 12];
     let mut size = data.len() as u32;
     let flags = windows::Win32::System::Registry::RRF_RT_REG_BINARY;
     let result = unsafe {
         RegGetValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), flags, None, Some(data.as_mut_ptr().cast()), Some(&mut size))
     };
-    result.is_ok() && size >= 1 && data[0] & 1 == 1
+    (result.is_ok() && size >= 1).then_some(data[0])
 }
 
 fn text(root: HKEY, key: &str, name: &str) -> Option<String> {

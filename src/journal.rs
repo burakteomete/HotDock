@@ -1,6 +1,10 @@
 //! The restore journal: written to disk *before* the Windows taskbar is changed, removed
 //! once it has been put back. If it is still there when HotDock (or its watchdog) looks,
 //! the taskbar was left taken over and must be restored from it.
+//!
+//! While a journal is on disk, a RunOnce value stands by too (see `startup`): should the
+//! session end without the journal being cleared, Windows runs `hotdock --after-sign-in`
+//! once at the next sign-in, and that puts the taskbar back if no dock does.
 
 use std::io::Write;
 
@@ -13,6 +17,10 @@ pub struct Journal {
     /// The process that took the taskbar over.
     pub pid: u32,
     pub written_unix: u64,
+    /// Set when Windows ended the session: the taskbar was put back then, and the journal
+    /// is kept until the next sign-in in case Explorer did not keep that.
+    #[serde(default)]
+    pub session_ended: bool,
 }
 
 pub fn exists() -> bool {
@@ -28,6 +36,7 @@ pub fn read() -> Option<Journal> {
         original_state: crate::taskbar::STATE_ALWAYS_ON_TOP,
         pid: 0,
         written_unix: 0,
+        session_ended: false,
     }))
 }
 
@@ -39,11 +48,14 @@ pub fn write(journal: &Journal) -> std::io::Result<()> {
         file.write_all(serde_json::to_string(journal).unwrap_or_default().as_bytes())?;
         file.sync_all()?;
     }
-    std::fs::rename(&temp, &path)
+    std::fs::rename(&temp, &path)?;
+    crate::startup::arm_rescue();
+    Ok(())
 }
 
 pub fn clear() {
     let _ = std::fs::remove_file(crate::paths::journal_file());
+    crate::startup::disarm_rescue();
 }
 
 pub fn now_unix() -> u64 {

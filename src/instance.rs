@@ -34,6 +34,24 @@ pub fn claim() -> Option<HANDLE> {
     }
 }
 
+/// Whether a HotDock dock runs in this session (it holds the single-instance mutex).
+pub fn dock_runs() -> bool {
+    mutex_exists(SINGLETON)
+}
+
+fn mutex_exists(name: &str) -> bool {
+    let name = wide(name);
+    unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())) {
+            Ok(handle) => {
+                let _ = CloseHandle(handle);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
 pub fn old_hotdock_runs() -> bool {
     let name = wide(OLD_HOTDOCK_SINGLETON);
     unsafe {

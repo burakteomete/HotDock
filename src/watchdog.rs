@@ -14,6 +14,8 @@ use windows::Win32::System::Threading::{
     INFINITE, PROCESS_SYNCHRONIZE, SYNCHRONIZATION_SYNCHRONIZE,
 };
 
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+
 use crate::{journal, log, paths, process, taskbar, wide};
 
 pub const MAX_RESTARTS: usize = 3;
@@ -79,6 +81,13 @@ pub fn run(arguments: &[String]) -> i32 {
     }
 
     log::warn(&format!("HotDock (process {pid}) ended without a clean exit."));
+    // Windows is ending the session and ended the dock first: the taskbar goes back the
+    // way the dock itself does it then, and nothing is started again.
+    if unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0 {
+        taskbar::put_back_at_session_end();
+        log::info("Watchdog: the session is ending, so HotDock is not started again.");
+        return 0;
+    }
     if taskbar::restore() {
         log::info("Watchdog put the Windows taskbar back.");
     }

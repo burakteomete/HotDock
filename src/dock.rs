@@ -1910,6 +1910,8 @@ static WANTING: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new())
 static CLEAN_EXIT_EVENT: AtomicIsize = AtomicIsize::new(0);
 static APPBAR_REGISTERED: AtomicBool = AtomicBool::new(false);
 static CLEANED_UP: AtomicBool = AtomicBool::new(false);
+/// Windows is ending the session (sign out, restart, shut down).
+static SESSION_ENDING: AtomicBool = AtomicBool::new(false);
 /// "HotDock kapalı" on the Home page: the Windows taskbar is back and the dock is out of
 /// sight, until the switch is turned on again or the settings window closes.
 static STEPPED_ASIDE: AtomicBool = AtomicBool::new(false);
@@ -2066,9 +2068,14 @@ pub fn run() -> i32 {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
+    let at_sign_in = std::env::args().nth(1).is_some_and(|argument| argument == crate::startup::AUTOSTART);
     let Some(_singleton) = instance::claim() else {
-        // Already running: ask that one to show its Home page and leave.
-        instance::signal(instance::SHOW_HOME_EVENT);
+        // Already running: ask that one to show its Home page and leave (not when Windows
+        // starts this at sign-in: nobody asked for a window then).
+        log::info("HotDock is already running; this start leaves it to that one.");
+        if !at_sign_in {
+            instance::signal(instance::SHOW_HOME_EVENT);
+        }
         return 0;
     };
     if instance::old_hotdock_runs() {
@@ -2076,6 +2083,8 @@ pub fn run() -> i32 {
         return 3;
     }
     log::info(&format!("HotDock {} starting.", env!("CARGO_PKG_VERSION")));
+    crate::startup::tidy();
+    log::info(&format!("Start with Windows: {}.", crate::startup::describe()));
     // The test program's switch for the Claude tile holds for this run only: taken out of
     // the environment before the watchdog (and through it any later dock) is started.
     match std::env::var_os("HOTDOCK_CLAUDE") {
@@ -2106,9 +2115,16 @@ pub fn run() -> i32 {
         taskbar::restore();
     }));
 
-    // Left over from a run that ended badly and had no watchdog to clean up.
-    if journal::exists() && taskbar::restore() {
-        log::warn("Restored the Windows taskbar from a journal left by an earlier run.");
+    // Left over from a run that ended badly and had no watchdog to clean up, or kept from
+    // a session that Windows ended (see `taskbar::put_back_at_session_end`).
+    if let Some(left) = journal::read() {
+        if taskbar::restore() {
+            if left.session_ended {
+                log::info("The last session was ended by Windows; its taskbar setting was put back from the journal.");
+            } else {
+                log::warn("Restored the Windows taskbar from a journal left by an earlier run.");
+            }
+        }
     }
 
     let window = match create_window() {
@@ -2394,7 +2410,11 @@ fn clean_up(window: HWND) {
     grouppanel::hide();
     gap::set(None, false);
     tray::close();
-    taskbar::restore();
+    // At the end of a session the taskbar was put back already, and its journal is kept
+    // for the next sign-in on purpose.
+    if !SESSION_ENDING.load(Ordering::SeqCst) {
+        taskbar::restore();
+    }
     watchdog::mark_clean_exit(CLEAN_EXIT_EVENT.load(Ordering::SeqCst));
 }
 
@@ -2877,7 +2897,18 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
             if wparam.0 != 0 {
+                // Windows may end this process at any moment now, and some of what the dock
+                // does on its way out can be slow while everything is closing. The taskbar
+                // goes back first: the hidden stand-in window goes (so the taskbar's own
+                // messages reach Explorer directly), the setting is returned, and the
+                // watchdog is told that all is well, so it neither restores nor restarts.
+                log::info("Windows is ending the session.");
+                SESSION_ENDING.store(true, Ordering::SeqCst);
+                crate::tray::close();
+                taskbar::put_back_at_session_end();
+                watchdog::mark_clean_exit(CLEAN_EXIT_EVENT.load(Ordering::SeqCst));
                 clean_up(window);
+                log::info("Session end: dock closed.");
             }
             LRESULT(0)
         }

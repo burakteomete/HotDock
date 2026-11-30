@@ -131,6 +131,7 @@ pub fn take_over() -> Result<(), String> {
         original_state: original,
         pid: std::process::id(),
         written_unix: journal::now_unix(),
+        session_ended: false,
     })
     .map_err(|e| format!("restore journal could not be written: {e}"))?;
     apply();
@@ -182,6 +183,50 @@ pub fn restore() -> bool {
     let (visible, all) = visible_count();
     crate::log::info(&format!("Taskbar restored: {visible} of {all} taskbar windows on screen."));
     true
+}
+
+/// Windows is ending the session (sign out, restart, shut down): the taskbar is put back
+/// at once, before anything else the dock does on its way out. The journal stays, marked,
+/// until the next sign-in: if Explorer did not keep the setting, it is put back again then.
+pub fn put_back_at_session_end() {
+    let Some(mut journal) = journal::read() else {
+        return;
+    };
+    show_all();
+    set_state(journal.original_state);
+    show_all();
+    journal.session_ended = true;
+    let _ = journal::write(&journal);
+    let (visible, all) = visible_count();
+    crate::log::info(&format!(
+        "Session ending: taskbar put back ({visible} of {all} taskbar windows on screen, auto-hide {}).",
+        if state() & STATE_AUTO_HIDE != 0 { "on" } else { "off" }
+    ));
+}
+
+/// `hotdock --after-sign-in`, run once by Windows when a session ended with the taskbar
+/// still taken over. A dock that starts with Windows sees the journal itself; otherwise,
+/// once Explorer's taskbar is there and no dock has come (`wait_seconds` after sign-in;
+/// the test passes 0), the taskbar is put back here.
+pub fn after_sign_in(wait_seconds: u64) {
+    let started = std::time::Instant::now();
+    loop {
+        if crate::instance::dock_runs() {
+            crate::log::info("Sign-in check: a HotDock is running and looks after the taskbar itself.");
+            return;
+        }
+        if !journal::exists() {
+            return;
+        }
+        let waited = started.elapsed().as_secs();
+        if (waited >= wait_seconds && primary().is_some()) || waited >= wait_seconds.max(120) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    if restore() {
+        crate::log::info("Sign-in check: no dock came, so the Windows taskbar was put back from the last session's journal.");
+    }
 }
 
 /// Rescue (`hotdock --restore`): shows the taskbar no matter what the journal says.
