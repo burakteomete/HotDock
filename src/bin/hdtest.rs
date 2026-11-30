@@ -364,6 +364,8 @@ fn main() {
         clips::run(&mut run, hero_only);
     } else if mode_is(&run.exe, "groups") {
         groups_only(&mut run);
+    } else if mode_is(&run.exe, "desktop") {
+        desktop_only(&mut run);
     } else {
         scenes(&mut run, &baseline);
         install_cli(&mut run);
@@ -413,6 +415,56 @@ fn groups_only(run: &mut Run) {
     instance::signal(instance::EXIT_EVENT);
     let closed = wait_until(8000, || probe::dock_window().is_none());
     run.check("groups", "the dock did not close", closed.is_some());
+}
+
+/// "desktop" in `hdtest-mode.txt`: Win+D and back, with what the dock shows and the app
+/// windows of Wallpaper Engine (wallpaper*.exe) before, during and after.
+fn desktop_only(run: &mut Run) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_D, VK_LWIN};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GWL_EXSTYLE, GWL_STYLE, GW_OWNER};
+    if run.start_dock("desktop").is_none() {
+        return;
+    }
+    wait_until(3000, || false);
+    let look = |run: &Run| {
+        let apps: Vec<Value> = shown_apps(run).into_iter().filter(|cell| cell["kind"] == json!("app")).map(|cell| cell["name"].clone()).collect();
+        let windows: Vec<Value> = hotdock::tracker::snapshot()
+            .into_iter()
+            .filter(|found| found.exe.to_lowercase().contains("wallpaper"))
+            .map(|found| unsafe {
+                let window = HWND(found.hwnd as *mut _);
+                let mut title = [0u16; 128];
+                let length = GetWindowTextW(window, &mut title).max(0) as usize;
+                let mut rect = windows::Win32::Foundation::RECT::default();
+                let _ = GetWindowRect(window, &mut rect);
+                let owner = GetWindow(window, GW_OWNER).ok().filter(|owner| !owner.is_invalid());
+                json!({
+                    "class": describe_window(window)["class"], "title": String::from_utf16_lossy(&title[..length]),
+                    "style": format!("{:08X}", GetWindowLongPtrW(window, GWL_STYLE) as u32),
+                    "exStyle": format!("{:08X}", GetWindowLongPtrW(window, GWL_EXSTYLE) as u32),
+                    "rect": [rect.left, rect.top, rect.right, rect.bottom], "owned": owner.is_some(),
+                    "exe": found.exe, "appId": found.app_id
+                })
+            })
+            .collect();
+        json!({ "dockApps": apps, "wallpaperWindows": windows })
+    };
+    let show_desktop = || {
+        for (which, down) in [(VK_LWIN, true), (VK_D, true), (VK_D, false), (VK_LWIN, false)] {
+            key(which, down);
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    };
+    let before = look(run);
+    show_desktop();
+    wait_until(2000, || false);
+    let during = look(run);
+    show_desktop();
+    wait_until(2000, || false);
+    let after = look(run);
+    run.scenes.push(json!({ "name": "desktop", "before": before, "during": during, "after": after }));
+    instance::signal(instance::EXIT_EVENT);
+    wait_until(8000, || probe::dock_window().is_none());
 }
 
 /// Whether `hdtest-mode.txt` next to the programs asks for the README's clips ("clips") or
@@ -2677,7 +2729,9 @@ fn groups(run: &mut Run, dock: [i32; 4]) {
     // right of it.
     let cells = shown_apps(run);
     let quiet = |cell: &Value| cell["kind"] == json!("app") && cell["pinned"] == json!(true) && cell["windows"] == json!(0) && cell["name"] != json!("hdtest");
-    let Some(at) = cells.iter().position(|cell| quiet(cell)) else {
+    // Two side by side if there are (the drags need them), else the first one alone.
+    let pair = (0..cells.len().saturating_sub(1)).find(|&i| quiet(&cells[i]) && quiet(&cells[i + 1]));
+    let Some(at) = pair.or_else(|| cells.iter().position(|cell| quiet(cell))) else {
         scene["skipped"] = json!("no pinned app without a window");
         run.scenes.push(scene);
         return;
@@ -2693,15 +2747,21 @@ fn groups(run: &mut Run, dock: [i32; 4]) {
         let _ = GetCursorPos(&mut cursor);
     }
 
-    // "New group" is the last entry of a pinned app's menu while it has no window.
+    // "New group" is the last entry of a pinned app's menu while it has no window; it is
+    // chosen only if it is (5).
+    let log_from = std::fs::metadata(paths::log_file()).map(|m| m.len()).unwrap_or(0);
     right_click(x_of(&first), y);
     let menu = wait_until(2000, || menu_rect().is_some());
     scene["first"] = first["name"].clone();
     scene["menuAfterMs"] = json!(menu);
     wait_until(200, || false);
-    press_key(VK_UP);
-    wait_until(150, || false);
-    press_key(VK_RETURN);
+    if log_since(log_from).contains(", the last: 5.") {
+        press_key(VK_UP);
+        wait_until(150, || false);
+        press_key(VK_RETURN);
+    } else {
+        press_key(VK_ESCAPE);
+    }
     let made = wait_until(3000, || ours(run).is_some_and(|group| group["apps"] == json!([first["name"]])));
     run.check("groups", "\"New group\" in an app's menu did not make a group of it", menu.is_some() && made.is_some());
     scene["madeAfterMs"] = json!(made);
@@ -2817,7 +2877,7 @@ fn groups(run: &mut Run, dock: [i32; 4]) {
             if let (false, Some(app), Some(group)) = (emptied, now.iter().find(|cell| cell["kind"] == json!("app") && cell["name"] == second["name"]), ours(run)) {
                 back_drag = json!({
                     "from": x_of(app), "to": x_of(&group), "panelOpen": group["open"].clone(), "apps": group["apps"].clone(),
-                    "under": window_at(x_of(app), y), "front": front_window()
+                    "under": window_at(x_of(app), y), "front": front_window(), "dockThread": dock_thread_state()
                 });
                 drag_and_hold((x_of(app), y), (x_of(&group), y), 800);
                 back = wait_until(3000, || ours(run).is_some_and(|group| group["apps"] == json!([first["name"], second["name"]])));
@@ -2858,6 +2918,22 @@ fn groups(run: &mut Run, dock: [i32; 4]) {
 fn window_at(x: i32, y: i32) -> Value {
     use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
     unsafe { describe_window(GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT)) }
+}
+
+/// What the dock's thread holds: the window with the mouse captured, the active one, the
+/// focused one, and its flags (menu or move/size modes).
+fn dock_thread_state() -> Value {
+    use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO};
+    let Some(bar) = probe::dock_window() else { return Value::Null };
+    unsafe {
+        let thread = GetWindowThreadProcessId(bar, None);
+        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        if GetGUIThreadInfo(thread, &mut info).is_err() {
+            return Value::Null;
+        }
+        let name = |window: HWND| if window.is_invalid() { Value::Null } else { describe_window(window)["class"].clone() };
+        json!({ "capture": name(info.hwndCapture), "active": name(info.hwndActive), "focus": name(info.hwndFocus), "flags": info.flags.0 })
+    }
 }
 
 /// The window in front, described as `window_at` does.

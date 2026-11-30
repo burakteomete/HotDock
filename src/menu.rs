@@ -360,6 +360,7 @@ fn pointer(lparam: LPARAM) -> POINT {
 }
 
 unsafe extern "system" fn window_proc(popup: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    crate::log::button("menu", message, lparam);
     match message {
         // Another window came to the front: a click elsewhere, Alt+Tab, anything.
         WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {

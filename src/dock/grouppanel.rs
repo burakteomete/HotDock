@@ -520,6 +520,7 @@ fn typed(character: char) {
 }
 
 unsafe extern "system" fn window_proc(popup: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    crate::log::button("group panel", message, lparam);
     match message {
         // Another window came to the front: a click elsewhere closes the panel (a name being
         // typed is kept); the panel's own menu for an app does not.

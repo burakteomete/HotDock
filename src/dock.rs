@@ -2604,6 +2604,13 @@ fn clean_up(window: HWND) {
 }
 
 unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    crate::log::button("bar", message, lparam);
+    // The bar never becomes the active window. Said outright, because otherwise a click on it
+    // while one of HotDock's own windows is active (a group's panel) is swallowed whole: the
+    // press never comes, only the release.
+    if message == windows::Win32::UI::WindowsAndMessaging::WM_MOUSEACTIVATE {
+        return LRESULT(windows::Win32::UI::WindowsAndMessaging::MA_NOACTIVATE as isize);
+    }
     // Another screen's dock takes the pointer and its own timers like the main one; the
     // rest of what the main dock handles is the main dock's alone.
     if mirrors::is_mirror(window) {

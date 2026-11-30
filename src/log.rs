@@ -13,6 +13,19 @@ pub fn info(message: &str) {
     write("INFO", message);
 }
 
+/// For the test program (HOTDOCK_DUMP set): which window a mouse button or an activating
+/// click reached, and where.
+pub fn button(window: &str, message: u32, lparam: windows::Win32::Foundation::LPARAM) {
+    const NAMES: [(u32, &str); 5] = [(0x0201, "left down"), (0x0202, "left up"), (0x0204, "right down"), (0x0205, "right up"), (0x0021, "an activating click")];
+    let Some((_, name)) = NAMES.iter().find(|(id, _)| *id == message) else { return };
+    if std::env::var_os("HOTDOCK_DUMP").is_none() {
+        return;
+    }
+    let (x, y) = ((lparam.0 & 0xFFFF) as i16, ((lparam.0 >> 16) & 0xFFFF) as i16);
+    let place = if message == 0x0021 { String::new() } else { format!(" at {x}, {y}") };
+    write("INFO", &format!("Mouse: {name} reached the {window}{place}."));
+}
+
 pub fn warn(message: &str) {
     write("WARN", message);
 }
