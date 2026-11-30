@@ -291,7 +291,22 @@ pub fn entries(pins: &[Pin], windows: &[AppWindow], order: &[String], groups: &[
     }
     // Where the user put them, as the Windows taskbar remembers it, pinned or not.
     if !order.is_empty() {
+        let known = |entry: &Entry| order.iter().any(|key| *key == entry.key());
         entries.sort_by_key(|entry| order.iter().position(|key| *key == entry.key()).unwrap_or(usize::MAX));
+        // Apps not placed yet come at the end, but before any groups that close the row:
+        // next to the tiles that follow, the eye counts those groups with the widgets, and
+        // a new app has no business between them.
+        let placed = entries.iter().take_while(|entry| known(entry)).count();
+        let mut before_groups = placed;
+        while before_groups > 0 && entries[before_groups - 1].group.is_some() {
+            before_groups -= 1;
+        }
+        if before_groups < placed && placed < entries.len() {
+            let mut newcomers: Vec<Entry> = entries.drain(placed..).collect();
+            let groups_at_end: Vec<Entry> = entries.drain(before_groups..).collect();
+            entries.append(&mut newcomers);
+            entries.extend(groups_at_end);
+        }
     }
     entries
 }
