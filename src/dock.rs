@@ -188,6 +188,8 @@ const MESSAGE_EDITING: u32 = WM_APP + 12;
 /// asked for it for one run (`HOTDOCK_CLAUDE=1`; not saved, and not passed on to the docks
 /// the watchdog starts later).
 static CLAUDE_SAVED: AtomicBool = AtomicBool::new(false);
+/// No settings file yet: this machine has not run HotDock before.
+static FIRST_RUN: AtomicBool = AtomicBool::new(false);
 static CLAUDE_FOR_TEST: AtomicBool = AtomicBool::new(false);
 /// `HOTDOCK_CLAUDE=sample`: made-up numbers, nothing asked (to check the tile's look).
 static CLAUDE_SAMPLE: AtomicBool = AtomicBool::new(false);
@@ -519,6 +521,7 @@ fn watch_windows() {
 /// The pinned apps: the saved ones, or on the first run those found on this machine.
 fn load_pins() -> Vec<Pin> {
     let saved = crate::settings::load();
+    FIRST_RUN.store(saved.is_none(), Ordering::SeqCst);
     CLAUDE_SAVED.store(saved.as_ref().is_some_and(|saved| saved.claude_usage), Ordering::SeqCst);
     if let Some(saved) = &saved {
         PREFS.with(|prefs| *prefs.borrow_mut() = saved.prefs.clone());
@@ -2384,8 +2387,13 @@ pub fn run() -> i32 {
     instance::listen(instance::EXIT_EVENT, window, MESSAGE_EXIT);
     instance::listen(instance::SHOW_HOME_EVENT, window, MESSAGE_SHOW_HOME);
     log::info("Taskbar taken over; dock is up.");
-    // Just installed (or updated): the Home page says so.
+    // Just installed (or updated): the Home page says so. So does the very first start
+    // on a machine (unless Windows started it), where Install is the next step.
+    let by_windows = std::env::args().any(|argument| argument == crate::startup::AUTOSTART);
     if std::env::args().any(|argument| argument == "--show-home") {
+        crate::settings_window::open("home");
+    } else if FIRST_RUN.load(Ordering::SeqCst) && !by_windows {
+        log::info("First run: opening the Home page.");
         crate::settings_window::open("home");
     }
 
