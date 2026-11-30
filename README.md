@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/logo.png" alt="HotDock" width="340">
+  <img src="docs/images/logo-readme.png" alt="HotDock" width="340">
 </p>
 
 <p align="center">A dock for Windows 11 that takes the place of the taskbar.</p>
@@ -56,7 +56,7 @@ ended from outside (End task), a small watchdog restores it and starts HotDock a
 If the power goes, the next sign-in repairs it. And `hotdock.exe --restore` brings the
 Windows taskbar back no matter what.
 
-## <img src="docs/images/icon.png" alt="" width="30" align="top"> Installing
+## <img src="docs/images/icon.png" alt="" width="34" align="top"> Installing
 
 1. Download the zip from [Releases](https://github.com/burakteomete/HotDock/releases)
    and unpack it anywhere.
