@@ -2,7 +2,8 @@
 //!
 //! This crate is the whole application. `main.rs` is the dock itself (and, with
 //! `--watchdog`, the small guard process that brings the Windows taskbar back if the
-//! dock dies); `bin/hdtest.rs` is the test program that starts, kills and inspects it.
+//! dock dies). The library side is public so that tests on a real desktop can start,
+//! kill and inspect the dock.
 
 pub mod appid;
 pub mod claude;

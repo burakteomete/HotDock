@@ -89,10 +89,7 @@ You need Rust (stable, MSVC toolchain) on Windows.
 cargo build --release
 ```
 
-`target\release\hotdock.exe` is the dock. `hdtest.exe` next to it is the test program:
-it drives HotDock with the mouse and the keyboard and checks that the taskbar comes back
-however HotDock ends. It moves the mouse for a few minutes, so leave the computer alone
-meanwhile, and run it only while no HotDock is running: `target\release\hdtest.exe out`
+`target\release\hotdock.exe` is the dock.
 
 No prebuilt binaries are part of this repository. Releases are built by GitHub from the
 tagged source (`.github/workflows`).
