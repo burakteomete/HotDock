@@ -8,6 +8,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[path = "hdtest/clips.rs"]
+mod clips;
+
 use hotdock::probe::{self, Probe};
 use hotdock::{instance, paths, process, taskbar, watchdog};
 use serde_json::{json, Value};
@@ -357,6 +360,10 @@ fn main() {
         run.errors.push("the earlier HotDock is running".into());
     } else if !baseline.taskbar_visible {
         run.errors.push("the Windows taskbar is not visible to begin with".into());
+    } else if let Some(hero_only) = clips_wanted(&run.exe) {
+        clips::run(&mut run, hero_only);
+    } else if mode_is(&run.exe, "groups") {
+        groups_only(&mut run);
     } else {
         scenes(&mut run, &baseline);
         install_cli(&mut run);
@@ -386,6 +393,37 @@ fn main() {
     let _ = std::fs::copy(paths::log_file(), folder.join("log.txt"));
     println!("{text}");
     std::process::exit(if report["ok"] == json!(true) { 0 } else { 1 });
+}
+
+fn mode_is(exe: &Path, wanted: &str) -> bool {
+    exe.parent()
+        .and_then(|folder| std::fs::read_to_string(folder.join("hdtest-mode.txt")).ok())
+        .is_some_and(|mode| mode.trim().eq_ignore_ascii_case(wanted))
+}
+
+/// Only the groups scene ("groups" in `hdtest-mode.txt`), to look into it quickly.
+fn groups_only(run: &mut Run) {
+    if run.start_dock("groups").is_none() {
+        return;
+    }
+    wait_until(3000, || false);
+    if let Some(dock) = probe::take().dock_rect {
+        groups(run, dock);
+    }
+    instance::signal(instance::EXIT_EVENT);
+    let closed = wait_until(8000, || probe::dock_window().is_none());
+    run.check("groups", "the dock did not close", closed.is_some());
+}
+
+/// Whether `hdtest-mode.txt` next to the programs asks for the README's clips ("clips") or
+/// only its main picture ("hero") instead of the test: Some(true) for the picture alone.
+fn clips_wanted(exe: &Path) -> Option<bool> {
+    let mode = exe.parent().and_then(|folder| std::fs::read_to_string(folder.join("hdtest-mode.txt")).ok())?;
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "clips" => Some(false),
+        "hero" => Some(true),
+        _ => None,
+    }
 }
 
 /// The names and types inside a JSON value, without the values: enough to learn how a
@@ -2645,6 +2683,8 @@ fn groups(run: &mut Run, dock: [i32; 4]) {
         return;
     };
     let first = cells[at].clone();
+    // Never an app with a window: the scene picks menu entries by place, and in an open
+    // app's menu the last one closes its windows.
     let second = cells.get(at + 1).filter(|cell| quiet(cell)).cloned();
     let ours = |run: &Run| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!("group") && !known.contains(&cell["id"].as_u64().unwrap_or(0)));
     let x_of = |cell: &Value| dock[0] + cell["x"].as_i64().unwrap_or(0) as i32;
@@ -2752,23 +2792,36 @@ fn groups(run: &mut Run, dock: [i32; 4]) {
         wait_until(2000, || ours(run).is_some_and(|group| group["open"] == json!(true) && group["cells"].is_array()));
         wait_until(300, || false);
         let cell = ours(run).and_then(|group| group["cells"].as_array()?.iter().find(|cell| cell["name"] == second["name"]).cloned());
-        let (mut came_out, mut placed, mut back) = (None, None, None);
+        let (mut came_out, mut placed, mut back, mut back_drag) = (None, None, None, Value::Null);
         if let Some(rect) = cell.and_then(|cell| cell["rect"].as_array().cloned()) {
             let number = |index: usize| rect.get(index).and_then(|value| value.as_i64()).unwrap_or(0) as i32;
+            let log_from = std::fs::metadata(paths::log_file()).map(|m| m.len()).unwrap_or(0);
             right_click((number(0) + number(2)) / 2, (number(1) + number(3)) / 2);
             wait_until(2000, || menu_rect().is_some());
             wait_until(200, || false);
-            press_key(VK_UP);
-            wait_until(150, || false);
-            press_key(VK_RETURN);
+            // The last entry must be "Gruptan çıkar" (6); in an open app's menu it closes its
+            // windows, so then nothing is chosen.
+            if log_since(log_from).contains(", the last: 6.") {
+                press_key(VK_UP);
+                wait_until(150, || false);
+                press_key(VK_RETURN);
+            } else {
+                press_key(VK_ESCAPE);
+                run.errors.push("groups: the member's menu was not the expected one; nothing chosen".into());
+            }
             came_out = wait_until(3000, || sequence(run).contains(&app_item));
             wait_until(300, || false);
             placed = sequence(run).iter().position(|item| *item == app_item);
             // Back into the group (the panel closes as the drag starts).
             let now = shown_apps(run);
             if let (false, Some(app), Some(group)) = (emptied, now.iter().find(|cell| cell["kind"] == json!("app") && cell["name"] == second["name"]), ours(run)) {
+                back_drag = json!({
+                    "from": x_of(app), "to": x_of(&group), "panelOpen": group["open"].clone(), "apps": group["apps"].clone(),
+                    "under": window_at(x_of(app), y), "front": front_window()
+                });
                 drag_and_hold((x_of(app), y), (x_of(&group), y), 800);
                 back = wait_until(3000, || ours(run).is_some_and(|group| group["apps"] == json!([first["name"], second["name"]])));
+                back_drag["after"] = ours(run).map(|group| group["apps"].clone()).unwrap_or(Value::Null);
             }
         }
         let group_gone = emptied && ours(run).is_none();
@@ -2776,7 +2829,7 @@ fn groups(run: &mut Run, dock: [i32; 4]) {
         run.check("groups", &format!("the app taken out of the group came back at {placed:?}, not {expected:?} (bar {bar_before:?}, tiles {tiles:?})"), placed.is_some() && placed == expected);
         run.check("groups", "the app could not be dragged back into the group", emptied || back.is_some());
         run.check("groups", "the group its last app left stayed on the bar", !emptied || group_gone);
-        scene["takenOut"] = json!({ "barBefore": bar_before, "tiles": [tiles.0, tiles.1], "emptied": emptied, "expected": expected, "placed": placed, "cameOutAfterMs": came_out, "backAfterMs": back });
+        scene["takenOut"] = json!({ "barBefore": bar_before, "tiles": [tiles.0, tiles.1], "emptied": emptied, "expected": expected, "placed": placed, "cameOutAfterMs": came_out, "backAfterMs": back, "backDrag": back_drag });
     }
     // "Ungroup" (last in the group's menu): its apps go back where it was.
     if let Some(group) = ours(run) {
@@ -2798,6 +2851,36 @@ fn groups(run: &mut Run, dock: [i32; 4]) {
     }
     scene["after"] = json!(after);
     run.scenes.push(scene);
+}
+
+/// The class of the top-level window at a point on the screen and whose it is (HotDock's,
+/// this test's, or another program's).
+fn window_at(x: i32, y: i32) -> Value {
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
+    unsafe { describe_window(GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT)) }
+}
+
+/// The window in front, described as `window_at` does.
+fn front_window() -> Value {
+    unsafe { describe_window(windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow()) }
+}
+
+fn describe_window(window: HWND) -> Value {
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowThreadProcessId};
+    let mut class = [0u16; 128];
+    let mut owner = 0u32;
+    let length = unsafe {
+        GetWindowThreadProcessId(window, Some(&mut owner));
+        GetClassNameW(window, &mut class).max(0) as usize
+    };
+    let whose = if owner == std::process::id() {
+        "test"
+    } else if probe::processes().contains(&owner) {
+        "hotdock"
+    } else {
+        "other"
+    };
+    json!({ "class": String::from_utf16_lossy(&class[..length]), "whose": whose })
 }
 
 /// Drags from one point to another, rests there for `hold` milliseconds, then lets go.

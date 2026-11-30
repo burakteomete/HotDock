@@ -634,6 +634,9 @@ unsafe extern "system" fn window_proc(popup: HWND, message: u32, wparam: WPARAM,
         }
         LEFT_DOWN => {
             let point = pointer_of(lparam);
+            if std::env::var_os("HOTDOCK_DUMP").is_some() {
+                log::info(&format!("Press on a group's panel at {}, {}.", point.x, point.y));
+            }
             let (editing, on_title, cell) = STATE.with(|state| {
                 let Ok(mut state) = state.try_borrow_mut() else { return (false, false, None) };
                 let on_title = PtInRect(&state.title, point).as_bool();

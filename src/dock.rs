@@ -1157,6 +1157,16 @@ fn started_by(window: isize) -> Vec<String> {
 
 /// The window filling the screen (its visible frame and the screen's work area) and the
 /// colours the dock takes on for it.
+/// Colours for apps given by the test program for its clips (HOTDOCK_APP_COLOURS, a list
+/// like the App colours page's): looked at before the user's list, never saved.
+fn given_app_colours() -> Vec<serde_json::Value> {
+    std::env::var("HOTDOCK_APP_COLOURS")
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|list| list.as_array().cloned())
+        .unwrap_or_default()
+}
+
 fn filling_and_paint(monitor: HMONITOR) -> Option<((RECT, RECT), Paint)> {
     if !paint_on() {
         return None;
@@ -1190,7 +1200,8 @@ fn filling_and_paint(monitor: HMONITOR) -> Option<((RECT, RECT), Paint)> {
         let prefs = prefs.borrow();
         let colour = |value: Option<&serde_json::Value>, default: (u8, u8, u8)| value.and_then(|value| value.as_str()).and_then(hex_colour).unwrap_or(default);
         let list = prefs.get("apps.list").cloned().unwrap_or_else(default_app_colours);
-        let own = list.as_array().into_iter().flatten().find(|entry| {
+        let given = given_app_colours();
+        let own = given.iter().chain(list.as_array().into_iter().flatten()).find(|entry| {
             let wanted = entry["exe"].as_str().map(file).unwrap_or_default();
             !wanted.is_empty()
                 && (wanted == exe
@@ -1557,9 +1568,15 @@ fn context_menu(window: HWND, target: Option<Target>, centre: Option<i32>) {
     let anchor = centre.map_or(pointer.x, |centre| dock.left + centre);
     MENU_PLACE.with(|place| place.set((anchor, dock.top)));
     if std::env::var_os("HOTDOCK_DUMP").is_some() {
-        log::info(&format!("Menu opened: {} entries.", rows.iter().filter(|row| matches!(row, Row::Entry { .. })).count()));
+        log_menu(&rows);
     }
     crate::menu::show(rows, anchor, dock.top, dpi_of(window));
+}
+
+/// For the test program: how many entries a menu has, and which is last (it chooses by place).
+fn log_menu(rows: &[crate::menu::Row]) {
+    let entries: Vec<usize> = rows.iter().filter_map(|row| if let crate::menu::Row::Entry { id, .. } = row { Some(*id) } else { None }).collect();
+    log::info(&format!("Menu opened: {} entries, the last: {}.", entries.len(), entries.last().copied().unwrap_or(0)));
 }
 
 /// The menu of an app on a group's panel: as on the bar, with "Remove from group".
@@ -1571,6 +1588,9 @@ fn member_menu(panel: HWND, entry: Entry, id: u32, centre: i32, top: i32) {
     MENU_GROUPS.with(|kept| kept.borrow_mut().clear());
     MENU_GROUP.with(|kept| kept.set(Some(id)));
     MENU_PLACE.with(|place| place.set((centre, top)));
+    if std::env::var_os("HOTDOCK_DUMP").is_some() {
+        log_menu(&rows);
+    }
     crate::menu::show(rows, centre, top, dpi_of(panel));
 }
 
@@ -2662,9 +2682,17 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
                     DRAGGING.store(true, Ordering::SeqCst);
                     let _ = KillTimer(Some(window), TIP_TIMER);
                     SetTimer(Some(window), DRAG_HOLD_TIMER, DRAG_HOLD_MS, None);
+                    log::info("Drag: an app lifted.");
                 }
             }
             if DRAGGING.load(Ordering::SeqCst) {
+                // Redrawn mid-drag, the bar has let the app go: so does the dock.
+                if with_ui(|ui| ui.dragging()) == Some(false) {
+                    log::info("Drag: lost, the bar was drawn again.");
+                    DRAGGING.store(false, Ordering::SeqCst);
+                    let _ = KillTimer(Some(window), DRAG_HOLD_TIMER);
+                    return LRESULT(0);
+                }
                 with_ui(|ui| ui.drag_move(x));
                 return LRESULT(0);
             }
@@ -2821,6 +2849,10 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
             PANEL_AT_PRESS.store(panels::open().map(|panel| panel as u32).unwrap_or(0), Ordering::SeqCst);
             let (x, y) = pointer(lparam);
             let cell = with_ui(|ui| ui.hit(x, y)).flatten();
+            // For the test program: where each press landed.
+            if std::env::var_os("HOTDOCK_DUMP").is_some() {
+                log::info(&format!("Press on the bar at {x}, {y}: cell {cell:?}, a group's panel open: {}.", GROUP_AT_PRESS.load(Ordering::SeqCst) != 0));
+            }
             PRESSED_CELL.store(cell.map(|index| index as i32).unwrap_or(-1), Ordering::SeqCst);
             PRESSED_AT.store(x, Ordering::SeqCst);
             // While the dock is being edited (or widgets may always be dragged): what among
@@ -2835,6 +2867,9 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
         WM_CAPTURECHANGED => {
             // Something else took the pointer mid-drag.
             if lparam.0 != window.0 as isize {
+                if DRAGGING.load(Ordering::SeqCst) {
+                    log::info("Drag: cut short, another window took the pointer.");
+                }
                 finish_drag();
                 if WIDGET_DRAGGING.swap(false, Ordering::SeqCst) {
                     finish_widget_drag();
