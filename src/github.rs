@@ -95,17 +95,34 @@ pub fn start(dock: HWND, message: u32) {
 pub fn show_sample(dock: HWND, message: u32) {
     DOCK.store(dock.0 as isize, Ordering::SeqCst);
     MESSAGE.store(message, Ordering::SeqCst);
+    // A busy calendar (the Gallery's pictures are taken of it): this week Monday to
+    // Thursday 9, 11, 11 and 6 (today), every one of the last 23 days with something, and
+    // before that a day off here and there.
+    let shown = (WEEKS - 1) * 7 + 4;
+    let this_week = [9, 11, 11, 6];
     let mut weeks = Vec::new();
     for week in 0..WEEKS {
         let mut days = [None; 7];
         for (day, slot) in days.iter_mut().enumerate() {
-            if week + 1 < WEEKS || day <= 3 {
-                *slot = Some(((week * 7 + day) * 5 % 11) as u32 % 7);
+            let index = week * 7 + day;
+            if index >= shown {
+                continue;
             }
+            let from_end = shown - 1 - index;
+            let count = if from_end < 4 {
+                this_week[3 - from_end]
+            } else if from_end < 23 {
+                1 + (index * 7 + 3) % 9
+            } else if from_end == 23 || (index * 5 + 2) % 6 == 0 {
+                0
+            } else {
+                (index * 7 + 3) % 10
+            };
+            *slot = Some(count as u32);
         }
         weeks.push(days);
     }
-    set(State::Shown(Activity { login: "sample".into(), today: 3, week: 12, streak: 5, weeks }));
+    set(State::Shown(Activity { login: "sample".into(), today: 6, week: 37, streak: 23, weeks }));
 }
 
 pub fn stop() {

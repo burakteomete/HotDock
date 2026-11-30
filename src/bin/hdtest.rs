@@ -630,6 +630,8 @@ fn clock(run: &mut Run, dock: [i32; 4]) {
         run.errors.push("clock: the dock has no date and time tile".into());
         return;
     };
+    // In the language the Preferences page chose (or Windows'), as the dock writes it.
+    hotdock::words::set_language(saved_prefs_root()["prefs"]["prefs.lang"].as_u64().unwrap_or(0).min(2) as u8);
     let face = hotdock::clock::now();
     run.check("clock", &format!("the tile says {} {}, Windows says {} {}", tile["day"], tile["date"], face.day, face.date), tile["day"] == json!(face.day) && tile["date"] == json!(face.date));
     let x = dock[0] + tile["x"].as_i64().unwrap_or(0) as i32;
@@ -1290,6 +1292,9 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
                     if !shown.iter().any(|id| id == "desktop") {
                         let desktop_shown = |run: &Run| shown_apps(run).iter().any(|cell| cell["kind"] == json!("desktop"));
                         press(116.0, 370.0);
+                        // The Gallery with the widgets' pictures.
+                        sleep(400);
+                        probe::capture([rect.left, rect.top, rect.right, rect.bottom], &run.folder.join("settings-gallery.bmp"));
                         press(840.0, 98.0);
                         press(394.0, 331.0);
                         let desktop_added = wait_until(3000, || desktop_shown(run) && current().last().map(String::as_str) == Some("desktop"));
@@ -2378,6 +2383,44 @@ fn drag_unpinned(run: &mut Run, dock: [i32; 4]) {
     run.scenes.push(json!({ "name": "dragUnpinned", "before": before.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(), "moved": moved, "remembered": remembered, "atEnd": at_end }));
 }
 
+/// Pictures of the widgets for the settings window's Gallery: the whole dock as it is, and
+/// once more with each widget that widens widened under the pointer. Where every cell was
+/// is written beside them (`shots`), so the tiles can be cut out afterwards.
+fn gallery_shots(run: &mut Run) {
+    let Some(dock) = probe::take().dock_rect else { return };
+    let mut before = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut before);
+        let _ = SetCursorPos(dock[0] + 40, dock[1] - 300);
+    }
+    wait_until(800, || false);
+    let mut shots = json!({});
+    probe::capture(dock, &run.folder.join("shot-normal.bmp"));
+    shots["normal"] = json!(shown_apps(run));
+    let y = (dock[1] + dock[3]) / 2;
+    for kind in ["media", "claude", "system", "github"] {
+        let cell = |run: &Run| shown_apps(run).into_iter().find(|cell| cell["kind"] == json!(kind));
+        let Some(tile) = cell(run) else { continue };
+        let x = dock[0] + tile["x"].as_i64().unwrap_or(0) as i32;
+        glide((x, y - 200), (x, y));
+        let widened = wait_until(1500, || cell(run).is_some_and(|cell| cell["expanded"] == json!(true)));
+        wait_until(500, || false);
+        if widened.is_some() {
+            probe::capture(dock, &run.folder.join(format!("shot-{kind}-wide.bmp")));
+            shots[kind] = json!(shown_apps(run));
+        }
+        unsafe {
+            let _ = SetCursorPos(x, y - 300);
+        }
+        wait_until(2000, || cell(run).is_some_and(|cell| cell["expanded"] != json!(true)));
+        wait_until(300, || false);
+    }
+    unsafe {
+        let _ = SetCursorPos(before.x, before.y);
+    }
+    run.scenes.push(json!({ "name": "shots", "dock": dock, "shots": shots }));
+}
+
 /// The user's own windows that (nearly) fill the main screen while the dock is up: their
 /// program's file name, class, whether maximized, window and visible frame, and the work
 /// area, for App colours (a window must fill the work area for the dock to take its colour).
@@ -2788,6 +2831,28 @@ fn scenes(run: &mut Run, baseline: &Probe) {
                 "name": scene, "taskbarBackAfterMs": taskbar_ms, "restartedPastLimit": reappeared.is_some(), "state": state
             }));
         }
+    }
+
+    // The Gallery's pictures: a dock with the Claude and GitHub tiles' made-up numbers and
+    // the media that plays now, each widget pictured as it is and widened; then it closes.
+    let _ = std::fs::remove_file(paths::restarts_file());
+    std::env::set_var("HOTDOCK_CLAUDE", "sample");
+    std::env::set_var("HOTDOCK_GITHUB", "sample");
+    // The track Windows has in front, shown as playing, with a cover of HotDock's colours
+    // rather than the app's picture.
+    let (title, artist) = hotdock::media::current_track().unwrap_or_else(|| ("Song title".into(), "Artist".into()));
+    std::env::set_var("HOTDOCK_MEDIA", format!("sample:{title}|{artist}"));
+    let started = run.start_dock("shots");
+    std::env::remove_var("HOTDOCK_CLAUDE");
+    std::env::remove_var("HOTDOCK_GITHUB");
+    std::env::remove_var("HOTDOCK_MEDIA");
+    if started.is_some() {
+        wait_until(3000, || false);
+        gallery_shots(run);
+        instance::signal(instance::EXIT_EVENT);
+        let closed = wait_until(8000, || probe::dock_window().is_none());
+        run.check("shots", "the dock for the pictures did not close", closed.is_some());
+        wait_until(1500, || false);
     }
 
     // 4. A normal exit. This dock shows the Claude tile with made-up numbers (nothing is

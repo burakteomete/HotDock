@@ -359,6 +359,66 @@ fn source_of(session: &Session) -> Option<Source> {
     (!app.is_empty()).then_some(Source { app, title, playing })
 }
 
+/// The title and artist of the track Windows has in front (for the test program's
+/// pictures of the tile).
+pub fn current_track() -> Option<(String, String)> {
+    let manager = Manager::RequestAsync().ok()?.join().ok()?;
+    let session = manager.GetCurrentSession().ok()?;
+    let properties = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+    let title = properties.Title().ok()?.to_string();
+    let mut artist = properties.Artist().map(|text| text.to_string()).unwrap_or_default();
+    if artist.trim().is_empty() {
+        artist = properties.AlbumArtist().map(|text| text.to_string()).unwrap_or_default();
+    }
+    (!title.trim().is_empty()).then_some((title, artist))
+}
+
+/// For the test program's pictures: a track that plays, with this title and artist, a cover
+/// of HotDock's warm colours (no app's picture) and the line two fifths along; nothing
+/// is followed.
+pub fn show_sample(dock: HWND, message: u32, title: &str, artist: &str) {
+    DOCK.store(dock.0 as isize, Ordering::SeqCst);
+    MESSAGE.store(message, Ordering::SeqCst);
+    let size = COVER as usize;
+    let mut cover = vec![0u8; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
+            // From orange at the top left, through pink, to a dusky violet at the bottom right.
+            let t = (x + y) as f32 / (2 * size - 2) as f32;
+            let stops = [(0.0, (0xFF, 0x9F, 0x0A)), (0.55, (0xEB, 0x6A, 0x7C)), (1.0, (0x8A, 0x5A, 0x9E))];
+            let (mut r, mut g, mut b) = (0.0, 0.0, 0.0);
+            for pair in stops.windows(2) {
+                let ((t0, c0), (t1, c1)) = (pair[0], pair[1]);
+                if t >= t0 && t <= t1 {
+                    let k = (t - t0) / (t1 - t0);
+                    r = c0.0 as f32 + (c1.0 as f32 - c0.0 as f32) * k;
+                    g = c0.1 as f32 + (c1.1 as f32 - c0.1 as f32) * k;
+                    b = c0.2 as f32 + (c1.2 as f32 - c0.2 as f32) * k;
+                }
+            }
+            let at = (y * size + x) * 4;
+            cover[at..at + 4].copy_from_slice(&[b as u8, g as u8, r as u8, 0xFF]);
+        }
+    }
+    let length = 267.0;
+    if let Ok(mut now) = NOW.lock() {
+        *now = Some(Now {
+            app: "sample".into(),
+            title: title.into(),
+            artist: artist.into(),
+            playing: true,
+            can_previous: true,
+            can_next: true,
+            cover: Some(cover),
+            position: length * 0.4,
+            length,
+            at: Instant::now(),
+            sources: Vec::new(),
+        });
+    }
+    tell_dock();
+}
+
 /// How many media sessions Windows knows of (for the test program).
 pub fn session_count() -> usize {
     Manager::RequestAsync().ok().and_then(|request| request.join().ok()).map_or(0, |manager| all_sessions(&manager).len())

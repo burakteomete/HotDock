@@ -192,6 +192,8 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 .gcard.dim { opacity: .55; }
 .gstage { height: 86px; border-radius: 12px; background: linear-gradient(180deg, #3A2C24 0%, #2B221D 100%); display: flex; align-items: center; justify-content: center; }
 .gstage .wpv { border-radius: 16px; padding: 4px; }
+/* Around a picture of a widget: the dock's own grey, as it is around the tiles. */
+.wpv.shot { background: rgb(51,51,51); padding: 4px; border-radius: 16px; }
 .gstage .wtile { border-radius: 12px; font-size: 11px; gap: 7px; padding: 0 9px; }
 .gstage .wico { border-radius: 8px; font-size: 10px; }
 .gadd { min-height: 36px; border-radius: 10px; border: 0; background: var(--blue-strong); color: var(--on-accent); font-size: 13px; font-weight: 600; }

@@ -6,6 +6,22 @@ const SCRIPT: &str = include_str!("settings_ui/app.js");
 static LOGO: &[u8] = include_bytes!("../assets/settings/logo.png");
 static FLAME: &[u8] = include_bytes!("../assets/settings/flame.png");
 
+/// Pictures of the widgets as the dock draws them (taken by the test program, at 125%), for
+/// the Gallery and the Widgets page: each as it is, and widened where it widens.
+static WIDGET_PICTURES: [(&str, &[u8]); 11] = [
+    ("media", include_bytes!("../assets/settings/widgets/media.png")),
+    ("media-wide", include_bytes!("../assets/settings/widgets/media-wide.png")),
+    ("claude", include_bytes!("../assets/settings/widgets/claude.png")),
+    ("claude-wide", include_bytes!("../assets/settings/widgets/claude-wide.png")),
+    ("system", include_bytes!("../assets/settings/widgets/system.png")),
+    ("system-wide", include_bytes!("../assets/settings/widgets/system-wide.png")),
+    ("github", include_bytes!("../assets/settings/widgets/github.png")),
+    ("github-wide", include_bytes!("../assets/settings/widgets/github-wide.png")),
+    ("tray", include_bytes!("../assets/settings/widgets/tray.png")),
+    ("status", include_bytes!("../assets/settings/widgets/status.png")),
+    ("clock", include_bytes!("../assets/settings/widgets/clock.png")),
+];
+
 /// The file at `path` (relative to the pages' address) and its type.
 pub fn find(path: &str) -> Option<(&'static [u8], &'static str)> {
     let path = path.split(['#', '?']).next().unwrap_or("");
@@ -16,6 +32,10 @@ pub fn find(path: &str) -> Option<(&'static [u8], &'static str)> {
         "logo.png" => (LOGO, "image/png"),
         "flame.png" => (FLAME, "image/png"),
         "Inter.ttf" => (crate::gfx::INTER, "font/ttf"),
-        _ => return None,
+        other => {
+            let name = other.strip_prefix("widgets/")?.strip_suffix(".png")?;
+            let (_, bytes) = WIDGET_PICTURES.iter().find(|(known, _)| *known == name)?;
+            (*bytes, "image/png")
+        }
     })
 }

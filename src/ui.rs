@@ -1429,6 +1429,18 @@ impl Ui {
             .position(|cell| x >= cell.left - m.gap / 2.0 && x < cell.left + cell.width + m.gap / 2.0)
     }
 
+    /// Each cell's left edge and width (window pixels), for the test program.
+    pub fn boxes(&self) -> Vec<(f32, f32)> {
+        self.cells.iter().map(|cell| (cell.left, cell.width)).collect()
+    }
+
+    /// Where widget tiles sit (top and height, window pixels) and their corner, for the test
+    /// program.
+    pub fn tile_shape(&self) -> (f32, f32, f32) {
+        let (top, height) = self.tile_box();
+        (top, height, self.tile_radius())
+    }
+
     /// Each cell with its middle (window pixels, from the left), for the test program.
     pub fn layout(&self) -> Vec<(Target, i32, Mark)> {
         self.cells

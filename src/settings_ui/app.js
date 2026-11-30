@@ -453,18 +453,18 @@ ${card(`<div class="r"><div class="t">Ayraçlar<div class="d">İstediğin kadar 
 // ---------------------------------------------------------------- Widget'lar · Dock'takiler
 
 const WIDGETS = {
-  media: { cat: "media", name: "Medya", expands: true, desc: "Çalan parça, kapak ve oynat düğmesi. Üstüne gelince önceki ve sonraki çıkar; birden çok kaynak varsa kapağın yanındaki okla seçilir.", short: "Çalan parça, kapak ve oynat düğmesi; üstüne gelince önceki ve sonraki.", expandHint: "Önceki ve sonraki düğmeleri gösterir.", note: "Windows'un medya oturumunu okur; internete çıkmaz.",
+  media: { shots: ["media", "media-wide"], cat: "media", name: "Medya", expands: true, desc: "Çalan parça, kapak ve oynat düğmesi. Üstüne gelince önceki ve sonraki çıkar; birden çok kaynak varsa kapağın yanındaki okla seçilir.", short: "Çalan parça, kapak ve oynat düğmesi; üstüne gelince önceki ve sonraki.", expandHint: "Önceki ve sonraki düğmeleri gösterir.", note: "Windows'un medya oturumunu okur; internete çıkmaz.",
     previews: [["Normal", 220, "", "linear-gradient(135deg,#FF9F0A,#EB6A7C)", "Çalan parça", "Sanatçı", "❚❚"], ["Üstüne gelince", 262, "", "linear-gradient(135deg,#FF9F0A,#EB6A7C)", "Çalan parça", "Sanatçı", "◂◂  ❚❚  ▸▸"]] },
-  claude: { cat: "accounts", name: "Claude kullanımı", expands: true, desc: "Claude Code'daki oturum ve haftalık kullanımın. Dar hâlde oturum ve kalan süre; üstüne gelince haftalık da görünür.", short: "Claude Code oturum ve haftalık kullanım. Yalnızca okur.", expandHint: "Haftalık satırını gösterir.", note: "Claude Code'un bu bilgisayardaki girişini yalnızca okur: yenilemez, hiçbir şey yazmaz. İnternette yalnızca api.anthropic.com ile konuşur. Varsayılan kapalı.",
+  claude: { shots: ["claude", "claude-wide"], cat: "accounts", name: "Claude kullanımı", expands: true, desc: "Claude Code'daki oturum ve haftalık kullanımın. Dar hâlde oturum ve kalan süre; üstüne gelince haftalık da görünür.", short: "Claude Code oturum ve haftalık kullanım. Yalnızca okur.", expandHint: "Haftalık satırını gösterir.", note: "Claude Code'un bu bilgisayardaki girişini yalnızca okur: yenilemez, hiçbir şey yazmaz. İnternette yalnızca api.anthropic.com ile konuşur. Varsayılan kapalı.",
     previews: [["Normal", 200, "C", "#D97757", "Oturum   4s 4dk", "▬▬▭▭▭▭", "%7"], ["Üstüne gelince", 240, "C", "#D97757", "Oturum   ▬▭▭▭   %7", "Haftalık  ▬▬▬▭   %41", ""]] },
-  system: { cat: "system", name: "Sistem göstergeleri", expands: true, desc: "Ekran kartının sıcaklığı, işlemci ve bellek. Üstüne gelince çubuklar da görünür.", short: "Ekran kartı sıcaklığı, işlemci ve bellek.", expandHint: "CPU ve RAM çubuklarını gösterir.", note: "İşlemci sıcaklığı çekirdek sürücüsü gerektirdiği için yok. Tıklayınca Görev Yöneticisi açılır.",
+  system: { shots: ["system", "system-wide"], cat: "system", name: "Sistem göstergeleri", expands: true, desc: "Ekran kartının sıcaklığı, işlemci ve bellek. Üstüne gelince çubuklar da görünür.", short: "Ekran kartı sıcaklığı, işlemci ve bellek.", expandHint: "CPU ve RAM çubuklarını gösterir.", note: "İşlemci sıcaklığı çekirdek sürücüsü gerektirdiği için yok. Tıklayınca Görev Yöneticisi açılır.",
     previews: [["Normal", 158, "41°", "#2C2C30", "CPU   4%", "RAM  56%", ""], ["Üstüne gelince", 216, "41°", "#2C2C30", "CPU  ▬▭▭▭▭   4%", "RAM ▬▬▬▭▭  56%", ""]] },
-  tray: { cat: "system", name: "Tepsi", desc: "Bildirim alanındaki simgeler. Oka tıklayınca panel açılır.", short: "Bildirim alanındaki simgeler, oka tıklayınca.", note: "Simgeler Windows'un kendi tepsisiyle aynı kalır.", previews: [["Dock'ta", 60, "⌃", "transparent", "", "", ""]] },
-  status: { cat: "system", name: "Ağ ve ses", desc: "Bağlantı ve ses düzeyi. Tıklayınca Windows'un hızlı ayarları açılır.", short: "Bağlantı ve ses; tekerlekle ses ayarı.", note: "", previews: [["Dock'ta", 88, "", "transparent", "▭   ◁))", "", ""]] },
-  clock: { cat: "system", name: "Tarih ve saat", desc: "Gün adı, tarih ve saat. Tıklayınca Windows'un takvimi açılır.", short: "Gün adı, tarih ve saat; tıklayınca takvim.", note: "", previews: [["Dock'ta", 160, "", "transparent", "CUMARTESİ", "28 Kas", "21:10"]] },
+  tray: { shots: ["tray"], cat: "system", name: "Tepsi", desc: "Bildirim alanındaki simgeler. Oka tıklayınca panel açılır.", short: "Bildirim alanındaki simgeler, oka tıklayınca.", note: "Simgeler Windows'un kendi tepsisiyle aynı kalır.", previews: [["Dock'ta", 60, "⌃", "transparent", "", "", ""]] },
+  status: { shots: ["status"], cat: "system", name: "Ağ ve ses", desc: "Bağlantı ve ses düzeyi. Tıklayınca Windows'un hızlı ayarları açılır.", short: "Bağlantı ve ses; tekerlekle ses ayarı.", note: "", previews: [["Dock'ta", 88, "", "transparent", "▭   ◁))", "", ""]] },
+  clock: { shots: ["clock"], cat: "system", name: "Tarih ve saat", desc: "Gün adı, tarih ve saat. Tıklayınca Windows'un takvimi açılır.", short: "Gün adı, tarih ve saat; tıklayınca takvim.", note: "", previews: [["Dock'ta", 160, "", "transparent", "CUMARTESİ", "28 Kas", "21:10"]] },
   desktop: { cat: "tools", name: "Masaüstünü göster", desc: "Tıklayınca bütün pencereler küçülür ve masaüstü görünür; bir daha tıklayınca hepsi geri gelir. Klavyedeki Win+D ile aynı.", short: "Pencereleri küçültür, bir daha tıklayınca geri getirir.", note: "Windows görev çubuğunun en sağındaki ince şeridin yerine geçer.", previews: [["Dock'ta", 20, "", "transparent", "", "", ""]] },
   apps: { cat: "apps", fixed: true, name: "Uygulamalar", desc: "Sabitlenmiş ve açık uygulamalar. Dock'tan kaldırılamaz; sürükleyerek widget'ların arasında yerini seçebilirsin.", short: "", note: "", previews: [] },
-  github: { cat: "accounts", name: "GitHub etkinliği", expands: true, desc: "Katkı ızgaran, bu hafta ve serin. Üstüne gelince bugünkü katkılar da görünür.", short: "Katkı ızgaran, bu hafta ve serin.", expandHint: "Bugünü ve daha geniş ızgarayı gösterir.", note: "İnternette yalnızca api.github.com ile konuşur. Tıklayınca hemen yeniden sorar; anahtar yoksa buraya getirir.",
+  github: { shots: ["github", "github-wide"], cat: "accounts", name: "GitHub etkinliği", expands: true, desc: "Katkı ızgaran, bu hafta ve serin. Üstüne gelince bugünkü katkılar da görünür.", short: "Katkı ızgaran, bu hafta ve serin.", expandHint: "Bugünü ve daha geniş ızgarayı gösterir.", note: "İnternette yalnızca api.github.com ile konuşur. Tıklayınca hemen yeniden sorar; anahtar yoksa buraya getirir.",
     previews: [["Normal", 150, "▦", "#0E4429", "23 hafta", "2 seri", ""]] },
 };
 const SOON = [
@@ -505,6 +505,11 @@ function setDock(list) {
   if (!S["widgets.sepModel"]) set("widgets.sepModel", true);
 }
 const hoverOf = (id) => Object.assign({}, HOVER_DEFAULT, S[`widgets.hover.${id}`] || {});
+// A picture of a widget as the dock draws it (taken at 125%, shown at its size in points).
+const shotImage = (name) => `<img src="widgets/${name}.png" alt="" style="display: block; height: 45.6px">`;
+function shotPreview(name, caption) {
+  return `<div style="display: flex; flex-direction: column; align-items: center; gap: 8px"><div class="wpv shot">${shotImage(name)}</div><span style="font-size: 11px; color: #C7B8AE">${caption}</span></div>`;
+}
 // The show-desktop tile: narrow, a thin upright line in it, as on the dock.
 const desktopTile = (height) => `<div class="wtile" style="width: 20px; height: ${height}px; padding: 0; justify-content: center"><span style="width: 2px; height: ${Math.round(height * 0.4)}px; border-radius: 1px; background: rgba(245,245,247,0.6)"></span></div>`;
 function preview([caption, width, iconText, iconBg, line1, line2, end]) {
@@ -561,7 +566,7 @@ function drawWidgets() {
 <section aria-label="Seçili widget" class="wdetail">
 <div style="display: flex; align-items: flex-start; gap: 16px"><div style="flex: 1; min-width: 0"><h2 style="margin: 0; font-size: 20px; font-weight: 700">${w.name}</h2><p style="margin: 6px 0 0; font-size: 13px; line-height: 1.5; color: #A1A1A6">${w.desc}</p></div>
 ${w.fixed ? "" : `<button class="btn" data-remove-widget="${ui.widget}" style="min-height: 38px; padding: 0 16px">${w.sep ? "Kaldır" : "Dock'tan kaldır"}</button>`}</div>
-<div class="wstage">${ui.widget === "apps" ? appsPreview() : w.sep ? separatorPreview() : w.previews.map(preview).join("")}</div>
+<div class="wstage">${ui.widget === "apps" ? appsPreview() : w.sep ? separatorPreview() : w.shots ? w.shots.map((shot, i) => shotPreview(shot, w.shots.length === 1 ? "Dock'ta" : i === 0 ? "Normal" : "Üstüne gelince")).join("") : w.previews.map(preview).join("")}</div>
 ${hover}${media}${github}${factRows}
 ${w.note ? `<p class="muted" style="line-height: 1.5">${w.note}</p>` : ""}</section>`;
 }
@@ -571,14 +576,14 @@ ${w.note ? `<p class="muted" style="line-height: 1.5">${w.note}</p>` : ""}</sect
 function galleryCards() {
   const q = ui.query.trim().toLocaleLowerCase("tr");
   const list = onDock();
-  const all = Object.entries(WIDGETS).filter(([, w]) => !w.fixed).map(([id, w]) => ({ id, cat: w.cat, name: w.name, short: w.short, p: w.previews[0], soon: false }))
+  const all = Object.entries(WIDGETS).filter(([, w]) => !w.fixed).map(([id, w]) => ({ id, cat: w.cat, name: w.name, short: w.short, p: w.previews[0], shot: w.shots && w.shots[0], soon: false }))
     .concat(SOON.map((w) => ({ id: w.id, cat: w.cat, name: w.name, short: w.short, p: ["", w.width, "", "transparent", w.line1, w.line2, ""], soon: true })));
   return all.filter((w) => (ui.cat === "all" || w.cat === ui.cat) && (!q || w.name.toLocaleLowerCase("tr").includes(q) || inEnglish(w.name).toLowerCase().includes(q))).map((w) => {
     const on = list.includes(w.id);
     const label = w.soon ? "Yakında" : on ? "Dock'ta" : "Ekle";
     const [, width, iconText, iconBg, line1, line2] = w.p;
-    const tile = w.id === "desktop" ? desktopTile(42) : `<div class="wtile" style="width: ${Math.round(width * 0.91)}px; height: 42px"><span class="wico" style="width: 30px; height: 30px; background: ${iconBg}">${esc(iconText)}</span><span style="display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1"><span>${esc(line1)}</span><span style="color: #A6A6B0; font-weight: 500">${esc(line2)}</span></span></div>`;
-    return `<div class="gcard${w.soon ? " dim" : ""}"><div class="gstage"><div class="wpv">${tile}</div></div>
+    const tile = w.id === "desktop" ? desktopTile(42) : w.shot ? shotImage(w.shot) : `<div class="wtile" style="width: ${Math.round(width * 0.91)}px; height: 42px"><span class="wico" style="width: 30px; height: 30px; background: ${iconBg}">${esc(iconText)}</span><span style="display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1"><span>${esc(line1)}</span><span style="color: #A6A6B0; font-weight: 500">${esc(line2)}</span></span></div>`;
+    return `<div class="gcard${w.soon ? " dim" : ""}"><div class="gstage"><div class="wpv${w.shot ? " shot" : ""}">${tile}</div></div>
 <div style="display: flex; align-items: center; gap: 8px"><span style="flex: 1; font-size: 14px; font-weight: 600">${w.name}</span><span style="font-size: 11px; color: #FFB340">${w.id === "github" ? "anahtar gerekir" : ""}</span></div>
 <p style="margin: 0; font-size: 12px; line-height: 1.5; color: #A1A1A6; min-height: 36px">${w.short}</p>
 <button class="gadd" ${w.soon || on ? 'aria-disabled="true"' : `data-add-widget="${w.id}"`}>${label}</button></div>`;

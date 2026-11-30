@@ -1835,6 +1835,17 @@ fn dump() {
             }
         })
         .collect();
+    // Where each cell is and how tall the tiles are, so pictures of them can be cut out.
+    let mut list = list;
+    if let Some((boxes, (top, height, radius))) = with_main(|ui| (ui.boxes(), ui.tile_shape())) {
+        for (cell, (left, width)) in list.iter_mut().zip(boxes) {
+            cell["left"] = serde_json::json!(left);
+            cell["width"] = serde_json::json!(width);
+            cell["top"] = serde_json::json!(top);
+            cell["height"] = serde_json::json!(height);
+            cell["radius"] = serde_json::json!(radius);
+        }
+    }
     let _ = std::fs::write(&path, serde_json::to_string_pretty(&list).unwrap_or_default());
     mirrors::dump(&std::path::Path::new(&path).with_file_name("mirrors.json"));
 }
@@ -2084,6 +2095,8 @@ pub fn run() -> i32 {
     // `HOTDOCK_MEDIA=idle`: the test program's way to see the media tile with nothing
     // playing; for this run only, like the switch above.
     let media_idle = std::env::var_os("HOTDOCK_MEDIA").is_some_and(|value| value == "idle");
+    // `HOTDOCK_MEDIA=sample:<title>|<artist>`: a made-up track that plays, for pictures.
+    let media_sample = std::env::var("HOTDOCK_MEDIA").ok().and_then(|value| value.strip_prefix("sample:").map(str::to_owned));
     std::env::remove_var("HOTDOCK_MEDIA");
 
     // A crash inside the dock: put the taskbar back at once, then let the process die so
@@ -2129,7 +2142,10 @@ pub fn run() -> i32 {
             // The network and the sound (COM is set up now, by the drawing).
             crate::status::start(window, MESSAGE_STATUS_CHANGED);
             with_ui(|ui| ui.set_status(crate::status::network(), crate::status::sound()));
-            if !media_idle {
+            if let Some(sample) = &media_sample {
+                let (title, artist) = sample.split_once('|').unwrap_or((sample.as_str(), ""));
+                crate::media::show_sample(window, MESSAGE_MEDIA_CHANGED, title, artist);
+            } else if !media_idle {
                 crate::media::start(window, MESSAGE_MEDIA_CHANGED);
             }
             crate::system::start(window, MESSAGE_SYSTEM_CHANGED);
