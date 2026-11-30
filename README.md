@@ -41,15 +41,11 @@ It is not a product and there is no support, but issues and ideas are welcome.
 </p>
 
 <p align="center">
-  <img src="docs/images/app-colours.gif" alt="A dark window fills the screen and the dock takes on its colours; the window closes and the dock is glass again">
-</p>
-
-<p align="center">
-  <img src="docs/images/edit-mode.gif" alt="Editing the dock: every widget has a red remove button, and the GitHub widget is dragged past the system widget and back">
-</p>
-
-<p align="center">
   <img src="docs/images/settings.png" alt="The settings window, on the Dock page" width="760">
+</p>
+
+<p align="center">
+  <img src="docs/images/app-colours.gif" alt="A dark window fills the screen and the dock takes on its colours; the window closes and the dock is glass again">
 </p>
 
 ## Your taskbar always comes back
