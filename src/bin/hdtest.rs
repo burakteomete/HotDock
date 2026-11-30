@@ -1285,6 +1285,29 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
                     run.check("widgets", "a separator added on the Widgets page did not reach the dock", added.is_some());
                     run.check("widgets", "the added separator could not be taken away again", removed.is_some());
                     separator_test = json!({ "addedAfterMs": added, "removedAfterMs": removed });
+                    // The show-desktop tile, from the Gallery's "Araçlar": it comes at the end
+                    // of the bar, and goes again with "Dock'tan kaldır" (unless the user has it).
+                    if !shown.iter().any(|id| id == "desktop") {
+                        let desktop_shown = |run: &Run| shown_apps(run).iter().any(|cell| cell["kind"] == json!("desktop"));
+                        press(116.0, 370.0);
+                        press(840.0, 98.0);
+                        press(394.0, 331.0);
+                        let desktop_added = wait_until(3000, || desktop_shown(run) && current().last().map(String::as_str) == Some("desktop"));
+                        sleep(300);
+                        let desktop_x = shown_apps(run).iter().find(|cell| cell["kind"] == json!("desktop")).and_then(|cell| cell["x"].as_i64());
+                        if let (Some(bar), Some(x)) = (probe::take().dock_rect, desktop_x) {
+                            let x = bar[0] + x as i32;
+                            probe::capture([x - 320, bar[1] - 6, x + 60, bar[3]], &run.folder.join("desktop-tile.bmp"));
+                        }
+                        press(116.0, 291.0);
+                        press(1033.0, 99.0);
+                        let desktop_removed = wait_until(3000, || !desktop_shown(run) && current() == shown);
+                        sleep(300);
+                        let after = layout(run);
+                        run.check("widgets", "the show-desktop tile from the Gallery did not reach the dock", desktop_added.is_some());
+                        run.check("widgets", "the show-desktop tile could not be taken away again", desktop_removed.is_some());
+                        separator_test["desktop"] = json!({ "addedAfterMs": desktop_added, "removedAfterMs": desktop_removed, "sameBar": after == before, "before": format!("{before:?}"), "after": format!("{after:?}") });
+                    }
                 }
                 order_test = json!({ "shown": shown, "swappedAfterMs": swapped, "backAfterMs": back, "separator": separator_test });
             }

@@ -59,6 +59,10 @@ mod design {
     /// The tile that opens the notification area, and the room between two tiles: 60 and 8
     /// pixels at 125%, as in the earlier HotDock.
     pub const TRAY_TILE: f32 = 48.0;
+    /// The show-desktop tile: narrow, a thin upright line in it.
+    pub const DESKTOP_TILE: f32 = 16.0;
+    pub const DESKTOP_LINE: f32 = 1.6;
+    pub const DESKTOP_LINE_HEIGHT: f32 = 16.0;
     pub const TILE_GAP: f32 = 6.4;
     /// The arrow on it, measured on the earlier one: 16 by 10 pixels of ink at 125%, its
     /// strokes 2.5 pixels thick, a pixel below the middle.
@@ -335,6 +339,8 @@ pub enum Widget {
     Apps,
     /// A thin line between two items; the number tells one from another.
     Separator(u16),
+    /// A narrow tile that shows the desktop (Win+D); not on the dock unless added.
+    Desktop,
 }
 
 impl Widget {
@@ -362,6 +368,7 @@ impl Widget {
             "clock" => Widget::Clock,
             "github" => Widget::GitHub,
             "apps" => Widget::Apps,
+            "desktop" => Widget::Desktop,
             _ => Widget::Separator(id.strip_prefix("sep:")?.parse().ok()?),
         })
     }
@@ -417,6 +424,8 @@ pub enum Target {
     /// The GitHub contribution calendar; a click asks again (or, without a key, opens the
     /// settings where it goes).
     GitHub,
+    /// Shows the desktop, or brings the windows back (Win+D).
+    Desktop,
 }
 
 /// The parts of the media tile a click can land on.
@@ -1079,6 +1088,7 @@ impl Ui {
                 Widget::Claude => self.claude_width(),
                 Widget::System => self.system_width(),
                 Widget::Tray => (design::TRAY_TILE * m.scale).round(),
+                Widget::Desktop => (design::DESKTOP_TILE * m.scale).round(),
                 Widget::Status => self.status_width(),
                 Widget::Clock => self.clock_width(&face)?,
                 Widget::GitHub => self.github_width(),
@@ -1281,7 +1291,7 @@ impl Ui {
                     }
                 }
                 // Drawn on their own, after the apps.
-                Target::Clock | Target::Tray | Target::Status | Target::Media | Target::Claude | Target::System | Target::GitHub => {}
+                Target::Clock | Target::Tray | Target::Status | Target::Media | Target::Claude | Target::System | Target::GitHub | Target::Desktop => {}
                 // A group's tile lights up itself, in its own shape, instead of the app plate.
                 Target::App(entry) if entry.group.is_some() => {
                     let apps = entry.group.as_ref().map(|folder| folder.apps.clone()).unwrap_or_default();
@@ -1345,6 +1355,10 @@ impl Ui {
                 Widget::System => {
                     let (tile, plate) = self.system_tile(width)?;
                     (tile, plate, Target::System, system_extra)
+                }
+                Widget::Desktop => {
+                    let (tile, plate) = self.desktop_tile(width)?;
+                    (tile, plate, Target::Desktop, 0.0)
                 }
                 Widget::Tray => {
                     let (tile, plate) = self.tray_tile(width)?;
@@ -1609,6 +1623,19 @@ impl Ui {
         // The edge's strength measured on the earlier tile: 29% white at the top, 15% down
         // the sides, 20% at the bottom.
         children.InsertAtTop(&self.gfx.edge_line(width, height, radius, &[(0.0, 0x4A), (0.3, 0x26), (0.7, 0x26), (1.0, 0x32)])?)?;
+        Ok((tile, plate))
+    }
+
+    /// The show-desktop tile: narrow, with a quiet upright line in the middle, as the
+    /// Windows taskbar's own sliver has.
+    fn desktop_tile(&mut self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
+        let px = |units: f32| (units * self.metrics.scale).round();
+        let (tile, plate) = self.tile(width)?;
+        let height = self.tile_box().1;
+        let (thick, tall) = (px(design::DESKTOP_LINE).max(1.0), px(design::DESKTOP_LINE_HEIGHT));
+        let line = self.gfx.rounded_rect(thick, tall, thick / 2.0, color(0x99, 0xF5, 0xF5, 0xF7))?;
+        line.SetOffset(v3(((width - thick) / 2.0).round(), ((height - tall) / 2.0).round()))?;
+        tile.Children()?.InsertAtTop(&line)?;
         Ok((tile, plate))
     }
 
@@ -3049,6 +3076,7 @@ impl Ui {
             Target::Search => words::search().to_owned(),
             Target::App(entry) => entry.name.clone(),
             Target::Tray => words::show_hidden_icons().to_owned(),
+            Target::Desktop => words::show_desktop().to_owned(),
             Target::Status => self.status_words(),
             Target::Media => match &self.media {
                 Some(now) if !now.artist.is_empty() => format!("{} — {}", now.title, now.artist),

@@ -434,7 +434,7 @@ function drawDock() {
   const glyph = item(px(fam.icon * 0.7), px(fam.icon * 0.7), px(4), "rgba(245,245,247,0.85)", "none", "transparent");
   syncClaude();
   const apps = app("#4A90D9", true) + app("#E8B04A", true) + app("#D97757", false) + app("#3C9A5F", true) + app("#7A5CC8", false);
-  const widths = { media: 192, claude: 159, system: 125, tray: 48, status: 70, clock: 128, github: 150 };
+  const widths = { media: 192, claude: 159, system: 125, tray: 48, status: 70, clock: 128, github: 150, desktop: 16 };
   let items = glyph + glyph + onDock().map((id) => isSep(id) ? sep : id === "apps" ? apps : tile(widths[id] || 120)).join("");
   const attached = S["dock.attached"];
   const radius = attached ? `${px(corner)} ${px(corner)} 0 0` : px(corner);
@@ -462,6 +462,7 @@ const WIDGETS = {
   tray: { cat: "system", name: "Tepsi", desc: "Bildirim alanındaki simgeler. Oka tıklayınca panel açılır.", short: "Bildirim alanındaki simgeler, oka tıklayınca.", note: "Simgeler Windows'un kendi tepsisiyle aynı kalır.", previews: [["Dock'ta", 60, "⌃", "transparent", "", "", ""]] },
   status: { cat: "system", name: "Ağ ve ses", desc: "Bağlantı ve ses düzeyi. Tıklayınca Windows'un hızlı ayarları açılır.", short: "Bağlantı ve ses; tekerlekle ses ayarı.", note: "", previews: [["Dock'ta", 88, "", "transparent", "▭   ◁))", "", ""]] },
   clock: { cat: "system", name: "Tarih ve saat", desc: "Gün adı, tarih ve saat. Tıklayınca Windows'un takvimi açılır.", short: "Gün adı, tarih ve saat; tıklayınca takvim.", note: "", previews: [["Dock'ta", 160, "", "transparent", "CUMARTESİ", "28 Kas", "21:10"]] },
+  desktop: { cat: "tools", name: "Masaüstünü göster", desc: "Tıklayınca bütün pencereler küçülür ve masaüstü görünür; bir daha tıklayınca hepsi geri gelir. Klavyedeki Win+D ile aynı.", short: "Pencereleri küçültür, bir daha tıklayınca geri getirir.", note: "Windows görev çubuğunun en sağındaki ince şeridin yerine geçer.", previews: [["Dock'ta", 20, "", "transparent", "", "", ""]] },
   apps: { cat: "apps", fixed: true, name: "Uygulamalar", desc: "Sabitlenmiş ve açık uygulamalar. Dock'tan kaldırılamaz; sürükleyerek widget'ların arasında yerini seçebilirsin.", short: "", note: "", previews: [] },
   github: { cat: "accounts", name: "GitHub etkinliği", expands: true, desc: "Katkı ızgaran, bu hafta ve serin. Üstüne gelince bugünkü katkılar da görünür.", short: "Katkı ızgaran, bu hafta ve serin.", expandHint: "Bugünü ve daha geniş ızgarayı gösterir.", note: "İnternette yalnızca api.github.com ile konuşur. Tıklayınca hemen yeniden sorar; anahtar yoksa buraya getirir.",
     previews: [["Normal", 150, "▦", "#0E4429", "23 hafta", "2 seri", ""]] },
@@ -504,7 +505,10 @@ function setDock(list) {
   if (!S["widgets.sepModel"]) set("widgets.sepModel", true);
 }
 const hoverOf = (id) => Object.assign({}, HOVER_DEFAULT, S[`widgets.hover.${id}`] || {});
+// The show-desktop tile: narrow, a thin upright line in it, as on the dock.
+const desktopTile = (height) => `<div class="wtile" style="width: 20px; height: ${height}px; padding: 0; justify-content: center"><span style="width: 2px; height: ${Math.round(height * 0.4)}px; border-radius: 1px; background: rgba(245,245,247,0.6)"></span></div>`;
 function preview([caption, width, iconText, iconBg, line1, line2, end]) {
+  if (ui.widget === "desktop") return `<div style="display: flex; flex-direction: column; align-items: center; gap: 8px"><div class="wpv">${desktopTile(48)}</div><span style="font-size: 11px; color: #C7B8AE">${caption}</span></div>`;
   return `<div style="display: flex; flex-direction: column; align-items: center; gap: 8px"><div class="wpv"><div class="wtile" style="width: ${width}px">` +
     `<span class="wico" style="background: ${iconBg}">${esc(iconText)}</span><span style="display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1"><span>${esc(line1)}</span><span style="color: #A6A6B0; font-weight: 500">${esc(line2)}</span></span><span style="flex: none; color: #F5F5F7">${esc(end)}</span>` +
     `</div></div><span style="font-size: 11px; color: #C7B8AE">${caption}</span></div>`;
@@ -548,7 +552,7 @@ function drawWidgets() {
 <li>Anahtarı buraya yapıştırıp Kaydet'e bas.</li></ol>
 <div class="d" style="margin: 0">Anahtar bu bilgisayarda Windows'un şifrelemesiyle saklanır; ayar dosyasına ve log'a yazılmaz.</div></div>` : "";
   const facts = { claude: [["Hesap", { connected: "Bağlı · Claude Code", signedOut: "Claude Code'u aç", failed: "Bağlanamadı", waiting: S.claude ? "Bağlanıyor" : "Kapalı" }[F.claude] || "Kapalı"], ["Tıklayınca", "Hemen yeniden sorar"]],
-    system: [["Ekran kartı", F.gpu || "Bulunamadı"], ["Renk değişimi", "75 °C turuncu · 90 °C kırmızı"]], tray: [["Panelde satır başına", "5 simge"]], status: [["Fare tekerleği", "Sesi %2 değiştirir"]], clock: [["Saat biçimi", "Windows'un ayarı"]] }[ui.widget];
+    system: [["Ekran kartı", F.gpu || "Bulunamadı"], ["Renk değişimi", "75 °C turuncu · 90 °C kırmızı"]], tray: [["Panelde satır başına", "5 simge"]], desktop: [["Klavye kısayolu", "Win+D"]], status: [["Fare tekerleği", "Sesi %2 değiştirir"]], clock: [["Saat biçimi", "Windows'un ayarı"]] }[ui.widget];
   const factRows = facts ? card(facts.map(([label, value]) => `<div class="r"><span class="t">${label}</span><span style="font-size: 13px; color: #A1A1A6">${esc(value)}</span></div>`).join("")) : "";
   return `<section aria-label="Widget listesi" class="wlist"><h2 class="h2" style="margin: 0 0 2px">Dock'ta, soldan sağa</h2>${rows}
 <div style="display: flex; gap: 8px"><a href="#widgets-gallery" class="wadd" style="flex: 1"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M7 2v10M2 7h10"/></svg>Widget ekle</a>
@@ -573,7 +577,8 @@ function galleryCards() {
     const on = list.includes(w.id);
     const label = w.soon ? "Yakında" : on ? "Dock'ta" : "Ekle";
     const [, width, iconText, iconBg, line1, line2] = w.p;
-    return `<div class="gcard${w.soon ? " dim" : ""}"><div class="gstage"><div class="wpv"><div class="wtile" style="width: ${Math.round(width * 0.91)}px; height: 42px"><span class="wico" style="width: 30px; height: 30px; background: ${iconBg}">${esc(iconText)}</span><span style="display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1"><span>${esc(line1)}</span><span style="color: #A6A6B0; font-weight: 500">${esc(line2)}</span></span></div></div></div>
+    const tile = w.id === "desktop" ? desktopTile(42) : `<div class="wtile" style="width: ${Math.round(width * 0.91)}px; height: 42px"><span class="wico" style="width: 30px; height: 30px; background: ${iconBg}">${esc(iconText)}</span><span style="display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1"><span>${esc(line1)}</span><span style="color: #A6A6B0; font-weight: 500">${esc(line2)}</span></span></div>`;
+    return `<div class="gcard${w.soon ? " dim" : ""}"><div class="gstage"><div class="wpv">${tile}</div></div>
 <div style="display: flex; align-items: center; gap: 8px"><span style="flex: 1; font-size: 14px; font-weight: 600">${w.name}</span><span style="font-size: 11px; color: #FFB340">${w.id === "github" ? "anahtar gerekir" : ""}</span></div>
 <p style="margin: 0; font-size: 12px; line-height: 1.5; color: #A1A1A6; min-height: 36px">${w.short}</p>
 <button class="gadd" ${w.soon || on ? 'aria-disabled="true"' : `data-add-widget="${w.id}"`}>${label}</button></div>`;
@@ -1026,6 +1031,26 @@ const EN_WORDS = new Map([
 [
 "Doku",
 "Grain"
+],
+[
+"Masaüstünü göster",
+"Show desktop"
+],
+[
+"Tıklayınca bütün pencereler küçülür ve masaüstü görünür; bir daha tıklayınca hepsi geri gelir. Klavyedeki Win+D ile aynı.",
+"A click minimizes every window and shows the desktop; another click brings them all back. The same as Win+D on the keyboard."
+],
+[
+"Pencereleri küçültür, bir daha tıklayınca geri getirir.",
+"Minimizes the windows; another click brings them back."
+],
+[
+"Windows görev çubuğunun en sağındaki ince şeridin yerine geçer.",
+"Takes the place of the thin strip at the far right of the Windows taskbar."
+],
+[
+"Klavye kısayolu",
+"Keyboard shortcut"
 ],
 [
 "Karolar arası boşluk",

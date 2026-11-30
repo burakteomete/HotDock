@@ -279,3 +279,7 @@ pub fn app_count(count: usize) -> String {
         (false, count) => format!("{count} apps"),
     }
 }
+
+pub fn show_desktop() -> &'static str {
+    if turkish() { "Masaüstünü göster" } else { "Show desktop" }
+}

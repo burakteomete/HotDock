@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SendInput, SetCapture, TrackMouseEvent, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_A, VK_ESCAPE, VK_MEDIA_PLAY_PAUSE, VK_LWIN, VK_N, VK_S, GetKeyState, VK_CONTROL, VK_SHIFT,
+    TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_A, VK_D, VK_ESCAPE, VK_MEDIA_PLAY_PAUSE, VK_LWIN, VK_N, VK_S, GetKeyState, VK_CONTROL, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -1749,6 +1749,7 @@ fn dump() {
                 let face = with_main(|ui| ui.clock_face()).flatten().unwrap_or_default();
                 serde_json::json!({ "kind": "clock", "name": "Clock", "pinned": false, "windows": 0, "x": x, "day": face.day, "date": face.date, "time": face.time })
             }
+            Target::Desktop => serde_json::json!({ "kind": "desktop", "name": "Desktop", "pinned": false, "windows": 0, "x": x }),
             Target::Tray => {
                 let places = crate::traypanel::cells();
                 let icons: Vec<serde_json::Value> = tray::listed()
@@ -2658,6 +2659,12 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
                 Some(Target::Media) => media_click(x),
                 Some(Target::Claude) => crate::claude::again(),
                 Some(Target::System) => launch("taskmgr.exe"),
+                // As Windows' own sliver does: Win+D shows the desktop, again brings the
+                // windows back.
+                Some(Target::Desktop) => {
+                    log::info("Show desktop (Win+D).");
+                    press(&[VK_LWIN, VK_D]);
+                }
                 // Without a key (or with one GitHub refused): where the key goes.
                 Some(Target::GitHub) => match crate::github::state() {
                     crate::github::State::NoKey | crate::github::State::Rejected => crate::settings_window::open("widgets-dock"),

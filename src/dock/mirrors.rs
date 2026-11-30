@@ -372,6 +372,7 @@ pub(super) fn dump(path: &std::path::Path) {
                     Target::App(_) => "app",
                     Target::Clock => "clock",
                     Target::Tray => "tray",
+                    Target::Desktop => "desktop",
                     Target::Status => "status",
                     Target::Media => "media",
                     Target::Claude => "claude",
