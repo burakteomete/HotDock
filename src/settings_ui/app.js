@@ -431,7 +431,7 @@ function drawAbout() {
 <div class="r"><div class="t">serde, serde_json<div class="d">4 paket</div></div><span class="chip">MIT / Apache-2.0</span></div>
 <div class="r"><div class="t">Inter yazı tipi<div class="d">Rasmus Andersson</div></div><span class="chip">SIL OFL 1.1</span></div>
 <div class="r"><div class="t">7 küçük yardımcı kitaplık<div class="d">itoa, memchr, syn ve diğerleri</div></div><button class="btn" data-licences aria-expanded="${ui.licences}">${ui.licences ? "Gizle" : "Göster"}</button>
-${ui.licences ? `<div class="d" style="flex-basis: 100%; margin: 0">itoa, memchr, proc-macro2, quote, syn, unicode-ident, zmij. Her birinin lisans metni uygulamada tam olarak gösterilir.</div>` : ""}</div>`)}</section>`;
+${ui.licences ? `<div class="d" style="flex-basis: 100%; margin: 0">itoa, memchr, proc-macro2, quote, syn, unicode-ident, zmij. Hepsinin lisans metinleri, sürüm paketindeki THIRD-PARTY-NOTICES.txt dosyasında.</div>` : ""}</div>`)}</section>`;
 }
 
 
@@ -1806,6 +1806,10 @@ const EN_WORDS = new Map([
 [
 "Vazgeç",
 "Cancel"
+],
+[
+"itoa, memchr, proc-macro2, quote, syn, unicode-ident, zmij. Hepsinin lisans metinleri, sürüm paketindeki THIRD-PARTY-NOTICES.txt dosyasında.",
+"itoa, memchr, proc-macro2, quote, syn, unicode-ident, zmij. All their licence texts are in THIRD-PARTY-NOTICES.txt, in the release package."
 ],
 [
 "Bu bilgisayara kur",

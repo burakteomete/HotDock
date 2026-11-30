@@ -280,7 +280,8 @@ fn follow(work: Sender<Work>, receiver: Receiver<Work>) {
                         };
                         if fresh {
                             let length = if told(new) { format!("{:.0} s long", new.length) } else { "no length given (live, or the app does not say)".to_string() };
-                            log::info(&format!("Media: {} plays \"{}\", {length}.", new.app, new.title));
+                            // The app only, never what plays: the log holds nothing personal.
+                            log::info(&format!("Media: a new track in {}, {length}.", new.app));
                         }
                     }
                     // A moment later is not news by itself.

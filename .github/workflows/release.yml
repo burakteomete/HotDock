@@ -1,4 +1,4 @@
-# A tag like v0.1.0: GitHub builds HotDock from source, packs hotdock.exe with the licence
+# A tag like v0.1.0: GitHub builds HotDock from source, packs hotdock.exe with the licences
 # and the readme into a zip, writes its SHA-256 beside it, and prepares a draft release
 # with both. Burak looks at the draft and publishes it himself.
 name: Release
@@ -32,7 +32,7 @@ jobs:
         run: |
           $name = "HotDock-${{ github.ref_name }}"
           New-Item -ItemType Directory -Path $name | Out-Null
-          Copy-Item target/release/hotdock.exe, LICENSE, README.md -Destination $name
+          Copy-Item target/release/hotdock.exe, LICENSE, README.md, PRIVACY.md, THIRD-PARTY-NOTICES.txt -Destination $name
           Compress-Archive -Path "$name/*" -DestinationPath "$name.zip"
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
