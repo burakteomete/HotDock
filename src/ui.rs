@@ -138,6 +138,12 @@ mod design {
     pub const SEPARATOR_HEIGHT: f32 = 28.8;
     pub const SEPARATOR_LEAD: f32 = 4.0;
     pub const SEPARATOR_GAP: f32 = 7.2;
+    /// How far either side of a separator's line the pointer still takes it (editing).
+    pub const SEPARATOR_REACH: f32 = 6.0;
+    /// The "−" in a widget's corner while the dock is being edited, and how far it stands
+    /// out past the tile's left edge.
+    pub const BADGE: f32 = 15.0;
+    pub const BADGE_OUT: f32 = 3.0;
     pub const CLAUDE_ICON: f32 = 32.0;
     pub const CLAUDE_PAD: f32 = 8.8;
     pub const CLAUDE_TEXT: f32 = 49.6;
@@ -373,6 +379,22 @@ impl Widget {
         })
     }
 
+    /// The name the page uses (see `from_id`).
+    pub fn id(&self) -> String {
+        match self {
+            Widget::Media => "media".into(),
+            Widget::Claude => "claude".into(),
+            Widget::System => "system".into(),
+            Widget::Tray => "tray".into(),
+            Widget::Status => "status".into(),
+            Widget::Clock => "clock".into(),
+            Widget::GitHub => "github".into(),
+            Widget::Apps => "apps".into(),
+            Widget::Desktop => "desktop".into(),
+            Widget::Separator(number) => format!("sep:{number}"),
+        }
+    }
+
     /// The page's list as the dock lays it out: names it does not know are left out, each
     /// widget once, and the apps where they would be if the list does not say (before the
     /// first widget that lives right of them by default).
@@ -503,6 +525,44 @@ struct Drag {
     left: f32,
 }
 
+/// A widget (or a separator) on the bar, where the last build put it: for the pointer
+/// while the dock is being edited, and for the motion when things change places.
+struct Placed {
+    widget: Widget,
+    /// The tile, or the holder of a separator's line.
+    visual: ContainerVisual,
+    /// Its left edge across the window, and its width (window pixels).
+    left: f32,
+    width: f32,
+    /// The "−" while the dock is being edited: left and top edge in the window, and its
+    /// size. A tile has it in its corner; a separator in the middle of its line, in the gap
+    /// between its neighbours, clear of their own.
+    badge: Option<(f32, f32, f32)>,
+}
+
+/// A widget being dragged along the bar.
+struct WidgetDrag {
+    widget: Widget,
+    /// From the tile's left edge to the pointer, so it stays under it as grabbed.
+    grab: f32,
+    width: f32,
+    /// Where the pointer is (window pixels from the left).
+    pointer: f32,
+    /// Holds the tile above the bar while it moves.
+    float: ContainerVisual,
+    /// The order before the drag, to tell whether it changed.
+    order_before: Vec<Widget>,
+}
+
+/// What the pointer is on while the dock is being edited.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EditHit {
+    /// A widget's "−": a click takes it off the dock.
+    Remove(Widget),
+    /// A widget (or a separator): it can be dragged.
+    Widget(Widget),
+}
+
 /// How a drag on the dock ended.
 pub enum DragEnd {
     /// The apps in their new order: the pins' former positions, and every app's key.
@@ -517,6 +577,10 @@ pub enum DragEnd {
 const REST_ZONE: f32 = 0.3;
 /// How long it rests there before letting go makes a group.
 const GROUP_HOLD: Duration = Duration::from_millis(400);
+/// How much larger a dragged widget is while it is held.
+const LIFT: f32 = 1.05;
+/// The "−" badges' red.
+const BADGE_RED: (u8, u8, u8) = (0xC3, 0x38, 0x01);
 
 /// The small label with an app's name that appears above it. It lives in a window of its
 /// own, because it sits outside the dock's.
@@ -610,6 +674,13 @@ pub struct Ui {
     github_extra: f32,
     /// The tile's width narrow and widened, from its line of numbers.
     github_size: (f32, f32),
+    /// The dock is being edited (the Gallery or the Widgets page is open): every widget
+    /// has a "−", and none widens. The badges come in with a little motion the first time.
+    editing: bool,
+    badges_fresh: bool,
+    /// The widgets where the last build put them, and the one being dragged.
+    placed: Vec<Placed>,
+    widget_drag: Option<WidgetDrag>,
 }
 
 struct ClockParts {
@@ -691,6 +762,10 @@ impl Ui {
             github_expanded: false,
             github_extra: 0.0,
             github_size: (0.0, 0.0),
+            editing: false,
+            badges_fresh: false,
+            placed: Vec::new(),
+            widget_drag: None,
         })
     }
 
@@ -770,8 +845,8 @@ impl Ui {
         if self.cells.is_empty() {
             return Ok(false);
         }
-        let entries = self.entries();
-        self.build(entries)?;
+        // What stays on the bar glides to its new place.
+        self.rebuild_flowing(None)?;
         Ok(true)
     }
 
@@ -1160,10 +1235,12 @@ impl Ui {
         // The bar grows with the tiles that widen: "Media", "Claude" and "System" are how
         // much wider each is just now. The bar stays centred, so half goes to each side.
         let growth = compositor.CreatePropertySet()?;
-        let media_extra = if self.media_expanded && self.media.is_some() && order.contains(&Widget::Media) { self.media_expand_width() } else { 0.0 };
-        let claude_extra = if self.claude_expanded && self.claude_expandable() && order.contains(&Widget::Claude) { self.claude_expand_width() } else { 0.0 };
-        let system_extra = if self.system_expanded && order.contains(&Widget::System) { self.system_expand_width() } else { 0.0 };
-        let github_extra = if self.github_expanded && self.github_expandable() && order.contains(&Widget::GitHub) { self.github_expand_width() } else { 0.0 };
+        // While the dock is being edited, or a widget is dragged, no tile is wide.
+        let still = self.still();
+        let media_extra = if !still && self.media_expanded && self.media.is_some() && order.contains(&Widget::Media) { self.media_expand_width() } else { 0.0 };
+        let claude_extra = if !still && self.claude_expanded && self.claude_expandable() && order.contains(&Widget::Claude) { self.claude_expand_width() } else { 0.0 };
+        let system_extra = if !still && self.system_expanded && order.contains(&Widget::System) { self.system_expand_width() } else { 0.0 };
+        let github_extra = if !still && self.github_expanded && self.github_expandable() && order.contains(&Widget::GitHub) { self.github_expand_width() } else { 0.0 };
         self.media_expanded = media_extra > 0.0;
         self.claude_expanded = claude_extra > 0.0;
         self.system_expanded = system_extra > 0.0;
@@ -1333,14 +1410,32 @@ impl Ui {
         let separator_height = (design::SEPARATOR_HEIGHT * m.scale).round();
         let separator_top = ((m.bar - separator_height) / 2.0).round();
         let top = self.tile_box().0;
+        let dragged = self.widget_drag.as_ref().map(|drag| (drag.widget, drag.float.clone()));
+        if let Some((_, float)) = &dragged {
+            float.Children()?.RemoveAll()?;
+        }
+        let mut placed: Vec<Placed> = Vec::new();
         for (widget, left) in places {
             let earlier: Vec<Widget> = order.iter().copied().take_while(|other| *other != widget).collect();
             let (layer, growth_before) = layer_for(&earlier)?;
             let width = widths[&widget];
+            // The one being dragged hangs above the bar, under the pointer; its place on
+            // the bar stays empty.
+            let moving = dragged.as_ref().is_some_and(|(which, _)| *which == widget);
+            let holder = match &dragged {
+                Some((_, float)) if moving => float.Children()?,
+                _ => layer.Children()?,
+            };
             if let Widget::Separator(_) = widget {
+                // The line in a holder of its own, so it moves and carries its "−" as a
+                // tile does.
                 let line = self.gfx.separator(separator, separator_height, SEPARATOR_COLOUR)?;
-                line.SetOffset(v3(left, separator_top))?;
-                layer.Children()?.InsertAtTop(&line)?;
+                let held = compositor.CreateContainerVisual()?;
+                held.SetSize(v2(separator, separator_height))?;
+                held.Children()?.InsertAtTop(&line)?;
+                held.SetOffset(v3(if moving { 0.0 } else { left }, separator_top))?;
+                holder.InsertAtTop(&held)?;
+                placed.push(Placed { widget, visual: held, left: left_origin + growth_before + left, width: separator, badge: None });
                 continue;
             }
             let (tile, plate, target, extra_now) = match widget {
@@ -1378,8 +1473,9 @@ impl Ui {
                 }
                 Widget::Apps | Widget::Separator(_) => continue,
             };
-            tile.SetOffset(v3(left, top))?;
-            layer.Children()?.InsertAtTop(&tile)?;
+            tile.SetOffset(v3(if moving { 0.0 } else { left }, top))?;
+            holder.InsertAtTop(&tile)?;
+            placed.push(Placed { widget, visual: tile.clone(), left: left_origin + growth_before + left, width, badge: None });
             cells.push(Cell {
                 target,
                 left: left_origin + growth_before + left,
@@ -1392,6 +1488,32 @@ impl Ui {
             });
         }
 
+        // Being edited: a "−" in the corner of every widget and separator (not the one
+        // that is being dragged).
+        if self.editing {
+            let fresh = std::mem::take(&mut self.badges_fresh);
+            for item in placed.iter_mut() {
+                if dragged.as_ref().is_some_and(|(which, _)| *which == item.widget) {
+                    continue;
+                }
+                let size = (design::BADGE * m.scale).round();
+                let (local_x, window_top) = if matches!(item.widget, Widget::Separator(_)) {
+                    (((item.width - size) / 2.0).round(), ((m.bar - size) / 2.0).round())
+                } else {
+                    (-(design::BADGE_OUT * m.scale).round(), 0.0)
+                };
+                let local_y = window_top - if matches!(item.widget, Widget::Separator(_)) { separator_top } else { top };
+                let badge = self.badge(size)?;
+                badge.SetOffset(v3(local_x, local_y))?;
+                item.visual.Children()?.InsertAtTop(&badge)?;
+                if fresh {
+                    self.pop_in(&badge, size)?;
+                }
+                item.badge = Some((item.left + local_x, window_top, size));
+            }
+        }
+        self.placed = placed;
+
         self.hide_tip();
         let root = self.gfx.root.Children()?;
         root.RemoveAll()?;
@@ -1403,6 +1525,11 @@ impl Ui {
             root.InsertAtTop(&strip.root)?;
         }
         root.InsertAtTop(&pill)?;
+        if let Some(drag) = &self.widget_drag {
+            root.InsertAtTop(&drag.float)?;
+            let left = (drag.pointer - drag.grab).clamp(0.0, (self.window_width - drag.width).max(0.0));
+            drag.float.SetOffset(v3(left, 0.0))?;
+        }
         self.pill = Some(pill);
         self.right = Some(apps_layer);
         self.pill_left = left_origin;
@@ -2651,7 +2778,7 @@ impl Ui {
             Grow::System => (Target::System, true, self.system_expanded, self.system_extra, self.system_expand_width()),
             Grow::GitHub => (Target::GitHub, self.github_expandable(), self.github_expanded, self.github_extra, self.github_expand_width()),
         };
-        let expand = expand && allowed;
+        let expand = expand && allowed && !self.still();
         if expand == expanded {
             return false;
         }
@@ -3053,6 +3180,226 @@ impl Ui {
             }
         }
         Some(DragEnd::Order(pins, keys))
+    }
+
+    /// Whether the tiles keep their size just now: the dock is being edited, or a widget
+    /// is being dragged.
+    fn still(&self) -> bool {
+        self.editing || self.widget_drag.is_some()
+    }
+
+    pub fn editing(&self) -> bool {
+        self.editing
+    }
+
+    /// The dock is being edited (the Gallery or the Widgets page is open), or not any more:
+    /// the widgets get their "−" (and every wide tile narrows), or lose it.
+    pub fn set_editing(&mut self, on: bool) -> Result<()> {
+        if self.editing == on {
+            return Ok(());
+        }
+        self.editing = on;
+        self.badges_fresh = on;
+        if self.cells.is_empty() {
+            return Ok(());
+        }
+        self.rebuild_flowing(None)
+    }
+
+    /// A "−" badge `size` pixels across: a red round plate (Burak's #C33801) with a faint
+    /// light rim and a white line, as on a phone's home screen.
+    fn badge(&self, size: f32) -> Result<ContainerVisual> {
+        let compositor = &self.gfx.compositor;
+        let badge = compositor.CreateContainerVisual()?;
+        badge.SetSize(v2(size, size))?;
+        let children = badge.Children()?;
+        children.InsertAtTop(&self.gfx.rounded_rect(size, size, size / 2.0, color(0x47, 0xFF, 0xFF, 0xFF))?)?;
+        let rim = (self.metrics.scale).round().max(1.0);
+        let (r, g, b) = BADGE_RED;
+        let inner = self.gfx.rounded_rect(size - 2.0 * rim, size - 2.0 * rim, (size - 2.0 * rim) / 2.0, color(0xFF, r, g, b))?;
+        inner.SetOffset(v3(rim, rim))?;
+        children.InsertAtTop(&inner)?;
+        let (long, thick) = ((size * 0.46).round(), (1.6 * self.metrics.scale).round().max(2.0));
+        let line = self.gfx.rounded_rect(long, thick, thick / 2.0, color(0xFF, 0xF5, 0xF5, 0xF7))?;
+        line.SetOffset(v3(((size - long) / 2.0).round(), ((size - thick) / 2.0).round()))?;
+        children.InsertAtTop(&line)?;
+        Ok(badge)
+    }
+
+    /// A badge grows into place from its middle.
+    fn pop_in(&self, visual: &ContainerVisual, size: f32) -> Result<()> {
+        let compositor = &self.gfx.compositor;
+        visual.SetCenterPoint(windows_numerics::Vector3 { X: size / 2.0, Y: size / 2.0, Z: 0.0 })?;
+        let grow = compositor.CreateVector3KeyFrameAnimation()?;
+        let ease = compositor.CreateCubicBezierEasingFunction(v2(0.2, 0.8), v2(0.2, 1.0))?;
+        grow.InsertKeyFrame(0.0, windows_numerics::Vector3 { X: 0.3, Y: 0.3, Z: 1.0 })?;
+        grow.InsertKeyFrameWithEasingFunction(1.0, windows_numerics::Vector3 { X: 1.0, Y: 1.0, Z: 1.0 }, &ease)?;
+        grow.SetDuration(self.timing(Duration::from_millis(200)))?;
+        visual.StartAnimation(&HSTRING::from("Scale"), &grow)?;
+        let fade = compositor.CreateScalarKeyFrameAnimation()?;
+        fade.InsertKeyFrame(0.0, 0.0)?;
+        fade.InsertKeyFrame(1.0, 1.0)?;
+        fade.SetDuration(self.timing(Duration::from_millis(160)))?;
+        visual.StartAnimation(&HSTRING::from("Opacity"), &fade)
+    }
+
+    /// Builds the bar again, and everything that moved because of it glides from where it
+    /// was to its new place instead of jumping. `dragged_from`: where the widget that was
+    /// being dragged is on screen just now (its place on the bar was empty).
+    fn rebuild_flowing(&mut self, dragged_from: Option<(Widget, f32)>) -> Result<()> {
+        let widgets_before: Vec<(Widget, f32)> = self.placed.iter().map(|item| (item.widget, item.left)).collect();
+        let key = |target: &Target| match target {
+            Target::App(entry) => Some(entry.key()),
+            Target::Start => Some("<start>".to_string()),
+            Target::Search => Some("<search>".to_string()),
+            _ => None,
+        };
+        let cells_before: Vec<(String, f32)> = self.cells.iter().filter_map(|cell| Some((key(&cell.target)?, cell.left))).collect();
+        let entries = self.entries();
+        self.build(entries)?;
+        let glide = |visual: &ContainerVisual, dx: f32| -> Result<()> {
+            if dx.abs() < 0.5 {
+                return Ok(());
+            }
+            let now = visual.Offset()?;
+            let animation = self.gfx.compositor.CreateVector3KeyFrameAnimation()?;
+            let ease = self.gfx.compositor.CreateCubicBezierEasingFunction(v2(0.2, 0.8), v2(0.2, 1.0))?;
+            animation.InsertKeyFrame(0.0, windows_numerics::Vector3 { X: now.X + dx, ..now })?;
+            animation.InsertKeyFrameWithEasingFunction(1.0, now, &ease)?;
+            animation.SetDuration(self.timing(Duration::from_millis(180)))?;
+            visual.StartAnimation(&HSTRING::from("Offset"), &animation)
+        };
+        let moving = self.widget_drag.as_ref().map(|drag| drag.widget);
+        for item in &self.placed {
+            if Some(item.widget) == moving {
+                continue;
+            }
+            let was = match dragged_from {
+                Some((widget, x)) if widget == item.widget => Some(x),
+                _ => widgets_before.iter().find(|(widget, _)| *widget == item.widget).map(|(_, x)| *x),
+            };
+            if let Some(was) = was {
+                glide(&item.visual, was - item.left)?;
+            }
+        }
+        for cell in &self.cells {
+            let Some(name) = key(&cell.target) else { continue };
+            if let Some((_, was)) = cells_before.iter().find(|(known, _)| *known == name) {
+                glide(&cell.visual, was - cell.left)?;
+            }
+        }
+        // The widget let go: it settles from the size it was lifted to.
+        if let Some((widget, _)) = dragged_from {
+            if let Some(item) = self.placed.iter().find(|item| item.widget == widget) {
+                let size = item.visual.Size()?;
+                item.visual.SetCenterPoint(windows_numerics::Vector3 { X: size.X / 2.0, Y: size.Y / 2.0, Z: 0.0 })?;
+                let settle = self.gfx.compositor.CreateVector3KeyFrameAnimation()?;
+                settle.InsertKeyFrame(0.0, windows_numerics::Vector3 { X: LIFT, Y: LIFT, Z: 1.0 })?;
+                settle.InsertKeyFrame(1.0, windows_numerics::Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
+                settle.SetDuration(self.timing(Duration::from_millis(180)))?;
+                item.visual.StartAnimation(&HSTRING::from("Scale"), &settle)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What is under the pointer among the widgets: a "−" (only while the dock is being
+    /// edited), a widget, or a separator.
+    pub fn edit_hit(&self, x: i32, y: i32) -> Option<EditHit> {
+        let (x, y) = (x as f32, y as f32);
+        for item in &self.placed {
+            if let Some((left, top, size)) = item.badge {
+                if x >= left && x < left + size && y >= top && y < top + size {
+                    return Some(EditHit::Remove(item.widget));
+                }
+            }
+        }
+        let m = self.metrics;
+        // A separator is a thin line: the room around it counts too.
+        let reach = (design::SEPARATOR_REACH * m.scale).round();
+        self.placed
+            .iter()
+            .find(|item| {
+                let slack = if matches!(item.widget, Widget::Separator(_)) { reach } else { 0.0 };
+                x >= item.left - slack && x < item.left + item.width + slack && y >= 0.0 && y < m.bar
+            })
+            .map(|item| EditHit::Widget(item.widget))
+    }
+
+    /// Lifts a widget off the bar to drag it; `pointer` is where the button went down.
+    pub fn widget_drag_begin(&mut self, widget: Widget, pointer: i32) -> Result<bool> {
+        let Some(item) = self.placed.iter().find(|item| item.widget == widget) else {
+            return Ok(false);
+        };
+        let (left, width) = (item.left, item.width);
+        let float = self.gfx.compositor.CreateContainerVisual()?;
+        let height = self.metrics.bar;
+        float.SetSize(v2(width, height))?;
+        float.SetCenterPoint(windows_numerics::Vector3 { X: width / 2.0, Y: height / 2.0, Z: 0.0 })?;
+        self.widget_drag = Some(WidgetDrag { widget, grab: pointer as f32 - left, width, pointer: pointer as f32, float: float.clone(), order_before: self.widgets.clone() });
+        self.hide_tip();
+        self.hover(None);
+        self.rebuild_flowing(None)?;
+        let lift = self.gfx.compositor.CreateVector3KeyFrameAnimation()?;
+        lift.InsertKeyFrame(1.0, windows_numerics::Vector3 { X: LIFT, Y: LIFT, Z: 1.0 })?;
+        lift.SetDuration(self.timing(Duration::from_millis(120)))?;
+        float.StartAnimation(&HSTRING::from("Scale"), &lift)?;
+        float.SetOpacity(0.94)?;
+        Ok(true)
+    }
+
+    /// The pointer moved while a widget is dragged: it follows, and once its middle passes
+    /// another item's middle the two change places (the bar is laid out afresh, everything
+    /// gliding to its new place).
+    pub fn widget_drag_move(&mut self, pointer: i32) -> Result<()> {
+        let Some(drag) = &mut self.widget_drag else { return Ok(()) };
+        drag.pointer = pointer as f32;
+        let (widget, grab, width, float) = (drag.widget, drag.grab, drag.width, drag.float.clone());
+        let left = (pointer as f32 - grab).clamp(0.0, (self.window_width - width).max(0.0));
+        float.SetOffset(v3(left, 0.0))?;
+        let centre = left + width / 2.0;
+        // The apps take part as one item: from their first place to their last.
+        let apps: Vec<&Cell> = self.cells.iter().filter(|cell| matches!(cell.target, Target::App(_))).collect();
+        let apps_middle = match (apps.first(), apps.last()) {
+            (Some(first), Some(last)) => (first.left + last.left + last.width) / 2.0,
+            _ => self.apps_origin() + self.slot(2),
+        };
+        let others: Vec<Widget> = self.widgets.iter().copied().filter(|other| *other != widget).collect();
+        let middle_of = |other: Widget| -> f32 {
+            if other == Widget::Apps {
+                return apps_middle;
+            }
+            self.placed.iter().find(|item| item.widget == other).map_or(f32::MAX, |item| item.left + item.width / 2.0)
+        };
+        // Widgets the bar does not show (an idle media tile taken off it) stay where they are.
+        let at = others.iter().filter(|other| middle_of(**other) < centre).count();
+        let now = self.widgets.iter().position(|other| *other == widget).unwrap_or(0);
+        if at == now {
+            return Ok(());
+        }
+        let mut order = others;
+        order.insert(at.min(order.len()), widget);
+        self.widgets = order;
+        self.rebuild_flowing(None)
+    }
+
+    /// The widget is let go: it settles into its place. Returns the new order if it
+    /// changed.
+    pub fn widget_drag_end(&mut self) -> Result<Option<Vec<Widget>>> {
+        let Some(drag) = self.widget_drag.take() else { return Ok(None) };
+        let at = drag.float.Offset().map(|offset| offset.X).unwrap_or(drag.pointer - drag.grab);
+        self.rebuild_flowing(Some((drag.widget, at)))?;
+        Ok((self.widgets != drag.order_before).then(|| self.widgets.clone()))
+    }
+
+    /// The widgets where the bar has them (for the test): name, left edge and width across
+    /// the window, and the "−" (left edge and size) while the dock is being edited.
+    pub fn edit_layout(&self) -> Vec<(String, f32, f32, Option<(f32, f32, f32)>)> {
+        self.placed.iter().map(|item| (item.widget.id(), item.left, item.width, item.badge)).collect()
+    }
+
+    pub fn widget_dragging(&self) -> bool {
+        self.widget_drag.is_some()
     }
 
     /// How large an app's icon is on this dock, in pixels (a group's panel draws them so).

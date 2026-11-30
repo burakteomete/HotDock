@@ -129,8 +129,62 @@ fn open_test_window_at(x: i32, y: i32, width: i32, height: i32) -> Option<HWND> 
     }
 }
 
+/// While set (to the dock's process): clicks, drags and keys reach only that process's
+/// windows (the settings window, the dock, its menus). If another window is in the way (the
+/// user may be using the machine), the settings window is brought forward once; failing
+/// that, the input is not sent at all and counted, so nothing is ever typed or clicked into
+/// someone's other programs.
+static GUARD_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static GUARD_FRONT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static GUARD_SKIPPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn guard(pid: u32, front: Option<HWND>) {
+    use std::sync::atomic::Ordering;
+    GUARD_PID.store(pid, Ordering::SeqCst);
+    GUARD_FRONT.store(front.map_or(0, |window| window.0 as isize), Ordering::SeqCst);
+}
+
+/// Whether input may go to `window` (or the window in front, for keys) just now.
+fn input_allowed(at: Option<(i32, i32)>) -> bool {
+    use std::sync::atomic::Ordering;
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow, WindowFromPoint, GA_ROOT};
+    let pid = GUARD_PID.load(Ordering::SeqCst);
+    if pid == 0 {
+        return true;
+    }
+    let owner = || unsafe {
+        let window = match at {
+            Some((x, y)) => GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT),
+            None => GetForegroundWindow(),
+        };
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(window, Some(&mut owner));
+        owner
+    };
+    // HotDock's windows, or this test's own.
+    let ours = |owner: u32| owner == pid || owner == std::process::id();
+    if ours(owner()) {
+        return true;
+    }
+    let front = GUARD_FRONT.load(Ordering::SeqCst);
+    if front != 0 {
+        unsafe {
+            let _ = SetForegroundWindow(HWND(front as _));
+        }
+        sleep(200);
+        if ours(owner()) {
+            return true;
+        }
+    }
+    GUARD_SKIPPED.fetch_add(1, Ordering::SeqCst);
+    false
+}
+
 /// A real left click at a point of the screen.
 fn click(x: i32, y: i32) {
+    if !input_allowed(Some((x, y))) {
+        return;
+    }
     let press = |flags| INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, ..Default::default() } },
@@ -897,6 +951,11 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
     let runtime = logged("WebView2 runtime:");
     let failure = logged("Settings:");
     sleep(600);
+    // From here on, input goes only to HotDock's own windows.
+    if let (Some(pid), window) = (dock_pid, find()) {
+        GUARD_SKIPPED.store(0, std::sync::atomic::Ordering::SeqCst);
+        guard(pid, window);
+    }
     let mut scene = json!({ "name": "settings", "appearedAfterMs": appeared, "readyAfterMs": ready, "ready": ready_line, "runtime": runtime, "failure": failure });
     run.check("settings", "the settings window did not open", appeared.is_some());
     run.check("settings", &format!("the settings page did not load ({failure:?})"), ready.is_some());
@@ -1337,6 +1396,11 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
                 order_test = json!({ "shown": shown, "swappedAfterMs": swapped, "backAfterMs": back, "separator": separator_test });
             }
             scene["widgetOrder"] = order_test;
+            // This page is open, so the dock is being edited: every widget has its "−",
+            // widgets move along the bar by dragging, a "−" takes one off.
+            if widgets_page.is_some() {
+                scene["dockEditing"] = dock_editing(run, &|x, y| at(x, y), &shown, claude_on);
+            }
             // The media tile's settings: a colour for the progress line, and "Gizlensin"
             // (the tile leaves the bar while nothing plays) reach the dock; both go back to
             // the user's own. They sit low in the details, which are scrolled to their end.
@@ -1396,6 +1460,20 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             }
             press(open_x[3], 386.0);
             let slow_saved = wait_until(3000, || saved_hover().is_some_and(|set| set["open"] == json!(3)));
+            // With this page open the dock is being edited, and then no tile widens: the
+            // window goes down to the taskbar for each widening check, and comes back.
+            let page_away = |run: &Run, away: bool| unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::SW_RESTORE;
+                if away {
+                    let _ = ShowWindow(window, SW_MINIMIZE);
+                } else {
+                    let _ = ShowWindow(window, SW_RESTORE);
+                    let _ = SetForegroundWindow(window);
+                }
+                wait_until(2000, || edit_state(&run.folder)["editing"] == json!(!away));
+                sleep(250);
+            };
+            page_away(run, true);
             glide(away, tile);
             sleep(200);
             let early = system_wide(run);
@@ -1404,13 +1482,16 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
                 let _ = SetCursorPos(away.0, away.1);
             }
             let narrowed = wait_until(2000, || !system_wide(run));
+            page_away(run, false);
             press(1054.0, 324.0);
             let off_saved = wait_until(3000, || saved_hover().is_some_and(|set| set["on"] == json!(false)));
+            page_away(run, true);
             glide(away, tile);
             let stayed = wait_until(1000, || system_wide(run)).is_none();
             unsafe {
                 let _ = SetCursorPos(away.0, away.1);
             }
+            page_away(run, false);
             press(1054.0, 324.0);
             press(open_x[was_open], 386.0);
             press(close_x[was_close], 448.0);
@@ -1701,7 +1782,13 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             }
             closed = wait_until(3000, || find().is_none());
         }
+        guard(0, None);
+        let skipped = GUARD_SKIPPED.swap(0, std::sync::atomic::Ordering::SeqCst);
+        run.check("settings", &format!("{skipped} clicks or keys were not sent: another window was in front (the machine was in use?)"), skipped == 0);
+        scene["inputSkipped"] = json!(skipped);
         run.check("settings", "Esc did not close the settings window", esc_closed);
+        let edit_off = wait_until(3000, || edit_state(&run.folder)["editing"] == json!(false));
+        run.check("settings", "the dock was still being edited after the settings window closed", edit_off.is_some());
         scene["clickReachedAfterMs"] = json!(dock_page);
         scene["escClosed"] = json!(esc_closed);
         let gone = wait_until(15000, || dock_pid.map(probe::webview_processes).unwrap_or_default().is_empty());
@@ -2273,6 +2360,9 @@ fn mouse(flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS) 
 
 /// Holds the left button at one point of the screen and lets go at another, moving there in steps.
 fn drag(from: (i32, i32), to: (i32, i32)) {
+    if !input_allowed(Some(from)) {
+        return;
+    }
     unsafe {
         let _ = SetCursorPos(from.0, from.1);
     }
@@ -2694,6 +2784,9 @@ fn one_more_window(run: &mut Run, dock: [i32; 4]) {
 }
 
 fn press_key(which: VIRTUAL_KEY) {
+    if !input_allowed(None) {
+        return;
+    }
     let key = |up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -3145,4 +3238,94 @@ fn events(log: &str, query: &str, count: u32) -> Vec<Value> {
             json!({ "time": time, "id": id, "data": data })
         })
         .collect()
+}
+
+/// What the dock wrote about its widgets' places and whether it is being edited.
+fn edit_state(folder: &Path) -> Value {
+    std::fs::read_to_string(folder.join("edit.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null)
+}
+
+/// The dock while the Widgets page is open: every widget and separator has a "−"; the
+/// last widget dragged on the dock past the one before it changes places with it (and
+/// back); a separator added on the page goes again with its "−" on the dock. The user's
+/// order is the same at the end.
+fn dock_editing(run: &mut Run, at: &dyn Fn(f32, f32) -> (i32, i32), shown: &[String], claude_on: bool) -> Value {
+    let scene = "dockEditing";
+    let on = wait_until(3000, || edit_state(&run.folder)["editing"] == json!(true));
+    run.check(scene, "the dock was not being edited with the Widgets page open", on.is_some());
+    let (Some(bar), Some(_)) = (probe::take().dock_rect, on) else {
+        return json!({ "editingAfterMs": on });
+    };
+    let widgets = |run: &Run| edit_state(&run.folder)["widgets"].as_array().cloned().unwrap_or_default();
+    let all = widgets(run);
+    let unbadged: Vec<String> = all.iter().filter(|item| item["badge"].is_null()).filter_map(|item| item["id"].as_str().map(str::to_string)).collect();
+    run.check(scene, &format!("widgets without a \"−\" while editing: {unbadged:?}"), unbadged.is_empty() && !all.is_empty());
+    sleep(300);
+    probe::capture([bar[0], bar[1] - 20, bar[2], bar[3]], &run.folder.join("dock-editing.bmp"));
+    let current = || -> Vec<String> { page_order(&saved_prefs_root()["prefs"]).into_iter().filter(|id| claude_on || id != "claude").collect() };
+    let middle_y = (bar[1] + bar[3]) / 2;
+    let centre = |item: &Value| bar[0] + (item["left"].as_f64().unwrap_or(0.0) + item["width"].as_f64().unwrap_or(0.0) / 2.0) as i32;
+    // The last two widgets side by side on the bar (no separator, not the apps).
+    let tiles: Vec<Value> = all.iter().filter(|item| item["id"].as_str().is_some_and(|id| !id.starts_with("sep:"))).cloned().collect();
+    let pair = (1..tiles.len()).rev().find(|&index| {
+        let (a, b) = (tiles[index - 1]["id"].as_str().unwrap_or(""), tiles[index]["id"].as_str().unwrap_or(""));
+        let (ia, ib) = (shown.iter().position(|id| id == a), shown.iter().position(|id| id == b));
+        matches!((ia, ib), (Some(ia), Some(ib)) if ib == ia + 1)
+    });
+    let mut result = json!({ "editingAfterMs": on, "widgets": all.len() });
+    if let Some(index) = pair {
+        let (previous, last) = (tiles[index - 1].clone(), tiles[index].clone());
+        let (previous_id, last_id) = (previous["id"].as_str().unwrap_or("").to_string(), last["id"].as_str().unwrap_or("").to_string());
+        let from = centre(&last);
+        let to = centre(&previous) - 15;
+        drag((from, middle_y), (to, middle_y));
+        let swapped = wait_until(3000, || {
+            let now = current();
+            let (a, b) = (now.iter().position(|id| *id == last_id), now.iter().position(|id| *id == previous_id));
+            matches!((a, b), (Some(a), Some(b)) if a + 1 == b)
+        });
+        sleep(400);
+        probe::capture([bar[0], bar[1] - 20, bar[2], bar[3]], &run.folder.join("dock-edit-moved.bmp"));
+        // And back: the moved one is dragged past the other again.
+        let moved = widgets(run);
+        let find = |id: &str| moved.iter().find(|item| item["id"] == json!(id)).cloned();
+        let mut back = None;
+        if let (Some(now_last), Some(now_previous)) = (find(&last_id), find(&previous_id)) {
+            let from = centre(&now_last);
+            let to = centre(&now_previous) + 15;
+            drag((from, middle_y), (to, middle_y));
+            back = wait_until(3000, || current() == shown);
+        }
+        run.check(scene, &format!("dragging {last_id} past {previous_id} on the dock did not change their order"), swapped.is_some());
+        run.check(scene, "the widget order could not be dragged back on the dock", back.is_some());
+        result["moved"] = json!({ "widget": last_id, "past": previous_id, "afterMs": swapped, "backAfterMs": back });
+    }
+    // A separator from the page's "Ayraç ekle" goes again with its "−" on the dock.
+    if shown.len() <= 10 {
+        let (add_x, add_y) = at(447.0, 126.0 + 52.0 * (shown.len() - 1) as f32 + 58.0);
+        click(add_x, add_y);
+        let added = wait_until(3000, || current().len() == shown.len() + 1);
+        let added_id = current().last().cloned().unwrap_or_default();
+        sleep(400);
+        let badge = wait_until(2000, || widgets(run).iter().any(|item| item["id"] == json!(added_id) && !item["badge"].is_null()));
+        let spot = widgets(run).into_iter().find(|item| item["id"] == json!(added_id)).and_then(|item| {
+            let badge = item["badge"].as_array()?.clone();
+            let (left, top, size) = (badge.first()?.as_f64()?, badge.get(1)?.as_f64()?, badge.get(2)?.as_f64()?);
+            Some((bar[0] + (left + size / 2.0) as i32, bar[1] + (top + size / 2.0) as i32))
+        });
+        let mut removed = None;
+        if let Some((x, y)) = spot {
+            click(x, y);
+            removed = wait_until(3000, || current() == shown);
+        }
+        run.check(scene, "a separator added on the page did not get a \"−\" on the dock", added.is_some() && badge.is_some());
+        run.check(scene, "the separator's \"−\" on the dock did not take it off", removed.is_some());
+        if removed.is_none() && current().len() == shown.len() + 1 {
+            // Put the user's list back the page's way.
+            let (remove_x, remove_y) = at(1062.0, 99.0);
+            click(remove_x, remove_y);
+        }
+        result["removed"] = json!({ "separator": added_id, "addedAfterMs": added, "removedAfterMs": removed });
+    }
+    result
 }

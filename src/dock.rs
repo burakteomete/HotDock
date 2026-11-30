@@ -181,6 +181,9 @@ const MESSAGE_CLAUDE_CHANGED: u32 = WM_APP + 9;
 const MESSAGE_SYSTEM_CHANGED: u32 = WM_APP + 10;
 /// The GitHub calendar changed (or the key, or what GitHub said about it).
 const MESSAGE_GITHUB_CHANGED: u32 = WM_APP + 11;
+/// The settings window opened or closed, or shows another page: the dock may be in for
+/// editing (the Gallery and the Widgets page), or no longer.
+const MESSAGE_EDITING: u32 = WM_APP + 12;
 /// Whether the user turned the Claude usage tile on (saved), and whether the test program
 /// asked for it for one run (`HOTDOCK_CLAUDE=1`; not saved, and not passed on to the docks
 /// the watchdog starts later).
@@ -362,6 +365,8 @@ fn create_tip_window() -> Option<HWND> {
 }
 
 thread_local! {
+    /// What the button went down on among the widgets (while they can be edited or dragged).
+    static PRESSED_WIDGET: std::cell::Cell<Option<crate::ui::EditHit>> = const { std::cell::Cell::new(None) };
     /// The dock's contents. Only the window's thread touches it.
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     static PINS: RefCell<Vec<Pin>> = const { RefCell::new(Vec::new()) };
@@ -379,6 +384,9 @@ static TRACKING_POINTER: AtomicBool = AtomicBool::new(false);
 static PRESSED_CELL: AtomicI32 = AtomicI32::new(-1);
 static PRESSED_AT: AtomicI32 = AtomicI32::new(0);
 static DRAGGING: AtomicBool = AtomicBool::new(false);
+/// The dock is being edited (see `MESSAGE_EDITING`), and a widget is being dragged.
+static EDITING: AtomicBool = AtomicBool::new(false);
+static WIDGET_DRAGGING: AtomicBool = AtomicBool::new(false);
 /// The windows the dock currently shows a running app for.
 static KNOWN_WINDOWS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
 
@@ -1265,6 +1273,74 @@ fn finish_drag() {
     refresh_soon();
 }
 
+/// The settings window changed in a way that may start or end editing the dock; looked at
+/// from the dock's own message loop.
+pub fn editing_changed() {
+    let window = HWND(DOCK_WINDOW.load(Ordering::SeqCst) as _);
+    if !window.is_invalid() {
+        unsafe {
+            let _ = PostMessageW(Some(window), MESSAGE_EDITING, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn apply_editing() {
+    let on = crate::settings_window::editing_page();
+    if EDITING.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    if let Some(Err(e)) = with_all(|ui| ui.set_editing(on)) {
+        log::error(&format!("the dock could not be shown for editing: {e}"));
+    }
+    log::info(&format!("Editing the dock: {}.", if on { "on" } else { "off" }));
+    dump();
+}
+
+/// "Dock'ta her zaman sürüklensin" on the Widgets page: widgets can be dragged on the dock
+/// also while the settings window is closed (unless the dock is locked).
+fn drag_always() -> bool {
+    PREFS.with(|prefs| prefs.borrow().get("widgets.dragAlways").and_then(|on| on.as_bool()).unwrap_or(false)) && !behaviour().lock
+}
+
+/// A widget dragged on the dock was let go: the new order is kept, as the Widgets page
+/// would keep it.
+fn finish_widget_drag() {
+    match with_ui(|ui| ui.widget_drag_end()) {
+        Some(Ok(Some(order))) => {
+            log::info(&format!("Widgets moved on the dock: {order:?}."));
+            save_widget_order(&order);
+        }
+        Some(Err(e)) => log::error(&format!("the dragged widget could not be put down: {e}")),
+        _ => {}
+    }
+}
+
+fn save_widget_order(order: &[Widget]) {
+    let ids: Vec<serde_json::Value> = order.iter().map(|widget| serde_json::Value::String(widget.id())).collect();
+    set_pref("widgets.dock", serde_json::Value::Array(ids));
+    let separated = PREFS.with(|prefs| prefs.borrow().get("widgets.sepModel").and_then(|on| on.as_bool()).unwrap_or(false));
+    if !separated {
+        set_pref("widgets.sepModel", serde_json::Value::Bool(true));
+    }
+    crate::settings_window::refresh();
+    dump();
+}
+
+/// A widget's "−" was clicked: it goes off the dock (the Claude tile is turned off).
+fn remove_widget(widget: Widget) {
+    if widget == Widget::Apps {
+        return;
+    }
+    let mut order = widget_order();
+    order.retain(|other| *other != widget);
+    log::info(&format!("Widget taken off the dock: {widget:?}."));
+    save_widget_order(&order);
+    if widget == Widget::Claude && CLAUDE_SAVED.load(Ordering::SeqCst) {
+        set_pref("claude", serde_json::Value::Bool(false));
+        crate::settings_window::refresh();
+    }
+}
+
 /// Shows what belongs above the cell the pointer rests on: the windows of a running app,
 /// or the name of anything else.
 fn present(window: HWND, index: usize) {
@@ -1316,8 +1392,8 @@ const MENU_GROUP_UNGROUP: usize = 8;
 /// "Add to group …", one for each group, by its place in the list.
 const MENU_GROUP_ADD: usize = 300;
 const MENU_TASK_MANAGER: usize = 90;
-const MENU_CLAUDE: usize = 91;
 const MENU_SETTINGS: usize = 92;
+const MENU_EDIT: usize = 93;
 /// The media tile's list of apps is numbered from here.
 const MENU_SOURCE: usize = 500;
 const MENU_QUIT: usize = 99;
@@ -1425,18 +1501,15 @@ fn context_menu(window: HWND, target: Option<Target>, centre: Option<i32>) {
     } else if let Some(entry) = &entry {
         (rows, jumps, listed) = app_rows(entry, None);
     } else {
+        // Settings, editing the dock, Task Manager; then quitting. (The Claude tile is
+        // added and taken away in the Gallery now, like every other widget.)
         rows.push(Row::Entry { id: MENU_SETTINGS, text: words::settings().into(), icon: Icon::Sign('\u{E713}') });
+        rows.push(Row::Entry { id: MENU_EDIT, text: words::edit_dock().into(), icon: Icon::Sign('\u{E70F}') });
         let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
         rows.push(Row::Entry {
             id: MENU_TASK_MANAGER,
             text: words::task_manager().into(),
             icon: Icon::Of(format!("{system}\\System32\\Taskmgr.exe")),
-        });
-        // Until there is a Settings page: the Claude usage tile is turned on and off here.
-        rows.push(Row::Entry {
-            id: MENU_CLAUDE,
-            text: words::claude_usage().into(),
-            icon: if CLAUDE_SAVED.load(Ordering::SeqCst) { Icon::Sign('\u{E73E}') } else { Icon::None },
         });
         rows.push(Row::Line);
         rows.push(Row::Entry { id: MENU_QUIT, text: words::quit().into(), icon: Icon::Sign('\u{E7E8}') });
@@ -1541,8 +1614,9 @@ fn menu_chosen(window: HWND, id: usize) {
             }
         }
         (MENU_TASK_MANAGER, _) => launch("taskmgr.exe"),
-        (MENU_CLAUDE, _) => toggle_claude(window),
         (MENU_SETTINGS, _) => crate::settings_window::open("home"),
+        // The Gallery: while it is open the widgets on the dock can be moved and taken off.
+        (MENU_EDIT, _) => crate::settings_window::open("widgets-gallery"),
         (MENU_QUIT, _) => unsafe {
             let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
         },
@@ -1848,6 +1922,15 @@ fn dump() {
     }
     let _ = std::fs::write(&path, serde_json::to_string_pretty(&list).unwrap_or_default());
     mirrors::dump(&std::path::Path::new(&path).with_file_name("mirrors.json"));
+    // The widgets as placed, and their "−" while the dock is being edited.
+    if let Some(placed) = with_main(|ui| ui.edit_layout()) {
+        let widgets: Vec<serde_json::Value> = placed
+            .into_iter()
+            .map(|(id, left, width, badge)| serde_json::json!({ "id": id, "left": left, "width": width, "badge": badge.map(|(left, top, size)| [left, top, size]) }))
+            .collect();
+        let edit = serde_json::json!({ "editing": EDITING.load(Ordering::SeqCst), "widgets": widgets });
+        let _ = std::fs::write(std::path::Path::new(&path).with_file_name("edit.json"), serde_json::to_string_pretty(&edit).unwrap_or_default());
+    }
 }
 
 /// A click on an app: open it, bring it to the front, or (if it is in front) minimize it.
@@ -2459,6 +2542,34 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
                 let _ = TrackMouseEvent(&mut track);
             }
             let (x, y) = pointer(lparam);
+            // With the button held on a widget that may be moved, moving a little lifts it.
+            if wparam.0 & 0x0001 != 0 && !WIDGET_DRAGGING.load(Ordering::SeqCst) && !DRAGGING.load(Ordering::SeqCst) {
+                // Pressed on a "−" and moved, it is a drag too (a separator's "−" covers
+                // most of it); only a press and release on the same "−" takes it off.
+                if let Some(crate::ui::EditHit::Widget(widget) | crate::ui::EditHit::Remove(widget)) = PRESSED_WIDGET.with(|pressed| pressed.get()) {
+                    let from = PRESSED_AT.load(Ordering::SeqCst);
+                    let slack = 6 * dpi_of(window) as i32 / 96;
+                    if (x - from).abs() > slack {
+                        match with_ui(|ui| ui.widget_drag_begin(widget, from)) {
+                            Some(Ok(true)) => {
+                                WIDGET_DRAGGING.store(true, Ordering::SeqCst);
+                                PRESSED_CELL.store(-1, Ordering::SeqCst);
+                                let _ = KillTimer(Some(window), TIP_TIMER);
+                                dismiss();
+                                log::info(&format!("Widget drag: {widget:?}."));
+                            }
+                            Some(Err(e)) => log::error(&format!("the widget could not be lifted: {e}")),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if WIDGET_DRAGGING.load(Ordering::SeqCst) {
+                if let Some(Err(e)) = with_ui(|ui| ui.widget_drag_move(x)) {
+                    log::error(&format!("the dragged widget could not move: {e}"));
+                }
+                return LRESULT(0);
+            }
             // With the button held on a pinned app, moving a little starts a drag.
             let pressed = PRESSED_CELL.load(Ordering::SeqCst);
             if wparam.0 & 0x0001 != 0 && pressed >= 0 && !DRAGGING.load(Ordering::SeqCst) {
@@ -2623,6 +2734,11 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
             let cell = with_ui(|ui| ui.hit(x, y)).flatten();
             PRESSED_CELL.store(cell.map(|index| index as i32).unwrap_or(-1), Ordering::SeqCst);
             PRESSED_AT.store(x, Ordering::SeqCst);
+            // While the dock is being edited (or widgets may always be dragged): what among
+            // the widgets the button went down on.
+            let movable = EDITING.load(Ordering::SeqCst) || drag_always();
+            let on_widget = if movable { with_ui(|ui| ui.edit_hit(x, y)).flatten() } else { None };
+            PRESSED_WIDGET.with(|pressed| pressed.set(on_widget));
             // Keep getting the pointer if it leaves the bar while the button is held.
             SetCapture(window);
             LRESULT(0)
@@ -2631,6 +2747,9 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
             // Something else took the pointer mid-drag.
             if lparam.0 != window.0 as isize {
                 finish_drag();
+                if WIDGET_DRAGGING.swap(false, Ordering::SeqCst) {
+                    finish_widget_drag();
+                }
             }
             LRESULT(0)
         }
@@ -2674,6 +2793,36 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
         }
         WM_LBUTTONUP => {
             let pressed = PRESSED_CELL.swap(-1, Ordering::SeqCst);
+            let pressed_widget = PRESSED_WIDGET.with(|pressed| pressed.take());
+            if WIDGET_DRAGGING.swap(false, Ordering::SeqCst) {
+                let _ = ReleaseCapture();
+                finish_widget_drag();
+                return LRESULT(0);
+            }
+            if EDITING.load(Ordering::SeqCst) {
+                let (x, y) = pointer(lparam);
+                let now = with_ui(|ui| ui.edit_hit(x, y)).flatten();
+                match pressed_widget {
+                    // A press and a release on the same "−".
+                    Some(crate::ui::EditHit::Remove(widget)) => {
+                        let _ = ReleaseCapture();
+                        if now == pressed_widget {
+                            remove_widget(widget);
+                        }
+                        return LRESULT(0);
+                    }
+                    // A click on a widget while editing does not use it: the Widgets page
+                    // shows its settings instead.
+                    Some(crate::ui::EditHit::Widget(widget)) => {
+                        let _ = ReleaseCapture();
+                        if now == pressed_widget {
+                            crate::settings_window::select_widget(&widget.id());
+                        }
+                        return LRESULT(0);
+                    }
+                    None => {}
+                }
+            }
             if DRAGGING.load(Ordering::SeqCst) {
                 finish_drag();
                 let _ = ReleaseCapture();
@@ -2887,6 +3036,10 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
         MESSAGE_EXIT => {
             log::info("Exit requested by signal.");
             let _ = DestroyWindow(window);
+            LRESULT(0)
+        }
+        MESSAGE_EDITING => {
+            apply_editing();
             LRESULT(0)
         }
         MESSAGE_SHOW_HOME => {

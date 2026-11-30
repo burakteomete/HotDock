@@ -69,8 +69,9 @@ struct Host {
     composition: Option<ICoreWebView2CompositionController>,
     controller: Option<ICoreWebView2Controller>,
     webview: Option<ICoreWebView2>,
-    /// The page to show first (`home`, `dock`, …).
+    /// The page to show first (`home`, `dock`, …), and the page shown now.
     page: String,
+    shown: String,
     opened: Instant,
 }
 
@@ -162,6 +163,27 @@ pub fn close() {
         let _ = DestroyWindow(shadow);
     }
     log::info("Settings window closed.");
+    crate::dock::editing_changed();
+}
+
+/// Whether the dock is being edited: the window is open (not minimized) on the Gallery or
+/// on the Widgets page.
+pub fn editing_page() -> bool {
+    HOST.with(|host| {
+        host.try_borrow().ok().is_some_and(|host| {
+            host.as_ref().is_some_and(|host| {
+                matches!(host.shown.as_str(), "widgets-dock" | "widgets-gallery") && unsafe { !IsIconic(host.window).as_bool() }
+            })
+        })
+    })
+}
+
+/// A widget was clicked on the dock while it is being edited: the Widgets page shows it.
+pub fn select_widget(id: &str) {
+    let webview = HOST.with(|host| host.try_borrow().ok().and_then(|host| host.as_ref().and_then(|host| host.webview.clone())));
+    if let Some(webview) = webview {
+        webview::post(&webview, &serde_json::json!({ "kind": "select", "widget": id }).to_string());
+    }
 }
 
 /// The user closed the window (its ×, Esc, Alt+F4). With HotDock turned off on the Home
@@ -382,7 +404,18 @@ fn arrived(window: HWND, text: &str) {
             crate::dock::reset_prefs();
             refresh();
         }
-        "shown" => log::info(&format!("Settings page shown: {}.", message["page"].as_str().unwrap_or("?"))),
+        "shown" => {
+            let page = message["page"].as_str().unwrap_or("?").to_string();
+            log::info(&format!("Settings page shown: {page}."));
+            HOST.with(|host| {
+                if let Ok(mut host) = host.try_borrow_mut() {
+                    if let Some(host) = host.as_mut() {
+                        host.shown = page;
+                    }
+                }
+            });
+            crate::dock::editing_changed();
+        }
         "drag" => unsafe {
             let _ = ReleaseCapture();
             SendMessageW(window, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(0)));
@@ -561,6 +594,7 @@ fn create_windows(gfx: &Gfx, page: &str) -> windows::core::Result<Host> {
             controller: None,
             webview: None,
             page: page.to_string(),
+            shown: page.to_string(),
             opened: Instant::now(),
         };
         draw(gfx, &host, width as f32, height as f32, scale)?;
@@ -752,6 +786,8 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                     let _ = ShowWindow(shadow, if wparam.0 as u32 == SIZE_MINIMIZED { SW_HIDE } else { SW_SHOWNA });
                 }
             }
+            // Minimized, the dock is no longer being edited (and again once it is back).
+            crate::dock::editing_changed();
             LRESULT(0)
         }
         WM_WINDOWPOSCHANGED => {

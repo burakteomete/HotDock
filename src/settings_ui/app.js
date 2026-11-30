@@ -27,7 +27,7 @@ const DEFAULTS = {
   "dock.size": 1, "dock.attached": true, "dock.glass": 50, "dock.tiles": 12, "dock.corner": 20, "dock.dot": "orange", "dock.dotOpacity": 100, "dock.tileGap": 6.4,
   "dock.sepLeft": true, "dock.sepRight": true,
   "widgets.dock": ["sep:1", "media", "claude", "apps", "system", "sep:2", "tray", "status", "clock"],
-  "widgets.media.colour": "white", "widgets.media.idle": "keep",
+  "widgets.media.colour": "white", "widgets.media.idle": "keep", "widgets.dragAlways": false,
   claude: false,
 };
 const HOVER_DEFAULT = { on: true, open: 0, close: 1 };
@@ -562,7 +562,8 @@ function drawWidgets() {
   return `<section aria-label="Widget listesi" class="wlist"><h2 class="h2" style="margin: 0 0 2px">Dock'ta, soldan sağa</h2>${rows}
 <div style="display: flex; gap: 8px"><a href="#widgets-gallery" class="wadd" style="flex: 1"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M7 2v10M2 7h10"/></svg>Widget ekle</a>
 <button class="wadd" data-add-separator style="flex: 1; background: none; font-family: inherit; cursor: pointer"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M7 2v10"/></svg>Ayraç ekle</button></div>
-<p class="muted" style="margin: 4px 2px 0; line-height: 1.5">Sürükleyerek sırala. Yeni widget'lar Galeri'den eklenir; ayraçları buradan ekleyip istediğin yere sürükle.</p></section>
+<p class="muted" style="margin: 4px 2px 0; line-height: 1.5">Sürükleyerek sırala. Bu sayfa açıkken dock'ta da sürükleyebilir, − ile kaldırabilirsin. Yeni widget'lar Galeri'den eklenir; ayraçları buradan ekleyip istediğin yere sürükle.</p>
+${card(sw("widgets.dragAlways", "Dock'ta her zaman sürüklensin", "Kapalıyken widget'lar dock'ta yalnızca bu sayfa ya da Galeri açıkken sürüklenir."))}</section>
 <section aria-label="Seçili widget" class="wdetail">
 <div style="display: flex; align-items: flex-start; gap: 16px"><div style="flex: 1; min-width: 0"><h2 style="margin: 0; font-size: 20px; font-weight: 700">${w.name}</h2><p style="margin: 6px 0 0; font-size: 13px; line-height: 1.5; color: #A1A1A6">${w.desc}</p></div>
 ${w.fixed ? "" : `<button class="btn" data-remove-widget="${ui.widget}" style="min-height: 38px; padding: 0 16px">${w.sep ? "Kaldır" : "Dock'tan kaldır"}</button>`}</div>
@@ -595,7 +596,7 @@ function drawGallery() {
 <label style="flex: none"><span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Widget ara</span><input type="search" placeholder="Widget ara" value="${esc(ui.query)}" data-gallery-search style="width: 220px; font-size: 13px; background: #26262B; border: 1px solid #3A3A41; border-radius: 10px; padding: 9px 12px"></label>
 <div role="group" aria-label="Kategori" style="display: flex; flex-wrap: wrap; gap: 6px">${cats.map(([id, label]) => `<button class="pillbtn" data-cat="${id}" aria-pressed="${ui.cat === id}">${label}</button>`).join("")}</div></div>
 <div class="ggrid" id="ggrid">${galleryCards()}</div>
-<p class="muted">Aynı galeri dock'a sağ tıklayıp "Widget'lar…" deyince de açılır. Eklenen widget'ın ayarları Dock'takiler'de.</p>`;
+<p class="muted">Bu sayfa açıkken dock'taki widget'ları sürükleyerek sıralayabilir, köşelerindeki − ile kaldırabilirsin. Dock'a sağ tıklayıp "Dock'u düzenle" deyince de bu sayfa açılır.</p>`;
 }
 
 // ---------------------------------------------------------------- what the user does
@@ -854,8 +855,16 @@ const EN_WORDS = new Map([
 "Reset settings"
 ],
 [
-"Aynı galeri dock'a sağ tıklayıp \"Widget'lar…\" deyince de açılır. Eklenen widget'ın ayarları Dock'takiler'de.",
-"The same gallery opens from the dock's right-click menu, \"Widgets…\". An added widget's settings are under On the dock."
+"Bu sayfa açıkken dock'taki widget'ları sürükleyerek sıralayabilir, köşelerindeki − ile kaldırabilirsin. Dock'a sağ tıklayıp \"Dock'u düzenle\" deyince de bu sayfa açılır.",
+"While this page is open you can drag the widgets on the dock to reorder them, and take one off with the − in its corner. \"Edit dock\" in the dock's right-click menu opens this page too."
+],
+[
+"Dock'ta her zaman sürüklensin",
+"Drag on the dock any time"
+],
+[
+"Kapalıyken widget'lar dock'ta yalnızca bu sayfa ya da Galeri açıkken sürüklenir.",
+"When off, widgets move on the dock only while this page or the Gallery is open."
 ],
 [
 "Ayraç",
@@ -1638,8 +1647,8 @@ const EN_WORDS = new Map([
 "Duration"
 ],
 [
-"Sürükleyerek sırala. Yeni widget'lar Galeri'den eklenir; ayraçları buradan ekleyip istediğin yere sürükle.",
-"Drag to reorder. New widgets come from the Gallery; add separators here and drag them where you like."
+"Sürükleyerek sırala. Bu sayfa açıkken dock'ta da sürükleyebilir, − ile kaldırabilirsin. Yeni widget'lar Galeri'den eklenir; ayraçları buradan ekleyip istediğin yere sürükle.",
+"Drag to reorder. While this page is open you can also drag them on the dock, and take one off with its −. New widgets come from the Gallery; add separators here and drag them where you like."
 ],
 [
 "Sürüm bilgisini kopyala",
@@ -2308,6 +2317,11 @@ if (host) {
       ui.fileTimer = setTimeout(() => { ui.file = null; if (current() === "prefs") draw(); }, 6000);
     } else if (message.kind === "page" && PAGES[message.page]) {
       location.hash = message.page;
+    } else if (message.kind === "select" && widgetOf(message.widget)) {
+      // A widget clicked on the dock while it is being edited: its settings.
+      ui.widget = message.widget;
+      if (current() === "widgets-dock") draw();
+      else location.hash = "widgets-dock";
     }
   });
 }

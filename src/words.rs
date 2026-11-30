@@ -210,6 +210,12 @@ pub fn not_playing() -> &'static str {
     if turkish() { "Çalmıyor" } else { "Not playing" }
 }
 
+/// The bar's menu entry that opens the Gallery, where the widgets on the dock can be
+/// moved and taken off.
+pub fn edit_dock() -> &'static str {
+    if turkish() { "Dock'u düzenle" } else { "Edit dock" }
+}
+
 pub fn settings() -> &'static str {
     if turkish() { "Ayarlar" } else { "Settings" }
 }
