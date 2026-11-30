@@ -1,11 +1,13 @@
-# A tag like v0.1.0: GitHub builds HotDock from source, packs hotdock.exe with the licences
-# and the readme into a zip, writes its SHA-256 beside it, and prepares a draft release
-# with both. Burak looks at the draft and publishes it himself.
+# A tag like v0.1.0, or "Run workflow" on the Actions page: GitHub builds HotDock from
+# source, packs hotdock.exe with the licences and the readme into a zip, writes its SHA-256
+# beside it, and prepares a draft release with both. Burak looks at the draft and publishes
+# it himself; run by hand, the tag (v + the version in Cargo.toml) is made when he does.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -22,15 +24,16 @@ jobs:
       - name: The tag matches the version in Cargo.toml
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v$version" }
           if ("v$version" -ne $tag) { throw "The tag $tag does not match the version $version in Cargo.toml." }
+          "TAG=$tag" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Build
         run: cargo build --release --locked --bin hotdock
       - name: Pack
         shell: pwsh
         run: |
-          $name = "HotDock-${{ github.ref_name }}"
+          $name = "HotDock-$env:TAG"
           New-Item -ItemType Directory -Path $name | Out-Null
           Copy-Item target/release/hotdock.exe, LICENSE, README.md, PRIVACY.md, THIRD-PARTY-NOTICES.txt -Destination $name
           Compress-Archive -Path "$name/*" -DestinationPath "$name.zip"
@@ -41,11 +44,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:TAG
           $name = "HotDock-$tag"
           $notes = "release-notes/$tag.md"
           if (Test-Path $notes) {
-            gh release create $tag "$name.zip" "$name.zip.sha256" --draft --title "HotDock $tag" --notes-file $notes
+            gh release create $tag "$name.zip" "$name.zip.sha256" --draft --target "${{ github.sha }}" --title "HotDock $tag" --notes-file $notes
           } else {
-            gh release create $tag "$name.zip" "$name.zip.sha256" --draft --title "HotDock $tag" --generate-notes
+            gh release create $tag "$name.zip" "$name.zip.sha256" --draft --target "${{ github.sha }}" --title "HotDock $tag" --generate-notes
           }
