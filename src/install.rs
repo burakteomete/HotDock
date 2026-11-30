@@ -211,17 +211,29 @@ fn remove_later(folders: &[PathBuf]) {
             script.push_str(&format!(" & rmdir /s /q \"{}\"", folder.display()));
         }
     }
-    // No window, and not ended together with this program. It must not stand in one of the
-    // folders itself (a process's current folder cannot be deleted): it starts in Windows'.
-    let started = std::process::Command::new(format!("{system}\\System32\\cmd.exe"))
-        .raw_arg(&script)
-        .current_dir(&system)
-        .creation_flags(0x0800_0000 | 0x0000_0008)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    if let Err(e) = started {
+    // A console of its own that is never shown (CREATE_NO_WINDOW), which `ping` shares; with
+    // no console at all (DETACHED_PROCESS) every `ping` opened a terminal window. Out of any
+    // job this program is in, where that is allowed, so that it outlives it. It must not stand
+    // in one of the folders itself (a process's current folder cannot be deleted): it starts
+    // in Windows'.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    let mut failure = None;
+    for flags in [CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW] {
+        let started = std::process::Command::new(format!("{system}\\System32\\cmd.exe"))
+            .raw_arg(&script)
+            .current_dir(&system)
+            .creation_flags(flags)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match started {
+            Ok(_) => return,
+            Err(e) => failure = Some(e),
+        }
+    }
+    if let Some(e) = failure {
         log::warn(&format!("Uninstall: the folders could not be set to go ({e})."));
     }
 }
