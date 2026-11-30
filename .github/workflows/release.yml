@@ -2,6 +2,7 @@
 # source, packs hotdock.exe with the licences and the readme into a zip, writes its SHA-256
 # beside it, and prepares a draft release with both. Burak looks at the draft and publishes
 # it himself; run by hand, the tag (v + the version in Cargo.toml) is made when he does.
+# Run again while the draft is unpublished, it replaces the draft's files.
 name: Release
 
 on:
@@ -47,7 +48,18 @@ jobs:
           $tag = $env:TAG
           $name = "HotDock-$tag"
           $notes = "release-notes/$tag.md"
-          if (Test-Path $notes) {
+          $found = gh release view $tag --json isDraft 2>$null | ConvertFrom-Json
+          if ($found -and -not $found.isDraft) { throw "HotDock $tag is already published; raise the version in Cargo.toml for a new one." }
+          if ($found) {
+            # Run again before it is published: the draft gets this build.
+            gh release upload $tag "$name.zip" "$name.zip.sha256" --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (Test-Path $notes) {
+              gh release edit $tag --draft --target "${{ github.sha }}" --notes-file $notes
+            } else {
+              gh release edit $tag --draft --target "${{ github.sha }}"
+            }
+          } elseif (Test-Path $notes) {
             gh release create $tag "$name.zip" "$name.zip.sha256" --draft --target "${{ github.sha }}" --title "HotDock $tag" --notes-file $notes
           } else {
             gh release create $tag "$name.zip" "$name.zip.sha256" --draft --target "${{ github.sha }}" --title "HotDock $tag" --generate-notes
