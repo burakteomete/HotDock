@@ -89,9 +89,14 @@ pub(super) fn drop_onto(app: &Entry, onto: &Entry) {
     }
 }
 
-/// Takes an app out of its group: it comes back on the bar just after the group, still
-/// pinned. A group left empty goes.
+/// Takes an app out of its group: it comes back on the bar just after the group (or where
+/// an emptied group was), still pinned; but not into a row of groups at an end of the apps
+/// next to the tiles, nor between such a row and the tiles (see `apps::edge_place`). A group
+/// left empty goes.
 pub(super) fn take_out(id: u32, key: &str) {
+    // The bar as it is, apps and groups in their order.
+    let bar: Vec<(String, bool)> = dock_entries(&tracker::snapshot()).iter().map(|entry| (entry.key(), entry.group.is_some())).collect();
+    remember_order();
     let emptied = GROUPS.with(|groups| {
         let mut groups = groups.borrow_mut();
         let group = groups.iter_mut().find(|group| group.id == id)?;
@@ -104,16 +109,28 @@ pub(super) fn take_out(id: u32, key: &str) {
     });
     let Some(emptied) = emptied else { return };
     let group_key = apps::group_key(id);
+    // The bar without the app (it was in the group) and without a group left empty, and
+    // where on it the app goes.
+    let at = bar.iter().position(|(known, _)| *known == group_key);
+    let mut rest = bar;
+    if emptied {
+        rest.retain(|(known, _)| *known != group_key);
+    }
+    let kinds: Vec<bool> = rest.iter().map(|(_, group)| *group).collect();
+    let place = at.map(|at| apps::edge_place(&kinds, if emptied { at } else { at + 1 }, tiles_beside_apps()));
     ORDER.with(|order| {
         let mut order = order.borrow_mut();
-        order.retain(|known| known != key);
-        match order.iter().position(|known| *known == group_key) {
-            Some(at) if emptied => order[at] = key.to_string(),
-            Some(at) => order.insert(at + 1, key.to_string()),
-            None => order.push(key.to_string()),
-        }
+        order.retain(|known| known != key && !(emptied && *known == group_key));
+        let position = |wanted: &str| order.iter().position(|known| known == wanted);
+        let at = match place {
+            Some(place) if place < rest.len() => position(&rest[place].0),
+            Some(_) => rest.last().and_then(|(last, _)| position(last)).map(|at| at + 1),
+            None => None,
+        };
+        let at = at.unwrap_or(order.len()).min(order.len());
+        order.insert(at, key.to_string());
     });
-    done(format!("{key} came out of its group{}.", if emptied { ", which is gone now" } else { "" }));
+    done(format!("{key} came out of its group{}, back at place {} of the apps.", if emptied { ", which is gone now" } else { "" }, place.map_or(0, |place| place + 1)));
 }
 
 /// Breaks a group up: its apps go back on the bar where it was, in its order.

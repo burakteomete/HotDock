@@ -392,7 +392,17 @@ static KNOWN_WINDOWS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::
 
 /// The dock's apps as they are now, with these windows open.
 fn dock_entries(windows: &[crate::tracker::AppWindow]) -> Vec<Entry> {
-    PINS.with(|pins| ORDER.with(|order| GROUPS.with(|groups| apps::entries(&pins.borrow(), windows, &order.borrow(), &groups.borrow()))))
+    let tiles = tiles_beside_apps();
+    PINS.with(|pins| ORDER.with(|order| GROUPS.with(|groups| apps::entries(&pins.borrow(), windows, &order.borrow(), &groups.borrow(), tiles))))
+}
+
+/// Whether a tile (a widget, not a separator) sits right before and right after the apps
+/// on the bar.
+fn tiles_beside_apps() -> (bool, bool) {
+    let order: Vec<Widget> = widget_order().into_iter().filter(|widget| *widget != Widget::Claude || claude_on()).collect();
+    let Some(at) = order.iter().position(|widget| *widget == Widget::Apps) else { return (false, false) };
+    let tile = |widget: Option<&Widget>| matches!(widget, Some(widget) if !matches!(widget, Widget::Separator(_)));
+    (at > 0 && tile(order.get(at - 1)), tile(order.get(at + 1)))
 }
 
 /// Runs `action` on the dock's contents, unless they are busy (a message arrived in the
@@ -456,6 +466,9 @@ unsafe extern "system" fn windows_changed(
     }
     if event == EVENT_SYSTEM_FOREGROUND {
         watch_panels();
+        // Editing the dock lasts only while the settings window (or something of HotDock's)
+        // is in front.
+        editing_changed();
     }
 }
 
@@ -916,6 +929,9 @@ fn apply_hiding(window: HWND) {
         }
     }
     UNNEEDED_SINCE.store(0, Ordering::SeqCst);
+    if mode == 0 {
+        mirrors::reveal_all();
+    }
     if mode == 0 && HIDDEN.load(Ordering::SeqCst) {
         reveal(window);
     } else {
@@ -925,17 +941,27 @@ fn apply_hiding(window: HWND) {
     log::info(&format!("Hiding: {}.", ["off", "smart", "always"][mode as usize]));
 }
 
-/// Whether something keeps the bar up just now, apart from the pointer on the strip.
-fn bar_needed(window: HWND, mode: u64) -> bool {
-    if DRAGGING.load(Ordering::SeqCst) || crate::menu::is_shown() || crate::traypanel::is_shown() || grouppanel::is_shown() || crate::preview::is_shown() {
+/// Whether something keeps every dock up just now: a drag, the dock's menu or one of its
+/// panels, or Start, Search, the calendar or the quick settings (Windows shows its own
+/// taskbar with them too).
+fn docks_kept() -> bool {
+    DRAGGING.load(Ordering::SeqCst)
+        || WIDGET_DRAGGING.load(Ordering::SeqCst)
+        || crate::menu::is_shown()
+        || crate::traypanel::is_shown()
+        || grouppanel::is_shown()
+        || crate::preview::is_shown()
+        || panels::open().is_some()
+}
+
+/// Whether something keeps the main bar up just now, apart from the pointer on the strip:
+/// the above, the pointer on it, and with smart hiding no window on its screen reaching it.
+/// (The docks on the other screens decide for themselves, see `mirrors::hide_check`.)
+fn bar_needed(window: HWND, mode: u64, kept: bool) -> bool {
+    if kept {
         return true;
     }
-    // Start, Search, the calendar or the quick settings: Windows shows its own taskbar
-    // with them too.
-    if panels::open().is_some() {
-        return true;
-    }
-    if !HIDDEN.load(Ordering::SeqCst) && (pointer_on_dock(window) || mirrors::pointer_on_any()) {
+    if !HIDDEN.load(Ordering::SeqCst) && pointer_on_dock(window) {
         return true;
     }
     mode == 1 && !window_on_bar()
@@ -953,9 +979,13 @@ fn pointer_on_dock(window: HWND) -> bool {
 /// Whether an app's window (one the dock would show) reaches into the bar's place. Its
 /// visible frame counts, not the invisible border Windows puts round it for resizing.
 fn window_on_bar() -> bool {
-    let Some((left, right)) = with_ui(|ui| ui.pill_span()) else { return false };
+    let Some((left, right)) = with_main(|ui| ui.pill_span()) else { return false };
     let (full, _) = bar_rect();
-    let bar = RECT { left: full.left + left as i32, top: full.top, right: full.left + right as i32, bottom: full.bottom };
+    window_on(RECT { left: full.left + left as i32, top: full.top, right: full.left + right as i32, bottom: full.bottom })
+}
+
+/// Whether an app's window reaches into `bar` (a place on the screen).
+fn window_on(bar: RECT) -> bool {
     tracker::snapshot().iter().any(|app| unsafe {
         let shown = HWND(app.hwnd as _);
         if IsIconic(shown).as_bool() {
@@ -975,14 +1005,17 @@ fn hide_check(window: HWND) {
     if mode == 0 {
         return;
     }
-    let needed = bar_needed(window, mode);
+    let kept = docks_kept();
+    let now = unsafe { GetTickCount64() };
+    // The docks on the other screens, each for itself.
+    mirrors::hide_check(mode, kept, now);
+    let needed = bar_needed(window, mode, kept);
     if HIDDEN.load(Ordering::SeqCst) {
         if needed {
             reveal(window);
         }
         return;
     }
-    let now = unsafe { GetTickCount64() };
     if needed {
         UNNEEDED_SINCE.store(0, Ordering::SeqCst);
         return;
@@ -1008,7 +1041,6 @@ fn hide(window: HWND) {
     }) {
         log::error(&format!("the bar could not slide away: {e}"));
     }
-    mirrors::sink_all(true);
     unsafe {
         SetTimer(Some(window), SHRINK_TIMER, crate::ui::SINK_MOTION.as_millis() as u32 + 30, None);
     }
@@ -1036,11 +1068,9 @@ fn reveal(window: HWND) {
     UNNEEDED_SINCE.store(0, Ordering::SeqCst);
     // The window first (its contents are still below its edge), then they slide up.
     position(window);
-    mirrors::place_all();
     if let Some(Err(e)) = with_main(|ui| ui.sink(false)) {
         log::error(&format!("the bar could not slide back: {e}"));
     }
-    mirrors::sink_all(false);
     log::info("Dock shown.");
 }
 
@@ -1928,7 +1958,8 @@ fn dump() {
             .into_iter()
             .map(|(id, left, width, badge)| serde_json::json!({ "id": id, "left": left, "width": width, "badge": badge.map(|(left, top, size)| [left, top, size]) }))
             .collect();
-        let edit = serde_json::json!({ "editing": EDITING.load(Ordering::SeqCst), "widgets": widgets });
+        let tiles = tiles_beside_apps();
+        let edit = serde_json::json!({ "editing": EDITING.load(Ordering::SeqCst), "widgets": widgets, "tilesBesideApps": [tiles.0, tiles.1] });
         let _ = std::fs::write(std::path::Path::new(&path).with_file_name("edit.json"), serde_json::to_string_pretty(&edit).unwrap_or_default());
     }
 }
@@ -2524,7 +2555,8 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
 unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // While the bar is away the window is the strip along the screen's edge: the pointer
     // resting on it brings the bar back, and nothing else the mouse does counts.
-    if HIDDEN.load(Ordering::SeqCst) && (WM_MOUSEFIRST..=WM_MOUSELAST).contains(&message) {
+    let away = if mirrors::is_mirror(window) { mirrors::hidden(window) } else { HIDDEN.load(Ordering::SeqCst) };
+    if away && (WM_MOUSEFIRST..=WM_MOUSELAST).contains(&message) {
         if message == WM_MOUSEMOVE && !REVEAL_PENDING.swap(true, Ordering::SeqCst) {
             SetTimer(Some(window), REVEAL_TIMER, REVEAL_AFTER_MS, None);
         }
@@ -2640,16 +2672,22 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
         WM_TIMER if wparam.0 == REVEAL_TIMER => {
             let _ = KillTimer(Some(window), REVEAL_TIMER);
             REVEAL_PENDING.store(false, Ordering::SeqCst);
-            if HIDDEN.load(Ordering::SeqCst) && pointer_on_dock(window) {
+            // Each dock comes back for the pointer on its own screen's edge.
+            if mirrors::is_mirror(window) {
+                if pointer_on_dock(window) {
+                    mirrors::reveal(window);
+                }
+            } else if HIDDEN.load(Ordering::SeqCst) && pointer_on_dock(window) {
                 reveal(window);
             }
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == SHRINK_TIMER => {
             let _ = KillTimer(Some(window), SHRINK_TIMER);
-            if HIDDEN.load(Ordering::SeqCst) {
+            if mirrors::is_mirror(window) {
+                mirrors::shrink(window);
+            } else if HIDDEN.load(Ordering::SeqCst) {
                 position(window);
-                mirrors::place_all();
             }
             LRESULT(0)
         }

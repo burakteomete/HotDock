@@ -1,8 +1,9 @@
 //! The dock on the other screens (the Screens page): a copy of the bar along the bottom of
 //! every other screen it is on for. Each copy is a window of its own with its own drawing,
 //! and keeps its own strip of that screen; what is on it (the apps, the tiles, the look)
-//! follows the main dock, and its clicks do what the main dock's do. It hides and comes
-//! back together with the main dock.
+//! follows the main dock, and its clicks do what the main dock's do. In a hiding mode each
+//! copy hides and comes back on its own: for the pointer on its own screen's edge, and
+//! (smart hiding) for the windows on its own screen.
 
 use std::cell::Cell;
 
@@ -19,6 +20,10 @@ pub(super) struct Mirror {
     dpi: u32,
     width: i32,
     appbar: bool,
+    /// Slid out of sight (its window is the strip along the screen's edge), and since when
+    /// nothing has kept it up (0: something does).
+    hidden: bool,
+    unneeded_since: u64,
 }
 
 thread_local! {
@@ -217,15 +222,12 @@ fn create(monitor: HMONITOR, screen: RECT) -> Option<Mirror> {
         let entries = dock_entries(&tracker::snapshot());
         let entries = if own_apps_only() { on_screen(entries, monitor) } else { entries };
         let _ = ui.show(entries);
-        if HIDDEN.load(Ordering::SeqCst) {
-            let _ = ui.sink(true);
-        }
         let mut data = appbar_data(window);
         let appbar = tray::aside(|| SHAppBarMessage(ABM_NEW, &mut data)) != 0;
         if !appbar {
             log::warn("Windows refused the screen-space registration of a dock on another screen.");
         }
-        Some(Mirror { window, tip, ui, monitor, screen, dpi: dpi_y, width, appbar })
+        Some(Mirror { window, tip, ui, monitor, screen, dpi: dpi_y, width, appbar, hidden: false, unneeded_since: 0 })
     }
 }
 
@@ -274,7 +276,7 @@ fn place(mirror: &mut Mirror) {
         rect.bottom = data.rc.bottom;
         rect.top = rect.bottom - height;
     }
-    if HIDDEN.load(Ordering::SeqCst) {
+    if mirror.hidden {
         rect.top = rect.bottom - (STRIP_DIP * mirror.dpi as i32 + 48) / 96;
     }
     unsafe {
@@ -335,21 +337,100 @@ pub(super) fn paint_all() {
     });
 }
 
-/// Every copy slides out of sight with the main dock, or back.
-pub(super) fn sink_all(down: bool) {
+/// Whether the copy whose window this is has slid out of sight.
+pub(super) fn hidden(window: HWND) -> bool {
+    let mut hidden = false;
     each(|mirror| {
-        if down {
-            mirror.ui.hover(None);
+        if mirror.window == window {
+            hidden = mirror.hidden;
         }
-        let _ = mirror.ui.sink(down);
+    });
+    hidden
+}
+
+/// Every quarter second while a hiding mode is on, for each copy on its own: it stays up
+/// while the pointer is on it, while `kept` (a menu, a panel, a drag), and with smart
+/// hiding while no window on its screen reaches its bar; otherwise it goes after a moment.
+pub(super) fn hide_check(mode: u64, kept: bool, now: u64) {
+    each(|mirror| {
+        let needed = kept || (!mirror.hidden && pointer_on_dock(mirror.window)) || (mode == 1 && !window_on(bar_of(mirror)));
+        if mirror.hidden {
+            if needed {
+                come_back(mirror);
+            }
+            return;
+        }
+        if needed {
+            mirror.unneeded_since = 0;
+        } else if mirror.unneeded_since == 0 {
+            mirror.unneeded_since = now;
+        } else if now.saturating_sub(mirror.unneeded_since) >= HIDE_AFTER_MS {
+            go_away(mirror);
+        }
     });
 }
 
-/// Whether the pointer is on one of the copies.
-pub(super) fn pointer_on_any() -> bool {
-    let mut on = false;
-    each(|mirror| on |= pointer_on_dock(mirror.window));
-    on
+/// Where a copy's bar is (or would be, while it is away) on its screen.
+fn bar_of(mirror: &Mirror) -> RECT {
+    let height = crate::ui::window_height(mirror.dpi, look());
+    let (left, right) = mirror.ui.pill_span();
+    let screen = mirror.screen;
+    RECT { left: screen.left + left as i32, top: screen.bottom - height, right: screen.left + right as i32, bottom: screen.bottom }
+}
+
+fn go_away(mirror: &mut Mirror) {
+    mirror.hidden = true;
+    mirror.unneeded_since = 0;
+    mirror.ui.hover(None);
+    if let Err(e) = mirror.ui.sink(true) {
+        log::error(&format!("a dock on another screen could not slide away: {e}"));
+    }
+    unsafe {
+        SetTimer(Some(mirror.window), SHRINK_TIMER, crate::ui::SINK_MOTION.as_millis() as u32 + 30, None);
+    }
+    log::info("Dock on another screen hidden.");
+}
+
+fn come_back(mirror: &mut Mirror) {
+    mirror.hidden = false;
+    mirror.unneeded_since = 0;
+    unsafe {
+        let _ = KillTimer(Some(mirror.window), SHRINK_TIMER);
+        let _ = KillTimer(Some(mirror.window), REVEAL_TIMER);
+    }
+    // The window first (its contents are still below its edge), then they slide up.
+    place(mirror);
+    if let Err(e) = mirror.ui.sink(false) {
+        log::error(&format!("a dock on another screen could not slide back: {e}"));
+    }
+    log::info("Dock on another screen shown.");
+}
+
+/// The copy whose window this is slid away a moment ago: its window becomes the strip.
+pub(super) fn shrink(window: HWND) {
+    each(|mirror| {
+        if mirror.window == window && mirror.hidden {
+            place(mirror);
+        }
+    });
+}
+
+/// The pointer rests on the strip of the copy whose window this is: it comes back.
+pub(super) fn reveal(window: HWND) {
+    each(|mirror| {
+        if mirror.window == window && mirror.hidden {
+            come_back(mirror);
+        }
+    });
+}
+
+/// Hiding turned off: every copy comes back.
+pub(super) fn reveal_all() {
+    each(|mirror| {
+        if mirror.hidden {
+            come_back(mirror);
+        }
+    });
 }
 
 /// For the test program: where the copies are and what they show.

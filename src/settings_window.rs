@@ -26,7 +26,8 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowRect, IsIconic, LoadCursorW, PostMessageW, RegisterClassExW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, LoadCursorW,
+    PostMessageW, RegisterClassExW,
     SendMessageW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow, HTCAPTION, HTCLIENT, HTTRANSPARENT, IDC_ARROW,
     SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNA, SW_SHOWNORMAL,
     WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_DPICHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
@@ -167,15 +168,22 @@ pub fn close() {
 }
 
 /// Whether the dock is being edited: the window is open (not minimized) on the Gallery or
-/// on the Widgets page.
+/// on the Widgets page, and in front (it, or something else of HotDock's, such as the dock's
+/// menu, is the foreground window: with another program in front, the user is elsewhere).
 pub fn editing_page() -> bool {
-    HOST.with(|host| {
-        host.try_borrow().ok().is_some_and(|host| {
-            host.as_ref().is_some_and(|host| {
-                matches!(host.shown.as_str(), "widgets-dock" | "widgets-gallery") && unsafe { !IsIconic(host.window).as_bool() }
+    let in_front = unsafe {
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut owner));
+        owner == std::process::id()
+    };
+    in_front
+        && HOST.with(|host| {
+            host.try_borrow().ok().is_some_and(|host| {
+                host.as_ref().is_some_and(|host| {
+                    matches!(host.shown.as_str(), "widgets-dock" | "widgets-gallery") && unsafe { !IsIconic(host.window).as_bool() }
+                })
             })
         })
-    })
 }
 
 /// A widget was clicked on the dock while it is being edited: the Widgets page shows it.

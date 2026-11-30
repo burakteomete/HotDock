@@ -128,3 +128,61 @@ pub fn display_name(id: &str) -> Option<String> {
     }
     name
 }
+
+/// What a program calls itself (its file's "FileDescription", as Explorer and Task Manager
+/// show it): "Steam" for `steam.exe`. Kept once looked up.
+pub fn program_name(exe: &str) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    static NAMES: Mutex<Option<HashMap<String, Option<String>>>> = Mutex::new(None);
+    let key = exe.to_lowercase();
+    if let Ok(mut names) = NAMES.lock() {
+        if let Some(known) = names.get_or_insert_with(HashMap::new).get(&key) {
+            return known.clone();
+        }
+    }
+    let path = wide(exe);
+    let name = unsafe {
+        (|| -> Option<String> {
+            let size = GetFileVersionInfoSizeW(PCWSTR(path.as_ptr()), None);
+            if size == 0 {
+                return None;
+            }
+            let mut data = vec![0u8; size as usize];
+            GetFileVersionInfoW(PCWSTR(path.as_ptr()), None, size, data.as_mut_ptr().cast()).ok()?;
+            let query = |sub: &str| -> Option<(*const u8, u32)> {
+                let sub = wide(sub);
+                let mut found: *mut std::ffi::c_void = std::ptr::null_mut();
+                let mut length = 0u32;
+                VerQueryValueW(data.as_ptr().cast(), PCWSTR(sub.as_ptr()), &mut found, &mut length)
+                    .as_bool()
+                    .then_some((found as *const u8, length))
+                    .filter(|(found, length)| !found.is_null() && *length > 0)
+            };
+            // The file's first language and code page, then the usual US English ones.
+            let mut tables = Vec::new();
+            if let Some((found, length)) = query("\\VarFileInfo\\Translation") {
+                if length >= 4 {
+                    let pair = std::slice::from_raw_parts(found, 4);
+                    let (language, page) = (u16::from_le_bytes([pair[0], pair[1]]), u16::from_le_bytes([pair[2], pair[3]]));
+                    tables.push(format!("{language:04x}{page:04x}"));
+                }
+            }
+            tables.push("040904b0".into());
+            tables.push("040904e4".into());
+            for table in tables {
+                if let Some((found, length)) = query(&format!("\\StringFileInfo\\{table}\\FileDescription")) {
+                    let text = std::slice::from_raw_parts(found as *const u16, length as usize);
+                    let text = String::from_utf16_lossy(text).trim_end_matches('\0').trim().to_string();
+                    if !text.is_empty() {
+                        return Some(text);
+                    }
+                }
+            }
+            None
+        })()
+    };
+    if let Ok(mut names) = NAMES.lock() {
+        names.get_or_insert_with(HashMap::new).insert(key, name.clone());
+    }
+    name
+}

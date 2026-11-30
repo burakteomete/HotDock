@@ -187,6 +187,7 @@ header h1 { margin: 0; font-size: 19px; font-weight: 700; }
 /* Galeri */
 .pillbtn { min-height: 34px; padding: 0 14px; border-radius: 17px; border: 0; background: #2E2E34; font-size: 13px; font-weight: 600; }
 .pillbtn[aria-pressed="true"] { background: var(--blue-strong); color: var(--on-accent); }
+.pillbtn .pcount { font-weight: 500; opacity: .62; font-variant-numeric: tabular-nums; }
 .ggrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .gcard { background: #26262B; border-radius: 16px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .gcard.dim { opacity: .55; }

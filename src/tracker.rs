@@ -48,7 +48,16 @@ fn identify(window: HWND, pid: u32) -> Option<(String, Option<String>)> {
         (String::from_utf16_lossy(&buffer[..length as usize]), process_id)
     };
     // The window's own id wins; a packaged program's id covers windows that carry none.
-    let app_id = crate::appid::of_window(window).or(process_id);
+    let own_id = crate::appid::of_window(window);
+    // A helper's window that names an app Windows does not list (Steam's window belongs to
+    // `steamwebhelper.exe` and calls itself "Valve.Steam.Client"): it is the program that
+    // started the helper from its own folder (`steam.exe`), for its name, icon, pin and
+    // colours. Games started by Steam carry no id of their own and stay themselves.
+    let exe = match &own_id {
+        Some(id) if crate::appid::display_name(id).is_none() => crate::probe::host_program(pid, 3).unwrap_or(exe),
+        _ => exe,
+    };
+    let app_id = own_id.or(process_id);
     if let Ok(mut known) = KNOWN.lock() {
         known
             .get_or_insert_with(HashMap::new)

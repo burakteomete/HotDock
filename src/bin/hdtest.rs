@@ -1374,7 +1374,8 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
                         // The Gallery with the widgets' pictures.
                         sleep(400);
                         probe::capture([rect.left, rect.top, rect.right, rect.bottom], &run.folder.join("settings-gallery.bmp"));
-                        press(840.0, 98.0);
+                        // "Araçlar" / "Tools", the last category (its count beside it).
+                        press(935.0, 98.0);
                         press(394.0, 331.0);
                         let desktop_added = wait_until(3000, || desktop_shown(run) && current().last().map(String::as_str) == Some("desktop"));
                         sleep(300);
@@ -1566,24 +1567,43 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             let modes = [at(518.0, 136.0), at(574.0, 136.0), at(624.0, 136.0)];
             let middle = ((bar[0] + bar[2]) / 2, bar[3]);
             let inside = ((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+            // The docks on the other screens hide too, but each comes back only for the
+            // pointer on its own screen's edge.
+            let mirrors_before = mirror_windows();
+            let all_away = |rects: &[[i32; 4]]| !rects.is_empty() && rects.iter().all(|rect| rect[3] - rect[1] <= 4);
             click(modes[2].0, modes[2].1);
             let always_hid = wait_until(4000, || {
                 let now = probe::take();
                 hidden_now(&now) && now.dock_rect.is_some_and(|rect| now.work_area[3] == rect[3])
             });
+            let mirrors_hid = (!mirrors_before.is_empty()).then(|| wait_until(3000, || all_away(&mirror_windows()))).flatten();
             let gone = probe::take();
             unsafe {
                 let _ = SetCursorPos(middle.0, middle.1 - 1);
             }
             let came = wait_until(2000, || height(&probe::take()) == full);
             sleep(300);
+            let mirrors_stayed = all_away(&mirror_windows());
             if let Some(rect) = probe::take().dock_rect {
                 probe::capture([rect[0], rect[1] - 20, rect[2], rect[3]], &run.folder.join("hiding-revealed.bmp"));
             }
+            let mirror_came = mirrors_before.first().and_then(|other| {
+                unsafe {
+                    let _ = SetCursorPos((other[0] + other[2]) / 2, other[3] - 1);
+                }
+                wait_until(2000, || mirror_windows().iter().any(|rect| rect[3] - rect[1] == other[3] - other[1]))
+            });
             unsafe {
                 let _ = SetCursorPos(inside.0, inside.1);
             }
             let went_again = wait_until(3000, || hidden_now(&probe::take()));
+            let mirrors_went = (!mirrors_before.is_empty()).then(|| wait_until(3000, || all_away(&mirror_windows()))).flatten();
+            if !mirrors_before.is_empty() {
+                run.check("hiding", "the docks on the other screens did not hide with \"Hep\"", mirrors_hid.is_some());
+                run.check("hiding", "the pointer on the main screen's edge brought the other screens' docks back too", mirrors_stayed);
+                run.check("hiding", "the pointer on another screen's edge did not bring its dock back", mirror_came.is_some());
+                run.check("hiding", "the other screen's dock did not hide again after the pointer left", mirrors_went.is_some());
+            }
             // Smart, with a window over the bar: the pointer brings the bar up, and once it
             // left the bar goes again because the window is still there.
             click(modes[1].0, modes[1].1);
@@ -1616,7 +1636,8 @@ fn settings_window(run: &mut Run, dock_pid: Option<u32>, log_from: u64) {
             run.check("hiding", "the bar did not come back with \"Kapalı\" and the same work area", back.is_some());
             hiding = json!({
                 "was": hide_was, "hidAfterMs": always_hid, "hiddenRect": gone.dock_rect, "hiddenWorkArea": gone.work_area,
-                "cameAfterMs": came, "wentAgainAfterMs": went_again, "smartCameAfterMs": smart_came, "smartHidAfterMs": smart_hid, "backAfterMs": back
+                "cameAfterMs": came, "wentAgainAfterMs": went_again, "smartCameAfterMs": smart_came, "smartHidAfterMs": smart_hid, "backAfterMs": back,
+                "otherScreens": { "docks": mirrors_before.len(), "hidAfterMs": mirrors_hid, "stayedAway": mirrors_stayed, "cameAfterMs": mirror_came, "wentAfterMs": mirrors_went }
             });
         } else {
             run.errors.push(format!("hiding: not tried (hiding was {hide_was} before the test, or no dock)"));
@@ -2587,6 +2608,25 @@ fn groups(run: &mut Run, dock: [i32; 4]) {
             .collect()
     };
     let settings = || saved_prefs_root();
+    // Where an app comes onto the bar next to groups at an end of the apps (new apps, and
+    // apps taken out of a group): bars of apps (false) and groups (true), where it would
+    // go, the tiles before and after the apps, and where it must go.
+    let (no, yes) = (false, true);
+    let rules: [(&[bool], usize, (bool, bool), usize); 9] = [
+        (&[no, no, yes, yes], 4, (yes, yes), 2),
+        (&[no, no, yes, yes], 3, (yes, yes), 2),
+        (&[no, yes, no, yes], 2, (yes, yes), 2),
+        (&[yes, yes, no, no], 1, (yes, yes), 2),
+        (&[yes, no], 1, (yes, yes), 1),
+        (&[no, no, yes], 3, (yes, no), 3),
+        (&[no, yes], 2, (no, yes), 1),
+        (&[no, yes, no], 2, (yes, yes), 2),
+        (&[yes, no, no], 1, (no, yes), 1),
+    ];
+    for (bar, at, tiles, wanted) in rules {
+        let got = hotdock::apps::edge_place(bar, at, tiles);
+        run.check("groups", &format!("an app coming onto {bar:?} at {at} (tiles {tiles:?}) went to {got}, not {wanted}"), got == wanted);
+    }
     // The test's own window, closed just before, is off the dock first.
     wait_until(4000, || !shown_apps(run).iter().any(|cell| cell["name"] == json!("hdtest")));
     let before = sequence(run);
@@ -2684,6 +2724,58 @@ fn groups(run: &mut Run, dock: [i32; 4]) {
         scene["renamedAfterMs"] = json!(renamed);
         press_escape();
         wait_until(1000, || ours(run).is_some_and(|group| group["open"] == json!(false)));
+    }
+    // "Gruptan çıkar" (last in a member's menu, in the panel): the app comes back on the
+    // bar just after the group (where the group was, if that was its last app), or, in a
+    // row of groups at an end of the apps next to the tiles, on the near side of that row.
+    // Dragged onto the group and held, it goes back in; a group it emptied is gone.
+    if let Some(group) = ours(run) {
+        let members = group["apps"].as_array().map_or(0, Vec::len);
+        let emptied = members < 2;
+        let second = if emptied { first.clone() } else { second.clone().unwrap_or_else(|| first.clone()) };
+        let bar_before = sequence(run);
+        let tiles = edit_state(&run.folder)["tilesBesideApps"].clone();
+        let tiles = (tiles[0].as_bool().unwrap_or(false), tiles[1].as_bool().unwrap_or(false));
+        let group_item = format!("group:{}", group["name"].as_str().unwrap_or(""));
+        let expected = bar_before.iter().position(|item| *item == group_item).map(|at| {
+            let mut kinds: Vec<bool> = bar_before.iter().map(|item| item.starts_with("group:")).collect();
+            if emptied {
+                kinds.remove(at);
+                hotdock::apps::edge_place(&kinds, at, tiles)
+            } else {
+                hotdock::apps::edge_place(&kinds, at + 1, tiles)
+            }
+        });
+        let app_item = format!("app:{}", second["name"].as_str().unwrap_or(""));
+        click(x_of(&group), y);
+        wait_until(2000, || ours(run).is_some_and(|group| group["open"] == json!(true) && group["cells"].is_array()));
+        wait_until(300, || false);
+        let cell = ours(run).and_then(|group| group["cells"].as_array()?.iter().find(|cell| cell["name"] == second["name"]).cloned());
+        let (mut came_out, mut placed, mut back) = (None, None, None);
+        if let Some(rect) = cell.and_then(|cell| cell["rect"].as_array().cloned()) {
+            let number = |index: usize| rect.get(index).and_then(|value| value.as_i64()).unwrap_or(0) as i32;
+            right_click((number(0) + number(2)) / 2, (number(1) + number(3)) / 2);
+            wait_until(2000, || menu_rect().is_some());
+            wait_until(200, || false);
+            press_key(VK_UP);
+            wait_until(150, || false);
+            press_key(VK_RETURN);
+            came_out = wait_until(3000, || sequence(run).contains(&app_item));
+            wait_until(300, || false);
+            placed = sequence(run).iter().position(|item| *item == app_item);
+            // Back into the group (the panel closes as the drag starts).
+            let now = shown_apps(run);
+            if let (false, Some(app), Some(group)) = (emptied, now.iter().find(|cell| cell["kind"] == json!("app") && cell["name"] == second["name"]), ours(run)) {
+                drag_and_hold((x_of(app), y), (x_of(&group), y), 800);
+                back = wait_until(3000, || ours(run).is_some_and(|group| group["apps"] == json!([first["name"], second["name"]])));
+            }
+        }
+        let group_gone = emptied && ours(run).is_none();
+        run.check("groups", "\"Gruptan çıkar\" in the panel did not bring the app back on the bar", came_out.is_some());
+        run.check("groups", &format!("the app taken out of the group came back at {placed:?}, not {expected:?} (bar {bar_before:?}, tiles {tiles:?})"), placed.is_some() && placed == expected);
+        run.check("groups", "the app could not be dragged back into the group", emptied || back.is_some());
+        run.check("groups", "the group its last app left stayed on the bar", !emptied || group_gone);
+        scene["takenOut"] = json!({ "barBefore": bar_before, "tiles": [tiles.0, tiles.1], "emptied": emptied, "expected": expected, "placed": placed, "cameOutAfterMs": came_out, "backAfterMs": back });
     }
     // "Ungroup" (last in the group's menu): its apps go back where it was.
     if let Some(group) = ours(run) {
@@ -3326,6 +3418,26 @@ fn dock_editing(run: &mut Run, at: &dyn Fn(f32, f32) -> (i32, i32), shown: &[Str
             click(remove_x, remove_y);
         }
         result["removed"] = json!({ "separator": added_id, "addedAfterMs": added, "removedAfterMs": removed });
+    }
+    // Another program in front: the dock is no longer being edited (the user is elsewhere);
+    // the settings window in front again: it is.
+    let settings = unsafe { FindWindowW(w!("HotDockSettings"), None) }.ok();
+    if let (Some(settings), Some(other)) = (settings, open_test_window()) {
+        unsafe {
+            let _ = SetForegroundWindow(other);
+        }
+        let off = wait_until(2000, || edit_state(&run.folder)["editing"] == json!(false));
+        unsafe {
+            let _ = DestroyWindow(other);
+        }
+        pump();
+        unsafe {
+            let _ = SetForegroundWindow(settings);
+        }
+        let again = wait_until(2000, || edit_state(&run.folder)["editing"] == json!(true));
+        run.check(scene, "the dock stayed in editing with another program in front", off.is_some());
+        run.check(scene, "the dock was not being edited again with the settings window in front", again.is_some());
+        result["behind"] = json!({ "offAfterMs": off, "backAfterMs": again });
     }
     result
 }

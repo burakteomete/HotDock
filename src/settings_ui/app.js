@@ -574,11 +574,13 @@ ${w.note ? `<p class="muted" style="line-height: 1.5">${w.note}</p>` : ""}</sect
 
 // ---------------------------------------------------------------- Widget'lar · Galeri
 
+// Every card the Gallery has, "Yakında" ones too.
+const galleryItems = () => Object.entries(WIDGETS).filter(([, w]) => !w.fixed).map(([id, w]) => ({ id, cat: w.cat, name: w.name, short: w.short, p: w.previews[0], shot: w.shots && w.shots[0], soon: false }))
+  .concat(SOON.map((w) => ({ id: w.id, cat: w.cat, name: w.name, short: w.short, p: ["", w.width, "", "transparent", w.line1, w.line2, ""], soon: true })));
 function galleryCards() {
   const q = ui.query.trim().toLocaleLowerCase("tr");
   const list = onDock();
-  const all = Object.entries(WIDGETS).filter(([, w]) => !w.fixed).map(([id, w]) => ({ id, cat: w.cat, name: w.name, short: w.short, p: w.previews[0], shot: w.shots && w.shots[0], soon: false }))
-    .concat(SOON.map((w) => ({ id: w.id, cat: w.cat, name: w.name, short: w.short, p: ["", w.width, "", "transparent", w.line1, w.line2, ""], soon: true })));
+  const all = galleryItems();
   return all.filter((w) => (ui.cat === "all" || w.cat === ui.cat) && (!q || w.name.toLocaleLowerCase("tr").includes(q) || inEnglish(w.name).toLowerCase().includes(q))).map((w) => {
     const on = list.includes(w.id);
     const label = w.soon ? "Yakında" : on ? "Dock'ta" : "Ekle";
@@ -594,7 +596,11 @@ function drawGallery() {
   const cats = [["all", "Tümü"], ["media", "Medya"], ["system", "Sistem"], ["accounts", "Hesaplar"], ["tools", "Araçlar"]];
   return `<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px">
 <label style="flex: none"><span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Widget ara</span><input type="search" placeholder="Widget ara" value="${esc(ui.query)}" data-gallery-search style="width: 220px; font-size: 13px; background: #26262B; border: 1px solid #3A3A41; border-radius: 10px; padding: 9px 12px"></label>
-<div role="group" aria-label="Kategori" style="display: flex; flex-wrap: wrap; gap: 6px">${cats.map(([id, label]) => `<button class="pillbtn" data-cat="${id}" aria-pressed="${ui.cat === id}">${label}</button>`).join("")}</div></div>
+<div role="group" aria-label="Kategori" style="display: flex; flex-wrap: wrap; gap: 6px">${cats.map(([id, label]) => {
+    // How many cards the category has (what a click on it shows, before any search).
+    const count = galleryItems().filter((w) => id === "all" || w.cat === id).length;
+    return `<button class="pillbtn" data-cat="${id}" aria-pressed="${ui.cat === id}">${label} <span class="pcount">(${count})</span></button>`;
+  }).join("")}</div></div>
 <div class="ggrid" id="ggrid">${galleryCards()}</div>
 <p class="muted">Bu sayfa açıkken dock'taki widget'ları sürükleyerek sıralayabilir, köşelerindeki − ile kaldırabilirsin. Dock'a sağ tıklayıp "Dock'u düzenle" deyince de bu sayfa açılır.</p>`;
 }

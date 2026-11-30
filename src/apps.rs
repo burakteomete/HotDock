@@ -213,10 +213,13 @@ fn running_entry(window: &AppWindow) -> Entry {
             group: None,
         };
     }
-    let name = Path::new(&window.exe)
-        .file_stem()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    // The program's own description ("Steam"), as Windows shows it; else its file name.
+    let name = crate::appid::program_name(&window.exe).unwrap_or_else(|| {
+        Path::new(&window.exe)
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
     Entry {
         name,
         launch: window.exe.clone(),
@@ -230,10 +233,41 @@ fn running_entry(window: &AppWindow) -> Entry {
     }
 }
 
+/// Where an app comes onto the bar among the apps: `groups` says which of the apps there now
+/// are groups, `at` is where it would go, `tiles` whether a tile sits right before and
+/// right after the apps. Next to the tiles a row of groups at an end of the apps reads as
+/// part of the widgets, so an app that would land in it, or between it and the tiles,
+/// goes on its near side instead: before such a row at the right end, after it at the left.
+pub fn edge_place(groups: &[bool], at: usize, tiles: (bool, bool)) -> usize {
+    let len = groups.len();
+    let at = at.min(len);
+    // At the right end: only groups from here on, and a group just before.
+    if tiles.1 && groups[at..].iter().all(|group| *group) && at > 0 && groups[at - 1] {
+        let mut place = at;
+        while place > 0 && groups[place - 1] {
+            place -= 1;
+        }
+        // (All of them groups, with tiles on both sides: the left end decides below.)
+        if place > 0 || !tiles.0 {
+            return place;
+        }
+    }
+    // At the left end: only groups before here, and a group just after.
+    if tiles.0 && groups[..at].iter().all(|group| *group) && at < len && groups[at] {
+        let mut place = at;
+        while place < len && groups[place] {
+            place += 1;
+        }
+        return place;
+    }
+    at
+}
+
 /// The dock's apps: the pins, then the running apps that are not pinned, with the apps of a
 /// group gathered into one button for it; in the order the user dragged them into (`order`,
-/// by `Entry::key`), apps it has no place for at the end.
-pub fn entries(pins: &[Pin], windows: &[AppWindow], order: &[String], groups: &[Group]) -> Vec<Entry> {
+/// by `Entry::key`), apps it has no place for at the end (see `edge_place`; `tiles`: a tile
+/// right before and right after the apps).
+pub fn entries(pins: &[Pin], windows: &[AppWindow], order: &[String], groups: &[Group], tiles: (bool, bool)) -> Vec<Entry> {
     let mut entries: Vec<Entry> = pins
         .iter()
         .enumerate()
@@ -297,10 +331,8 @@ pub fn entries(pins: &[Pin], windows: &[AppWindow], order: &[String], groups: &[
         // next to the tiles that follow, the eye counts those groups with the widgets, and
         // a new app has no business between them.
         let placed = entries.iter().take_while(|entry| known(entry)).count();
-        let mut before_groups = placed;
-        while before_groups > 0 && entries[before_groups - 1].group.is_some() {
-            before_groups -= 1;
-        }
+        let kinds: Vec<bool> = entries[..placed].iter().map(|entry| entry.group.is_some()).collect();
+        let before_groups = edge_place(&kinds, placed, (false, tiles.1));
         if before_groups < placed && placed < entries.len() {
             let mut newcomers: Vec<Entry> = entries.drain(placed..).collect();
             let groups_at_end: Vec<Entry> = entries.drain(before_groups..).collect();

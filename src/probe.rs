@@ -76,28 +76,43 @@ pub fn webview_processes(of: u32) -> Vec<u32> {
 /// `steamwebhelper.exe` (in `Steam\bin\cef\…`), started by `Steam\steam.exe`; Explorer,
 /// which starts almost everything, never counts. File names, lower case.
 pub fn launchers(pid: u32, depth: usize) -> Vec<String> {
+    launcher_paths(pid, depth)
+        .into_iter()
+        .filter_map(|path| path.rsplit_once('\\').map(|(_, name)| name.to_lowercase()))
+        .collect()
+}
+
+/// The program that started `pid`'s program as a helper of its own (see `launchers`): the
+/// nearest such ancestor's full path, if it is another program.
+pub fn host_program(pid: u32, depth: usize) -> Option<String> {
+    let own = program_path(pid)?.to_lowercase();
+    launcher_paths(pid, depth).into_iter().find(|path| path.to_lowercase() != own)
+}
+
+/// The full paths of `launchers`, nearest first.
+fn launcher_paths(pid: u32, depth: usize) -> Vec<String> {
     let all = all_processes();
     let Some(program) = program_path(pid) else { return Vec::new() };
     let program = program.to_lowercase();
     let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()).to_lowercase();
-    let mut names = Vec::new();
+    let mut paths = Vec::new();
     let mut current = pid;
     for _ in 0..depth {
         let Some(&(_, parent, _)) = all.iter().find(|(id, _, _)| *id == current) else { break };
         if parent == 0 || parent == current {
             break;
         }
-        let Some(path) = program_path(parent) else { break };
-        let path = path.to_lowercase();
-        if let Some((folder, name)) = path.rsplit_once('\\') {
+        let Some(original) = program_path(parent) else { break };
+        let path = original.to_lowercase();
+        if let Some((folder, _)) = path.rsplit_once('\\') {
             let beside = program.starts_with(&format!("{folder}\\"));
             if beside && !folder.starts_with(&system) {
-                names.push(name.to_string());
+                paths.push(original);
             }
         }
         current = parent;
     }
-    names
+    paths
 }
 
 /// The full path of a process's program.
