@@ -18,20 +18,33 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Rust (stable)
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
       - name: The tag matches the version in Cargo.toml
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
           $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v$version" }
           if ("v$version" -ne $tag) { throw "The tag $tag does not match the version $version in Cargo.toml." }
           "TAG=$tag" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          # Publishing a draft makes its tag, and the tag starts this workflow once more.
+          $found = gh release view $tag --json isDraft 2>$null | ConvertFrom-Json
+          if ($found -and -not $found.isDraft) {
+            if ("${{ github.ref_type }}" -ne "tag") { throw "HotDock $tag is already published; raise the version in Cargo.toml for a new one." }
+            Write-Host "HotDock $tag is already published (publishing it made this tag): nothing to do."
+            "PUBLISHED=true" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          }
+          exit 0
+      - name: Rust (stable)
+        if: env.PUBLISHED != 'true'
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
       - name: Build
+        if: env.PUBLISHED != 'true'
         run: cargo build --release --locked --bin hotdock
       - name: Pack
+        if: env.PUBLISHED != 'true'
         shell: pwsh
         run: |
           $name = "HotDock-$env:TAG"
@@ -41,6 +54,7 @@ jobs:
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
       - name: Draft release
+        if: env.PUBLISHED != 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
