@@ -35,6 +35,10 @@ const EVERY: Duration = Duration::from_secs(180);
 const FILE_EVERY: Duration = Duration::from_secs(20);
 /// A click asks again at once, but not more often than this.
 const CLICK_GAP: Duration = Duration::from_secs(5);
+/// After Claude Code was opened from the tile, the sign-in file is looked at this often…
+const QUICK_EVERY: Duration = Duration::from_secs(1);
+/// …for this long (signing in again in the browser can take a while).
+const QUICK_FOR: Duration = Duration::from_secs(300);
 /// Answers larger than this are not read.
 const MOST: usize = 64 * 1024;
 
@@ -82,6 +86,8 @@ pub enum State {
 
 enum Work {
     Again,
+    /// Claude Code was just opened: watch its sign-in file closely for a while.
+    Watch,
     Stop,
 }
 
@@ -120,6 +126,14 @@ pub fn show_sample(dock: HWND, message: u32) {
     }));
 }
 
+/// For the test program: the tile as when the sign-in has run out, and nothing asked.
+pub fn show_expired(dock: HWND, message: u32) {
+    stop();
+    DOCK.store(dock.0 as isize, Ordering::SeqCst);
+    MESSAGE.store(message, Ordering::SeqCst);
+    set(State::Expired);
+}
+
 /// Stops following it (the tile was turned off, or HotDock is closing).
 pub fn stop() {
     if let Some(work) = WORK.lock().ok().and_then(|mut work| work.take()) {
@@ -144,6 +158,37 @@ pub fn again() {
     }
 }
 
+/// Opens Claude Code in a terminal, in the home folder, as typing `claude` there would;
+/// starting it renews its sign-in, and the tile follows as soon as the sign-in file
+/// changes. Nothing here reads or touches the sign-in itself. (A click on the tile while
+/// the sign-in has run out or is missing.)
+pub fn open_claude_code() {
+    if std::env::var_os("HOTDOCK_DUMP").is_some() {
+        // The test program clicks the tile; it must not start Claude Code for real.
+        log::info("Claude Code would open now (not under test).");
+    } else {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        let home = std::env::var_os("USERPROFILE").map(PathBuf::from).filter(|home| home.is_dir());
+        let mut command = std::process::Command::new(format!("{system}\\System32\\cmd.exe"));
+        command.raw_arg("/k claude").creation_flags(CREATE_NEW_CONSOLE);
+        if let Some(home) = home {
+            command.current_dir(home);
+        }
+        match command.spawn() {
+            Ok(_) => log::info("Claude Code opened to renew its sign-in."),
+            Err(error) => {
+                log::warn(&format!("Claude Code could not be opened: {error}"));
+                return;
+            }
+        }
+    }
+    if let Some(work) = WORK.lock().ok().and_then(|work| work.clone()) {
+        let _ = work.send(Work::Watch);
+    }
+}
+
 fn set(state: State) {
     let changed = STATE.lock().map(|mut kept| std::mem::replace(&mut *kept, state) != state).unwrap_or(false);
     let dock = DOCK.load(Ordering::SeqCst);
@@ -160,10 +205,13 @@ fn follow(work: Receiver<Work>) {
     let mut due = Some(Instant::now());
     let mut last_try: Option<Instant> = None;
     let mut waits = 0u32;
+    let mut quick_until: Option<Instant> = None;
     loop {
-        let wait = due.map_or(FILE_EVERY, |due| due.saturating_duration_since(Instant::now()).min(FILE_EVERY));
+        let every = if quick_until.is_some_and(|until| Instant::now() < until) { QUICK_EVERY } else { FILE_EVERY };
+        let wait = due.map_or(every, |due| due.saturating_duration_since(Instant::now()).min(every));
         match work.recv_timeout(wait) {
             Ok(Work::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+            Ok(Work::Watch) => quick_until = Some(Instant::now() + QUICK_FOR),
             Ok(Work::Again) => {
                 if last_try.is_none_or(|last| last.elapsed() >= CLICK_GAP) {
                     set(State::Connecting);
@@ -177,6 +225,7 @@ fn follow(work: Receiver<Work>) {
         if now_stamp != stamp {
             stamp = now_stamp;
             due = Some(Instant::now());
+            quick_until = None;
         }
         if due.is_some_and(|due| Instant::now() >= due) {
             last_try = Some(Instant::now());

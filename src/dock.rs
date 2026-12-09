@@ -193,11 +193,15 @@ static FIRST_RUN: AtomicBool = AtomicBool::new(false);
 static CLAUDE_FOR_TEST: AtomicBool = AtomicBool::new(false);
 /// `HOTDOCK_CLAUDE=sample`: made-up numbers, nothing asked (to check the tile's look).
 static CLAUDE_SAMPLE: AtomicBool = AtomicBool::new(false);
+/// `HOTDOCK_CLAUDE=expired`: the tile as when Claude Code's sign-in has run out, nothing asked.
+static CLAUDE_EXPIRED: AtomicBool = AtomicBool::new(false);
 
 /// Starts following the Claude usage (or, for the test program, shows the sample).
 fn start_claude(window: HWND) {
     if CLAUDE_SAMPLE.load(Ordering::SeqCst) {
         crate::claude::show_sample(window, MESSAGE_CLAUDE_CHANGED);
+    } else if CLAUDE_EXPIRED.load(Ordering::SeqCst) {
+        crate::claude::show_expired(window, MESSAGE_CLAUDE_CHANGED);
     } else {
         crate::claude::start(window, MESSAGE_CLAUDE_CHANGED);
     }
@@ -2277,6 +2281,10 @@ pub fn run() -> i32 {
             CLAUDE_FOR_TEST.store(true, Ordering::SeqCst);
             CLAUDE_SAMPLE.store(true, Ordering::SeqCst);
         }
+        Some(value) if value == "expired" => {
+            CLAUDE_FOR_TEST.store(true, Ordering::SeqCst);
+            CLAUDE_EXPIRED.store(true, Ordering::SeqCst);
+        }
         _ => {}
     }
     std::env::remove_var("HOTDOCK_CLAUDE");
@@ -2981,7 +2989,12 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
                 Some(Target::Clock) => toggle(Panel::Calendar),
                 Some(Target::Status) => toggle(Panel::QuickSettings),
                 Some(Target::Media) => media_click(x),
-                Some(Target::Claude) => crate::claude::again(),
+                // Run out or missing sign-in: open Claude Code, which renews it (the tile says
+                // "Open Claude Code"); otherwise ask again.
+                Some(Target::Claude) => match crate::claude::state() {
+                    crate::claude::State::Expired | crate::claude::State::SignedOut => crate::claude::open_claude_code(),
+                    _ => crate::claude::again(),
+                },
                 Some(Target::System) => launch("taskmgr.exe"),
                 // As Windows' own sliver does: Win+D shows the desktop, again brings the
                 // windows back.

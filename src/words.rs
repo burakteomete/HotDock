@@ -161,14 +161,18 @@ pub fn claude_resets(session: Option<String>, weekly: Option<String>) -> String 
 
 pub fn claude_expired() -> &'static str {
     if turkish() {
-        "Claude Code oturumunun süresi doldu; Claude Code'u açınca yenilenir"
+        "Claude Code oturumunun süresi doldu; tıklayınca Claude Code açılır ve oturumu yeniler"
     } else {
-        "Claude Code's sign-in has run out; opening Claude Code renews it"
+        "Claude Code's sign-in has run out; a click opens Claude Code, which renews it"
     }
 }
 
 pub fn claude_signed_out() -> &'static str {
-    if turkish() { "Bu bilgisayarda Claude Code'da oturum açık değil" } else { "Claude Code is not signed in on this computer" }
+    if turkish() {
+        "Bu bilgisayarda Claude Code'da oturum açık değil; tıklayınca Claude Code açılır"
+    } else {
+        "Claude Code is not signed in on this computer; a click opens Claude Code"
+    }
 }
 
 pub fn claude_offline() -> &'static str {

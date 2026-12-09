@@ -576,7 +576,7 @@ function drawWidgets() {
 <li>Repository access: <b>Public repositories</b> yeterli; başka izin gerekmez.</li>
 <li>Anahtarı buraya yapıştırıp Kaydet'e bas.</li></ol>
 <div class="d" style="margin: 0">Anahtar bu bilgisayarda Windows'un şifrelemesiyle saklanır; ayar dosyasına ve log'a yazılmaz.</div></div>` : "";
-  const facts = { claude: [["Hesap", { connected: "Bağlı · Claude Code", signedOut: "Claude Code'u aç", failed: "Bağlanamadı", waiting: S.claude ? "Bağlanıyor" : "Kapalı" }[F.claude] || "Kapalı"], ["Tıklayınca", "Hemen yeniden sorar"]],
+  const facts = { claude: [["Hesap", { connected: "Bağlı · Claude Code", signedOut: "Claude Code'u aç", failed: "Bağlanamadı", waiting: S.claude ? "Bağlanıyor" : "Kapalı" }[F.claude] || "Kapalı"], ["Tıklayınca", F.claude === "signedOut" ? "Claude Code'u açar, oturum yenilenir" : "Hemen yeniden sorar"]],
     system: [["Ekran kartı", F.gpu || "Bulunamadı"], ["Renk değişimi", "75 °C turuncu · 90 °C kırmızı"]], tray: [["Panelde satır başına", "5 simge"]], desktop: [["Klavye kısayolu", "Win+D"]], status: [["Fare tekerleği", "Sesi %2 değiştirir"]], clock: [["Saat biçimi", "Windows'un ayarı"]] }[ui.widget];
   const factRows = facts ? card(facts.map(([label, value]) => `<div class="r"><span class="t">${label}</span><span style="font-size: 13px; color: #A1A1A6">${esc(value)}</span></div>`).join("")) : "";
   return `<section aria-label="Widget listesi" class="wlist"><h2 class="h2" style="margin: 0 0 2px">Dock'ta, soldan sağa</h2>${rows}
@@ -1390,6 +1390,10 @@ const EN_WORDS = new Map([
 [
 "Hemen yeniden sorar",
 "Asks again at once"
+],
+[
+"Claude Code'u açar, oturum yenilenir",
+"Opens Claude Code, which renews the sign-in"
 ],
 [
 "Hepsi",
