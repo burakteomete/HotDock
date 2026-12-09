@@ -1,6 +1,6 @@
 [package]
 name = "hotdock"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "A personal dock for Windows that replaces the taskbar."
 license = "MIT"
