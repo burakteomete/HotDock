@@ -28,6 +28,7 @@ const DEFAULTS = {
   "dock.sepLeft": true, "dock.sepRight": true,
   "widgets.dock": ["sep:1", "media", "claude", "apps", "system", "sep:2", "tray", "status", "clock"],
   "widgets.media.colour": "white", "widgets.media.idle": "keep", "widgets.dragAlways": false,
+  "widgets.battery.colour": "blue", "widgets.battery.low": true, "widgets.battery.saver": true,
   claude: false,
 };
 const HOVER_DEFAULT = { on: true, open: 0, close: 1 };
@@ -479,6 +480,7 @@ const WIDGETS = {
     previews: [["Normal", 200, "C", "#D97757", "Oturum   4s 4dk", "▬▬▭▭▭▭", "%7"], ["Üstüne gelince", 240, "C", "#D97757", "Oturum   ▬▭▭▭   %7", "Haftalık  ▬▬▬▭   %41", ""]] },
   system: { shots: ["system", "system-wide"], cat: "system", name: "Sistem göstergeleri", expands: true, desc: "Ekran kartının sıcaklığı, işlemci ve bellek. Üstüne gelince çubuklar da görünür.", short: "Ekran kartı sıcaklığı, işlemci ve bellek.", expandHint: "CPU ve RAM çubuklarını gösterir.", note: "İşlemci sıcaklığı çekirdek sürücüsü gerektirdiği için yok. Tıklayınca Görev Yöneticisi açılır.",
     previews: [["Normal", 158, "41°", "#2C2C30", "CPU   4%", "RAM  56%", ""], ["Üstüne gelince", 216, "41°", "#2C2C30", "CPU  ▬▭▭▭▭   4%", "RAM ▬▬▬▭▭  56%", ""]] },
+  battery: { shots: ["battery"], cat: "system", name: "Pil", desc: "Pilin doluluğu, karonun içinde suyla. Prize takılıyken şimşek çıkar ve su dalgalanır; şarj olurken kabarcıklar yükselir.", short: "Pilin doluluğu; şarj olurken dalgalanır.", note: "Pilde çalışırken su durgun kalır, pil animasyona harcanmasın diye. Tıklayınca Windows'un güç ve pil ayarları açılır.", previews: [["Dock'ta", 46, "", "linear-gradient(180deg,#62B1E9,#1C76D9)", "", "78", ""]] },
   tray: { shots: ["tray"], cat: "system", name: "Tepsi", desc: "Bildirim alanındaki simgeler. Oka tıklayınca panel açılır.", short: "Bildirim alanındaki simgeler, oka tıklayınca.", note: "Simgeler Windows'un kendi tepsisiyle aynı kalır.", previews: [["Dock'ta", 60, "⌃", "transparent", "", "", ""]] },
   status: { shots: ["status"], cat: "system", name: "Ağ ve ses", desc: "Bağlantı ve ses düzeyi. Tıklayınca Windows'un hızlı ayarları açılır.", short: "Bağlantı ve ses; tekerlekle ses ayarı.", note: "", previews: [["Dock'ta", 88, "", "transparent", "▭   ◁))", "", ""]] },
   clock: { shots: ["clock"], cat: "system", name: "Tarih ve saat", desc: "Gün adı, tarih ve saat. Tıklayınca Windows'un takvimi açılır.", short: "Gün adı, tarih ve saat; tıklayınca takvim.", note: "", previews: [["Dock'ta", 160, "", "transparent", "CUMARTESİ", "28 Kas", "21:10"]] },
@@ -566,6 +568,11 @@ function drawWidgets() {
   const colours = [["white", "Beyaz", "#F5F5F7"], ["pink", "Pembe", "#EB6A7C"], ["blue", "Mavi", "#0A84FF"], ["green", "Yeşil", "#30D158"], ["orange", "Turuncu", "#FF9F0A"]];
   const media = ui.widget === "media" ? card(`<div class="r"><div class="t">İlerleme çizgisi rengi</div><div role="group" aria-label="İlerleme çizgisi rengi" style="display: flex; align-items: center; gap: 8px">${colours.map(([id, name, hex]) => `<button class="swatch-dot" data-set="widgets.media.colour" data-value='"${id}"' aria-label="${name}" aria-pressed="${S["widgets.media.colour"] === id}" style="background: ${hex}"></button>`).join("")}${customColour("widgets.media.colour", "custom", "widgets.media.colourCustom")}</div></div>` +
     `<div class="r"><div class="t">Hiçbir şey çalmıyorken<div class="d">Karo yerinde kalırsa uygulamalar kaymaz.</div></div><div class="seg" role="group">${[["keep", "Yerinde kalsın"], ["hide", "Gizlensin"]].map(([id, label]) => `<button data-set="widgets.media.idle" data-value='"${id}"' aria-pressed="${S["widgets.media.idle"] === id}">${label}</button>`).join("")}</div></div>`) : "";
+  const battery = ui.widget === "battery" ? card(`<div class="r"><div class="t">Renk</div><div class="seg" role="group" aria-label="Renk">${[["blue", "Mavi"], ["green", "Yeşil"]].map(([id, label]) => `<button data-set="widgets.battery.colour" data-value='"${id}"' aria-pressed="${S["widgets.battery.colour"] === id}">${label}</button>`).join("")}</div></div>` +
+    sw("widgets.battery.low", "Azalınca uyarsın", "Pilde çalışırken %20'de sarı, %10'da kırmızı olur.") +
+    sw("widgets.battery.saver", "Enerji tasarrufunda sarı", "Windows'un enerji tasarrufu açıkken su sarı olur, iPhone'daki Düşük Güç Modu gibi.")) : "";
+  const power = F.battery || {};
+  const powerNow = power.percent == null ? "Bu bilgisayarda pil yok" : `%${power.percent} · ${power.charging ? "şarj oluyor" : power.plugged ? "prize takılı" : "pilde"}${power.saver ? " · enerji tasarrufu" : ""}`;
   const gh = F.github || { state: "none", login: "", key: false };
   const ghStatus = { connected: ["#30D158", `Bağlı · @${esc(gh.login)}`], waiting: ["#FFB340", "Bağlanıyor…"], rejected: ["#FF453A", "Anahtar reddedildi; yenisini yapıştır"], failed: ["#FFB340", "GitHub'a ulaşılamadı; biraz sonra yeniden denenecek"], none: ["#8E8E93", "Bağlı değil"] }[gh.state] || ["#8E8E93", "Bağlı değil"];
   const github = ui.widget === "github" ? `<div class="card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px">
@@ -577,7 +584,7 @@ function drawWidgets() {
 <li>Anahtarı buraya yapıştırıp Kaydet'e bas.</li></ol>
 <div class="d" style="margin: 0">Anahtar bu bilgisayarda Windows'un şifrelemesiyle saklanır; ayar dosyasına ve log'a yazılmaz.</div></div>` : "";
   const facts = { claude: [["Hesap", { connected: "Bağlı · Claude Code", signedOut: "Claude Code'u aç", failed: "Bağlanamadı", waiting: S.claude ? "Bağlanıyor" : "Kapalı" }[F.claude] || "Kapalı"], ["Tıklayınca", F.claude === "signedOut" ? "Claude Code'u açar, oturum yenilenir" : "Hemen yeniden sorar"]],
-    system: [["Ekran kartı", F.gpu || "Bulunamadı"], ["Renk değişimi", "75 °C turuncu · 90 °C kırmızı"]], tray: [["Panelde satır başına", "5 simge"]], desktop: [["Klavye kısayolu", "Win+D"]], status: [["Fare tekerleği", "Sesi %2 değiştirir"]], clock: [["Saat biçimi", "Windows'un ayarı"]] }[ui.widget];
+    system: [["Ekran kartı", F.gpu || "Bulunamadı"], ["Renk değişimi", "75 °C turuncu · 90 °C kırmızı"]], tray: [["Panelde satır başına", "5 simge"]], desktop: [["Klavye kısayolu", "Win+D"]], battery: [["Şu an", powerNow], ["Renk değişimi", S["widgets.battery.low"] ? "%20 sarı · %10 kırmızı" : "Kapalı"]], status: [["Fare tekerleği", "Sesi %2 değiştirir"]], clock: [["Saat biçimi", "Windows'un ayarı"]] }[ui.widget];
   const factRows = facts ? card(facts.map(([label, value]) => `<div class="r"><span class="t">${label}</span><span style="font-size: 13px; color: #A1A1A6">${esc(value)}</span></div>`).join("")) : "";
   return `<section aria-label="Widget listesi" class="wlist"><h2 class="h2" style="margin: 0 0 2px">Dock'ta, soldan sağa</h2>${rows}
 <div style="display: flex; gap: 8px"><a href="#widgets-gallery" class="wadd" style="flex: 1"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M7 2v10M2 7h10"/></svg>Widget ekle</a>
@@ -588,7 +595,7 @@ ${card(sw("widgets.dragAlways", "Dock'ta her zaman sürüklensin", "Kapalıyken 
 <div style="display: flex; align-items: flex-start; gap: 16px"><div style="flex: 1; min-width: 0"><h2 style="margin: 0; font-size: 20px; font-weight: 700">${w.name}</h2><p style="margin: 6px 0 0; font-size: 13px; line-height: 1.5; color: #A1A1A6">${w.desc}</p></div>
 ${w.fixed ? "" : `<button class="btn" data-remove-widget="${ui.widget}" style="min-height: 38px; padding: 0 16px">${w.sep ? "Kaldır" : "Dock'tan kaldır"}</button>`}</div>
 <div class="wstage">${ui.widget === "apps" ? appsPreview() : w.sep ? separatorPreview() : w.shots ? w.shots.map((shot, i) => shotPreview(shot, w.shots.length === 1 ? "Dock'ta" : i === 0 ? "Normal" : "Üstüne gelince")).join("") : w.previews.map(preview).join("")}</div>
-${hover}${media}${github}${factRows}
+${hover}${media}${battery}${github}${factRows}
 ${w.note ? `<p class="muted" style="line-height: 1.5">${w.note}</p>` : ""}</section>`;
 }
 
