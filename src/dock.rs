@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -102,6 +103,8 @@ const MEDIA_AWAY_TIMER: usize = 19;
 /// While an app is dragged: how often the dock looks whether it has rested on another long
 /// enough to make a group.
 const DRAG_HOLD_TIMER: usize = 20;
+/// The battery is read again once a minute, besides whenever Windows says the power changed.
+const BATTERY_TIMER: usize = 21;
 const DRAG_HOLD_MS: u32 = 100;
 const MEDIA_AWAY_AFTER_MS: u32 = 1500;
 
@@ -276,6 +279,7 @@ fn open_tray(window: HWND, centre: i32) {
         let _ = GetWindowRect(window, &mut dock);
     }
     dismiss();
+    clear_windows_panels();
     crate::traypanel::show(tray::shown(crate::traypanel::icon_size(dpi)), dock.left + centre, dock.top, dpi);
     dump();
 }
@@ -649,7 +653,7 @@ pub fn set_pref(key: &str, value: serde_json::Value) {
     unsafe {
         SetTimer(Some(window), SAVE_TIMER, 500, None);
     }
-    if key.starts_with("dock.") || key == "themes.glass" || key.starts_with("themes.grain") || key.starts_with("widgets.media.") {
+    if key.starts_with("dock.") || key == "themes.glass" || key.starts_with("themes.grain") || key.starts_with("widgets.media.") || key.starts_with("widgets.battery.") {
         apply_look(window);
     }
     if key == "behaviour.hide" {
@@ -851,6 +855,9 @@ fn look() -> Look {
         if let Some(gap) = number("dock.tileGap") {
             look.tile_gap = gap.clamp(0.0, 16.0) as f32;
         }
+        look.battery_colour = u8::from(text("widgets.battery.colour") == Some("green"));
+        look.battery_low = switch("widgets.battery.low").unwrap_or(true);
+        look.battery_saver = switch("widgets.battery.saver").unwrap_or(true);
     });
     look
 }
@@ -1104,7 +1111,32 @@ fn widget_order() -> Vec<Widget> {
     if GITHUB_SAMPLE.load(Ordering::SeqCst) && !order.contains(&Widget::GitHub) {
         order.push(Widget::GitHub);
     }
+    // The test program's made-up battery shows whether the list has the tile or not.
+    if crate::battery::sampled() && !order.contains(&Widget::Battery) {
+        let at = order.iter().position(|widget| *widget == Widget::Tray).unwrap_or(order.len());
+        order.insert(at, Widget::Battery);
+    }
     order
+}
+
+/// Reads the battery and tells the tiles; logged when it starts or stops charging, the
+/// energy saver changes, or it passes a tenth.
+fn refresh_battery() {
+    let power = crate::battery::read();
+    let before = with_main(|ui| ui.battery()).unwrap_or_default();
+    if power == before {
+        return;
+    }
+    let _ = with_all(|ui| ui.set_battery(power));
+    let tenth = |power: &crate::battery::Power| power.percent.map(|percent| percent / 10);
+    if (power.plugged, power.charging, power.saver, tenth(&power)) != (before.plugged, before.charging, before.saver, tenth(&before)) {
+        let colour = with_main(|ui| ui.battery_colour()).unwrap_or("");
+        log::info(&format!(
+            "Battery: {:?}%, plugged in: {}, charging: {}, energy saver: {}; the water is {colour}.",
+            power.percent, power.plugged, power.charging, power.saver
+        ));
+    }
+    dump();
 }
 
 fn apply_widgets() {
@@ -1392,8 +1424,9 @@ fn remove_widget(widget: Widget) {
 /// Shows what belongs above the cell the pointer rests on: the windows of a running app,
 /// or the name of anything else.
 fn present(window: HWND, index: usize) {
-    // Not while a menu or the notification area's panel is up.
-    if crate::menu::is_shown() || crate::traypanel::is_shown() || grouppanel::is_shown() {
+    // Not while a menu or the notification area's panel is up. Nor while one of Windows'
+    // own panels is (Start, Search, …): it would be behind it (see `clear_windows_panels`).
+    if crate::menu::is_shown() || crate::traypanel::is_shown() || grouppanel::is_shown() || crate::panels::open().is_some() {
         return;
     }
     let found = with_ui(|ui| Some((ui.target(index)?.clone(), ui.cell_centre(index)?))).flatten();
@@ -1427,6 +1460,22 @@ fn present(window: HWND, index: usize) {
 fn dismiss() {
     crate::preview::hide();
     with_ui(|ui| ui.hide_tip());
+}
+
+/// Windows keeps its Start, Search, calendar and quick settings panels in a layer above
+/// every program's windows; only its own taskbar reaches over them. A HotDock menu or panel
+/// opened while one is up would be hidden behind it, so the panel goes first, as Escape
+/// closes it.
+fn clear_windows_panels() {
+    let Some(panel) = crate::panels::open() else { return };
+    press(&[VK_ESCAPE]);
+    let started = Instant::now();
+    // Not until it has quite gone (its fade takes about a third of a second): the menu can
+    // come up while it fades.
+    while crate::panels::open().is_some() && started.elapsed() < Duration::from_millis(150) {
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    log::info(&format!("{panel:?} was closed first, so that HotDock's menu or panel shows ({} ms).", started.elapsed().as_millis()));
 }
 
 const MENU_OPEN: usize = 1;
@@ -1577,6 +1626,7 @@ fn context_menu(window: HWND, target: Option<Target>, centre: Option<i32>) {
     if std::env::var_os("HOTDOCK_DUMP").is_some() {
         log_menu(&rows);
     }
+    clear_windows_panels();
     crate::menu::show(rows, anchor, dock.top, dpi_of(window));
 }
 
@@ -1793,6 +1843,7 @@ fn open_sources(now: &crate::media::Now, entries: &[Entry]) {
         let _ = GetWindowRect(window, &mut dock);
     }
     let anchor = with_ui(|ui| ui.media_sources_at()).flatten().map_or(dock.left, |x| dock.left + x);
+    clear_windows_panels();
     crate::menu::show(rows, anchor, dock.top, dpi_of(window));
     // While the list is up the arrow points down, as the notification area's does.
     with_ui(|ui| ui.sources_open(true));
@@ -1881,6 +1932,14 @@ fn dump() {
                 serde_json::json!({ "kind": "clock", "name": "Clock", "pinned": false, "windows": 0, "x": x, "day": face.day, "date": face.date, "time": face.time })
             }
             Target::Desktop => serde_json::json!({ "kind": "desktop", "name": "Desktop", "pinned": false, "windows": 0, "x": x }),
+            Target::Battery => {
+                let power = with_main(|ui| ui.battery()).unwrap_or_default();
+                serde_json::json!({
+                    "kind": "battery", "name": "Battery", "pinned": false, "windows": 0, "x": x,
+                    "percent": power.percent, "plugged": power.plugged, "charging": power.charging, "saver": power.saver,
+                    "colour": with_main(|ui| ui.battery_colour()).unwrap_or("")
+                })
+            }
             Target::Tray => {
                 let places = crate::traypanel::cells();
                 let icons: Vec<serde_json::Value> = tray::listed()
@@ -2349,6 +2408,7 @@ pub fn run() -> i32 {
             UI.with(|slot| *slot.borrow_mut() = Some(ui));
             // The network and the sound (COM is set up now, by the drawing).
             crate::status::start(window, MESSAGE_STATUS_CHANGED);
+            crate::status::take_sample();
             with_ui(|ui| ui.set_status(crate::status::network(), crate::status::sound()));
             if let Some(sample) = &media_sample {
                 let (title, artist) = sample.split_once('|').unwrap_or((sample.as_str(), ""));
@@ -2357,7 +2417,39 @@ pub fn run() -> i32 {
                 crate::media::start(window, MESSAGE_MEDIA_CHANGED);
             }
             crate::system::start(window, MESSAGE_SYSTEM_CHANGED);
+            let battery_sample = crate::battery::take_samples();
             PINS.with(|pins| *pins.borrow_mut() = load_pins());
+            // A computer with a battery whose widget list was never changed: the battery joins
+            // the dock, just before the notification area's arrow.
+            if !battery_sample && crate::battery::read().percent.is_some() && PREFS.with(|prefs| !prefs.borrow().contains_key("widgets.dock")) {
+                let mut ids: Vec<String> = widget_order().iter().map(|widget| widget.id()).collect();
+                let at = ids.iter().position(|id| id == "tray").unwrap_or(ids.len());
+                ids.insert(at, "battery".into());
+                PREFS.with(|prefs| {
+                    let mut prefs = prefs.borrow_mut();
+                    prefs.insert("widgets.dock".into(), serde_json::json!(ids));
+                    prefs.insert("widgets.sepModel".into(), serde_json::Value::Bool(true));
+                });
+                SAVE_PENDING.store(true, Ordering::SeqCst);
+                unsafe {
+                    SetTimer(Some(window), SAVE_TIMER, 500, None);
+                }
+                log::info("This computer has a battery: its tile joins the dock.");
+            }
+            with_ui(|ui| ui.set_battery(crate::battery::read()));
+            // Windows tells this window when the power changes: plugged in or not, the
+            // percentage, the energy saver.
+            {
+                use windows::Win32::System::Power::RegisterPowerSettingNotification;
+                use windows::Win32::System::SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_POWER_SAVING_STATUS};
+                use windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE;
+                for setting in [GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_POWER_SAVING_STATUS] {
+                    let _ = unsafe { RegisterPowerSettingNotification(windows::Win32::Foundation::HANDLE(window.0), &setting, DEVICE_NOTIFY_WINDOW_HANDLE) };
+                }
+                unsafe {
+                    SetTimer(Some(window), BATTERY_TIMER, 60_000, None);
+                }
+            }
             // Before the bar is first drawn, so that it comes up looking as set.
             apply_language();
             let look = look();
@@ -2763,6 +2855,18 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
             save_if_pending(window);
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == BATTERY_TIMER => {
+            refresh_battery();
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_POWERBROADCAST => {
+            // The test program's made-up battery moves to its next reading.
+            if crate::battery::sampled() && wparam.0 as u32 == windows::Win32::UI::WindowsAndMessaging::PBT_APMPOWERSTATUSCHANGE {
+                crate::battery::next_sample();
+            }
+            refresh_battery();
+            LRESULT(1)
+        }
         WM_TIMER if wparam.0 == PAINT_TIMER => {
             apply_paint();
             LRESULT(0)
@@ -3002,6 +3106,14 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
                     log::info("Show desktop (Win+D).");
                     press(&[VK_LWIN, VK_D]);
                 }
+                // Windows' power and battery settings (power and sleep without a battery).
+                Some(Target::Battery) => {
+                    let page = if crate::battery::read().percent.is_some() { "ms-settings:batterysaver" } else { "ms-settings:powersleep" };
+                    log::info(&format!("Battery: opening {page}."));
+                    if std::env::var_os("HOTDOCK_DUMP").is_none() {
+                        launch(page);
+                    }
+                }
                 // Without a key (or with one GitHub refused): where the key goes.
                 Some(Target::GitHub) => match crate::github::state() {
                     crate::github::State::NoKey | crate::github::State::Rejected => crate::settings_window::open("widgets-dock"),
@@ -3020,6 +3132,7 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
                     if let (Some((centre, icon)), true) = (found, GROUP_AT_PRESS.load(Ordering::SeqCst) != folder.id) {
                         let mut dock = RECT::default();
                         let _ = GetWindowRect(window, &mut dock);
+                        clear_windows_panels();
                         grouppanel::show(folder, dock.left + centre, dock.top, dpi_of(window), icon, false);
                     }
                 }

@@ -473,10 +473,13 @@ fn facts() -> serde_json::Value {
         crate::github::State::Failed(_) => ("failed", String::new()),
         crate::github::State::Waiting => (if crate::github::has_key() { "waiting" } else { "none" }, String::new()),
     };
+    let power = crate::battery::read();
+    let battery = serde_json::json!({ "percent": power.percent, "charging": power.charging, "plugged": power.plugged, "saver": power.saver });
     serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "screens": screens(), "apps": apps, "gpu": gpu, "claude": claude,
         "github": { "state": github, "login": login, "key": crate::github::has_key() },
         "startup": crate::startup::enabled(),
+        "battery": battery,
         "enabled": !crate::dock::stepped_aside(),
         "shortcuts": {
             "desktop": crate::startup::has_shortcut(crate::startup::Place::Desktop),

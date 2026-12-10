@@ -788,6 +788,54 @@ document.addEventListener("change", (event) => {
 // Anything else (app names, the GPU's name, codes) stays as it is.
 const EN_WORDS = new Map([
 [
+"Pil",
+"Battery"
+],
+[
+"Pilin doluluğu, karonun içinde suyla. Prize takılıyken şimşek çıkar ve su dalgalanır; şarj olurken kabarcıklar yükselir.",
+"How full the battery is, as water in the tile. Plugged in, a bolt shows and the water moves; while charging, bubbles rise."
+],
+[
+"Pilin doluluğu; şarj olurken dalgalanır.",
+"How full the battery is; it moves while charging."
+],
+[
+"Pilde çalışırken su durgun kalır, pil animasyona harcanmasın diye. Tıklayınca Windows'un güç ve pil ayarları açılır.",
+"On battery the water lies still, so as not to spend the battery on animation. A click opens Windows' power and battery settings."
+],
+[
+"Renk",
+"Colour"
+],
+[
+"Azalınca uyarsın",
+"Warn when low"
+],
+[
+"Pilde çalışırken %20'de sarı, %10'da kırmızı olur.",
+"On battery it turns yellow at 20% and red at 10%."
+],
+[
+"Enerji tasarrufunda sarı",
+"Yellow in energy saver"
+],
+[
+"Windows'un enerji tasarrufu açıkken su sarı olur, iPhone'daki Düşük Güç Modu gibi.",
+"While Windows' energy saver is on, the water turns yellow, like Low Power Mode on an iPhone."
+],
+[
+"Şu an",
+"Now"
+],
+[
+"Bu bilgisayarda pil yok",
+"This computer has no battery"
+],
+[
+"%20 sarı · %10 kırmızı",
+"Yellow at 20% · red at 10%"
+],
+[
 "+ Uygulama ekle",
 "+ Add app"
 ],
@@ -2110,6 +2158,9 @@ const EN_WORDS = new Map([
 ]);
 EN_WORDS.set("Ara", "Search");
 const EN_PATTERNS = [
+  [/^%(\d+) · şarj oluyor( · enerji tasarrufu)?$/, (m, p, e) => `${p}% · charging${e ? " · energy saver" : ""}`],
+  [/^%(\d+) · prize takılı( · enerji tasarrufu)?$/, (m, p, e) => `${p}% · plugged in${e ? " · energy saver" : ""}`],
+  [/^%(\d+) · pilde( · enerji tasarrufu)?$/, (m, p, e) => `${p}% · on battery${e ? " · energy saver" : ""}`],
   [/^Kurulu · sürüm (.*)$/, "Installed · version $1"],
   [/^Kurulu sürüm (.*)$/, "Installed version $1"],
   [/^Bu pencere başka bir kopyadan açıldı \(sürüm (.*)\)\. Kurarsan kurulu olanın yerine geçer\.$/, "This window comes from another copy (version $1). Installed, it takes the place of the installed one."],

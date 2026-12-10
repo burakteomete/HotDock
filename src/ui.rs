@@ -63,6 +63,21 @@ mod design {
     pub const DESKTOP_TILE: f32 = 16.0;
     pub const DESKTOP_LINE: f32 = 1.6;
     pub const DESKTOP_LINE_HEIGHT: f32 = 16.0;
+    /// The battery tile: square, water up to the charge. The waves rise and fall this much
+    /// (front, back), and travel one tile's width in these many milliseconds.
+    pub const BATTERY_WAVE: f32 = 1.3;
+    pub const BATTERY_BACK_WAVE: f32 = 1.6;
+    pub const BATTERY_WAVE_MS: u64 = 2600;
+    pub const BATTERY_BACK_WAVE_MS: u64 = 3600;
+    /// The bright line along the water's top.
+    pub const BATTERY_SHINE: f32 = 1.6;
+    /// The percentage and the lightning bolt beside it (while plugged in).
+    pub const BATTERY_FONT: f32 = 12.0;
+    pub const BATTERY_BOLT: f32 = 7.2;
+    pub const BATTERY_BOLT_GAP: f32 = 2.0;
+    /// Bubbles while it charges: how many, and how big (radius).
+    pub const BATTERY_BUBBLES: usize = 7;
+    pub const BATTERY_BUBBLE: f32 = 1.2;
     pub const TILE_GAP: f32 = 6.4;
     /// The arrow on it, measured on the earlier one: 16 by 10 pixels of ink at 125%, its
     /// strokes 2.5 pixels thick, a pixel below the middle.
@@ -187,6 +202,8 @@ const SEPARATOR_COLOUR: windows::UI::Color = windows::UI::Color { A: 0x50, R: 0x
 /// The plate drawn when Claude's own icon is not at hand.
 const CLAUDE_ORANGE: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xD9, G: 0x77, B: 0x57 };
 /// Quiet text, such as the Claude tile's notes and "GPU": as on the earlier tiles.
+/// Windows 11's sign for "no internet": a globe with a "no" sign (Segoe Fluent Icons).
+const NO_INTERNET: char = '\u{F384}';
 const SECONDARY_TEXT: windows::UI::Color = windows::UI::Color { A: 0xFF, R: 0xA6, G: 0xA6, B: 0xB0 };
 /// GitHub's own greens for a day with contributions, least to most, and an empty day.
 const GITHUB_GREENS: [windows::UI::Color; 4] = [
@@ -234,6 +251,12 @@ pub struct Look {
     pub attached: bool,
     /// The room between two tiles side by side (design units). Not beside separators.
     pub tile_gap: f32,
+    /// The battery's water: blue (0) or green (1).
+    pub battery_colour: u8,
+    /// The water turns yellow at 20% and red at 10% (on battery).
+    pub battery_low: bool,
+    /// The water turns yellow while Windows' energy saver is on.
+    pub battery_saver: bool,
 }
 
 impl Look {
@@ -276,7 +299,7 @@ pub fn window_height(dpi: u32, look: Look) -> i32 {
 
 impl Default for Look {
     fn default() -> Look {
-        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), dot_opacity: 0xFF, tint: (0x1C, 0x1C, 0x20), clear: false, grain: 0, media_line: (0xCC, 0xFF, 0xFF, 0xFF), media_idle_hide: false, motion: 0, size: 1, attached: true, tile_gap: design::TILE_GAP }
+        Look { glass: 0x80, tiles: 0x1F, corner: design::CORNER, dot: (0xFF, 0x9F, 0x0A), dot_opacity: 0xFF, tint: (0x1C, 0x1C, 0x20), clear: false, grain: 0, media_line: (0xCC, 0xFF, 0xFF, 0xFF), media_idle_hide: false, motion: 0, size: 1, attached: true, tile_gap: design::TILE_GAP, battery_colour: 0, battery_low: true, battery_saver: true }
     }
 }
 
@@ -347,6 +370,8 @@ pub enum Widget {
     Separator(u16),
     /// A narrow tile that shows the desktop (Win+D); not on the dock unless added.
     Desktop,
+    /// The battery: a square tile filled with water up to the charge.
+    Battery,
 }
 
 impl Widget {
@@ -375,6 +400,7 @@ impl Widget {
             "github" => Widget::GitHub,
             "apps" => Widget::Apps,
             "desktop" => Widget::Desktop,
+            "battery" => Widget::Battery,
             _ => Widget::Separator(id.strip_prefix("sep:")?.parse().ok()?),
         })
     }
@@ -391,6 +417,7 @@ impl Widget {
             Widget::GitHub => "github".into(),
             Widget::Apps => "apps".into(),
             Widget::Desktop => "desktop".into(),
+            Widget::Battery => "battery".into(),
             Widget::Separator(number) => format!("sep:{number}"),
         }
     }
@@ -448,6 +475,8 @@ pub enum Target {
     GitHub,
     /// Shows the desktop, or brings the windows back (Win+D).
     Desktop,
+    /// The battery; opens Windows' power and battery settings.
+    Battery,
 }
 
 /// The parts of the media tile a click can land on.
@@ -666,6 +695,8 @@ pub struct Ui {
     /// The machine's readings as last told, and the visual the system tile draws them into.
     system: Option<crate::system::Reading>,
     system_parts: Option<ContainerVisual>,
+    battery: crate::battery::Power,
+    battery_parts: Option<ContainerVisual>,
     /// The GitHub calendar as last told (`None`: the tile is not on the dock), the visual it
     /// is drawn into, and whether (and by how much) it is wide just now.
     github: Option<crate::github::State>,
@@ -757,6 +788,8 @@ impl Ui {
             claude_icon: None,
             system: None,
             system_parts: None,
+            battery: crate::battery::Power::default(),
+            battery_parts: None,
             github: None,
             github_parts: None,
             github_expanded: false,
@@ -1164,6 +1197,7 @@ impl Ui {
                 Widget::System => self.system_width(),
                 Widget::Tray => (design::TRAY_TILE * m.scale).round(),
                 Widget::Desktop => (design::DESKTOP_TILE * m.scale).round(),
+                Widget::Battery => self.tile_box().1,
                 Widget::Status => self.status_width(),
                 Widget::Clock => self.clock_width(&face)?,
                 Widget::GitHub => self.github_width(),
@@ -1368,7 +1402,7 @@ impl Ui {
                     }
                 }
                 // Drawn on their own, after the apps.
-                Target::Clock | Target::Tray | Target::Status | Target::Media | Target::Claude | Target::System | Target::GitHub | Target::Desktop => {}
+                Target::Clock | Target::Tray | Target::Status | Target::Media | Target::Claude | Target::System | Target::GitHub | Target::Desktop | Target::Battery => {}
                 // A group's tile lights up itself, in its own shape, instead of the app plate.
                 Target::App(entry) if entry.group.is_some() => {
                     let apps = entry.group.as_ref().map(|folder| folder.apps.clone()).unwrap_or_default();
@@ -1402,6 +1436,7 @@ impl Ui {
         self.media_buttons.clear();
         self.claude_parts = None;
         self.system_parts = None;
+        self.battery_parts = None;
         self.status_signs = None;
         self.tray_arrow = None;
         self.clock = None;
@@ -1454,6 +1489,10 @@ impl Ui {
                 Widget::Desktop => {
                     let (tile, plate) = self.desktop_tile(width)?;
                     (tile, plate, Target::Desktop, 0.0)
+                }
+                Widget::Battery => {
+                    let (tile, plate) = self.battery_tile(width)?;
+                    (tile, plate, Target::Battery, 0.0)
                 }
                 Widget::Tray => {
                     let (tile, plate) = self.tray_tile(width)?;
@@ -1778,6 +1817,211 @@ impl Ui {
         Ok((tile, plate))
     }
 
+    /// The battery as Windows last reported it.
+    pub fn battery(&self) -> crate::battery::Power {
+        self.battery
+    }
+
+    /// Tells the battery tile the latest reading.
+    pub fn set_battery(&mut self, power: crate::battery::Power) -> Result<()> {
+        if power == self.battery {
+            return Ok(());
+        }
+        self.battery = power;
+        self.draw_battery()
+    }
+
+    /// The battery tile: square; what is in it is drawn by `draw_battery`.
+    fn battery_tile(&mut self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
+        let (tile, plate) = self.tile(width)?;
+        let height = self.tile_box().1;
+        let parts = self.gfx.compositor.CreateContainerVisual()?;
+        parts.SetSize(v2(width, height))?;
+        let shape = self.gfx.rounded_geometry(width, height, self.tile_radius())?;
+        parts.SetClip(&self.gfx.compositor.CreateGeometricClipWithGeometry(&shape)?)?;
+        // Under the tile's edge line, over its plate.
+        tile.Children()?.InsertBelow(&parts, &plate)?;
+        self.battery_parts = Some(parts);
+        self.draw_battery()?;
+        Ok((tile, plate))
+    }
+
+    /// The colour the battery's water has now: which one, and its top and bottom.
+    /// Red at 10% and yellow at 20% on battery (if the warning is on), yellow while
+    /// Windows' energy saver is on (if that is on), otherwise the chosen blue or green.
+    pub fn battery_colour(&self) -> &'static str {
+        let power = &self.battery;
+        let level = power.percent.unwrap_or(100);
+        let low = self.look.battery_low && !power.plugged;
+        if low && level <= 10 {
+            "red"
+        } else if (low && level <= 20) || (self.look.battery_saver && power.saver) {
+            "yellow"
+        } else if self.look.battery_colour == 1 {
+            "green"
+        } else {
+            "blue"
+        }
+    }
+
+    /// Draws the water, its waves, the bubbles while it charges, and the percentage.
+    fn draw_battery(&mut self) -> Result<()> {
+        let Some(container) = self.battery_parts.clone() else { return Ok(()) };
+        let m = self.metrics;
+        let px = |units: f32| units * m.scale;
+        let (width, height) = (container.Size()?.X, self.tile_box().1);
+        let children = container.Children()?;
+        children.RemoveAll()?;
+        let compositor = &self.gfx.compositor;
+        let power = self.battery;
+        let Some(percent) = power.percent else {
+            // No battery: a quiet dash.
+            let text = self.gfx.text("—", crate::gfx::UI_FONT, px(design::BATTERY_FONT), 600, SECONDARY_TEXT)?;
+            let sprite = self.gfx.label(&text)?;
+            sprite.SetOffset(v3(((width - text.width) / 2.0).round(), cap_top(height / 2.0, px(design::BATTERY_FONT))))?;
+            children.InsertAtTop(&sprite)?;
+            return Ok(());
+        };
+        // Top and bottom of the water, and its waves behind (sampled from the earlier look:
+        // light at the surface, deeper below).
+        let (top, bottom, back): ((u8, u8, u8), (u8, u8, u8), (u8, u8, u8)) = match self.battery_colour() {
+            "red" => ((0xFF, 0x8A, 0x7E), (0xE0, 0x34, 0x2B), (0x8E, 0x1F, 0x19)),
+            "yellow" => ((0xFF, 0xE2, 0x7A), (0xF0, 0xB0, 0x00), (0x9C, 0x70, 0x00)),
+            "green" => ((0x74, 0xE0, 0x8F), (0x1F, 0xAE, 0x4E), (0x14, 0x6E, 0x33)),
+            _ => ((0x62, 0xB1, 0xE9), (0x1C, 0x76, 0xD9), (0x1B, 0x4E, 0x8C)),
+        };
+        let surface = (height * (1.0 - f32::from(percent) / 100.0)).round();
+        let (pixel_width, pixel_height) = (width.round().max(1.0) as usize, height.round().max(1.0) as usize);
+        // A wave travels a tile's width and repeats, so a strip two tiles wide that moves by
+        // one tile loops without a seam.
+        let strip = |amplitude: f32, lift: f32, phase: f32, body: &dyn Fn(f32, f32) -> (f32, f32, f32, f32)| -> Result<SpriteVisual> {
+            let strip_width = pixel_width * 2;
+            let mut pixels = vec![0u8; strip_width * pixel_height * 4];
+            for column in 0..strip_width {
+                let x = column as f32 + 0.5;
+                let turn = std::f32::consts::TAU * x / pixel_width as f32;
+                let edge = surface - lift + amplitude * (turn + phase).sin() + amplitude * 0.35 * (2.0 * turn + phase * 1.7).sin();
+                for row in 0..pixel_height {
+                    let y = row as f32 + 0.5;
+                    let cover = (y - edge + 0.5).clamp(0.0, 1.0);
+                    if cover <= 0.0 {
+                        continue;
+                    }
+                    let (r, g, b, a) = body(y, y - edge);
+                    let alpha = a * cover;
+                    let at = (row * strip_width + column) * 4;
+                    pixels[at] = (b * alpha * 255.0).round() as u8;
+                    pixels[at + 1] = (g * alpha * 255.0).round() as u8;
+                    pixels[at + 2] = (r * alpha * 255.0).round() as u8;
+                    pixels[at + 3] = (alpha * 255.0).round() as u8;
+                }
+            }
+            let sprite = compositor.CreateSpriteVisual()?;
+            sprite.SetSize(v2(strip_width as f32, pixel_height as f32))?;
+            sprite.SetBrush(&self.gfx.bitmap_brush(&pixels, strip_width as u32, pixel_height as u32)?)?;
+            Ok(sprite)
+        };
+        let unit = |value: u8| f32::from(value) / 255.0;
+        let mix = |a: u8, b: u8, t: f32| unit(a) + (unit(b) - unit(a)) * t;
+        let shine = px(design::BATTERY_SHINE);
+        let back_wave = strip(px(design::BATTERY_BACK_WAVE), px(1.4), 2.2, &|_, _| (unit(back.0), unit(back.1), unit(back.2), 0.6))?;
+        let front_wave = strip(px(design::BATTERY_WAVE), 0.0, 0.0, &|y, below| {
+            let t = ((y - surface) / (height - surface).max(1.0)).clamp(0.0, 1.0);
+            let (mut r, mut g, mut b) = (mix(top.0, bottom.0, t), mix(top.1, bottom.1, t), mix(top.2, bottom.2, t));
+            // A bright line along the surface.
+            if below < shine {
+                let light = 0.35 * (1.0 - below / shine).clamp(0.0, 1.0);
+                (r, g, b) = (r + (1.0 - r) * light, g + (1.0 - g) * light, b + (1.0 - b) * light);
+            }
+            (r, g, b, 1.0)
+        })?;
+        children.InsertAtTop(&back_wave)?;
+        children.InsertAtTop(&front_wave)?;
+        // The water moves while the computer is plugged in; on battery it lies still, so as
+        // not to spend the battery on it. Not at all without animations.
+        let moving = power.plugged && self.look.motion == 0;
+        let linear = compositor.CreateLinearEasingFunction()?;
+        if moving {
+            for (wave, from, to, period) in [(&front_wave, 0.0, -width, design::BATTERY_WAVE_MS), (&back_wave, -width, 0.0, design::BATTERY_BACK_WAVE_MS)] {
+                let travel = compositor.CreateVector3KeyFrameAnimation()?;
+                travel.InsertKeyFrameWithEasingFunction(0.0, v3(from, 0.0), &linear)?;
+                travel.InsertKeyFrameWithEasingFunction(1.0, v3(to, 0.0), &linear)?;
+                travel.SetDuration(Duration::from_millis(period).into())?;
+                travel.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                wave.StartAnimation(&HSTRING::from("Offset"), &travel)?;
+            }
+        } else {
+            back_wave.SetOffset(v3(-width * 0.37, 0.0))?;
+        }
+        // Bubbles rise from the bottom to the surface while it charges.
+        if moving && power.charging && surface < height - px(8.0) {
+            let radius = px(design::BATTERY_BUBBLE);
+            for bubble in 0..design::BATTERY_BUBBLES {
+                // Spread across the tile, each its own size, speed and moment.
+                let share = (bubble as f32 * 0.618_034).fract();
+                let size = radius * (0.7 + 0.6 * ((bubble * 7 % 5) as f32 / 4.0));
+                let x = (width * (0.14 + 0.72 * share)).round();
+                let dot = compositor.CreateShapeVisual()?;
+                dot.SetSize(v2(size * 2.0, size * 2.0))?;
+                let geometry = compositor.CreateEllipseGeometry()?;
+                geometry.SetCenter(v2(size, size))?;
+                geometry.SetRadius(v2(size, size))?;
+                let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
+                shape.SetFillBrush(&compositor.CreateColorBrushWithColor(color(0xD0, 0xFF, 0xFF, 0xFF))?)?;
+                dot.Shapes()?.Append(&shape)?;
+                dot.SetOpacity(0.0)?;
+                let (start, end) = (height + size, surface + px(2.0));
+                let rise = compositor.CreateVector3KeyFrameAnimation()?;
+                rise.InsertKeyFrameWithEasingFunction(0.0, v3(x - size, start - size), &linear)?;
+                rise.InsertKeyFrameWithEasingFunction(1.0, v3(x - size + px(1.5) * (share - 0.5), end - size), &linear)?;
+                let seconds = 1.9 + 1.4 * ((bubble * 3 % 7) as f32 / 6.0);
+                let duration = Duration::from_secs_f32(seconds * (height - surface).max(px(10.0)) / height);
+                rise.SetDuration(duration.into())?;
+                rise.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                rise.SetDelayTime(Duration::from_secs_f32(share * 2.2).into())?;
+                let fade = compositor.CreateScalarKeyFrameAnimation()?;
+                let strength = 0.45 + 0.4 * ((bubble * 5 % 3) as f32 / 2.0);
+                fade.InsertKeyFrame(0.0, 0.0)?;
+                fade.InsertKeyFrame(0.15, strength)?;
+                fade.InsertKeyFrame(0.8, strength)?;
+                fade.InsertKeyFrame(1.0, 0.0)?;
+                fade.SetDuration(duration.into())?;
+                fade.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                fade.SetDelayTime(Duration::from_secs_f32(share * 2.2).into())?;
+                dot.StartAnimation(&HSTRING::from("Offset"), &rise)?;
+                dot.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
+                children.InsertAtTop(&dot)?;
+            }
+        }
+        // The percentage, with a bolt before it while plugged in; dark on yellow water,
+        // white elsewhere, with a soft shadow.
+        let size = px(design::BATTERY_FONT);
+        let over_water = surface < height / 2.0;
+        let ink = if over_water && self.battery_colour() == "yellow" { color(0xFF, 0x1C, 0x1C, 0x1E) } else { color(0xFF, 0xFF, 0xFF, 0xFF) };
+        let number = self.gfx.text(&percent.to_string(), crate::gfx::UI_FONT, size, 700, ink)?;
+        let bolt = if power.plugged { Some(self.gfx.bolt(px(design::BATTERY_BOLT), ink)?) } else { None };
+        let gap = px(design::BATTERY_BOLT_GAP);
+        let whole = number.width + bolt.as_ref().map_or(0.0, |bolt| bolt.Size().map_or(0.0, |size| size.X) + gap);
+        let mut left = ((width - whole) / 2.0).round();
+        let middle = height / 2.0;
+        if let Some(bolt) = &bolt {
+            let size = bolt.Size()?;
+            bolt.SetOffset(v3(left, (middle - size.Y / 2.0).round()))?;
+            children.InsertAtTop(bolt)?;
+            left += size.X + gap;
+        }
+        if ink.R == 0xFF {
+            let shade = self.gfx.text(&percent.to_string(), crate::gfx::UI_FONT, size, 700, color(0x40, 0x00, 0x00, 0x00))?;
+            let sprite = self.gfx.label(&shade)?;
+            sprite.SetOffset(v3(left, cap_top(middle, size) + px(0.6).max(1.0)))?;
+            children.InsertAtTop(&sprite)?;
+        }
+        let sprite = self.gfx.label(&number)?;
+        sprite.SetOffset(v3(left, cap_top(middle, size)))?;
+        children.InsertAtTop(&sprite)?;
+        Ok(())
+    }
+
     /// The notification area's tile: an upward arrow.
     fn tray_tile(&mut self, width: f32) -> Result<(ContainerVisual, ShapeVisual)> {
         let px = |units: f32| units * self.metrics.scale;
@@ -1863,15 +2107,16 @@ impl Ui {
     }
 
     /// The signs Windows itself uses (Segoe Fluent Icons): which, and how strong (faint when
-    /// there is no internet, or nothing to play through).
+    /// there is nothing to play through). Without internet, connected or not, Windows 11's
+    /// own sign for it: a globe with a "no" sign (F384), as its taskbar shows.
     fn status_signs(&self) -> Vec<(f32, char, f32)> {
         use crate::status::Network;
         let faint = 0.5;
         let mut signs = Vec::new();
         match &self.status.0 {
-            Network::None => signs.push((0.0, '\u{E774}', faint)),
+            Network::None | Network::Wired { internet: false, .. } | Network::Wireless { internet: false, .. } => signs.push((0.0, NO_INTERNET, 1.0)),
             // Drawn by hand (see `gfx.wired_glyph`); this code stands for it.
-            Network::Wired { internet, .. } => signs.push((0.0, WIRED, if *internet { 1.0 } else { faint })),
+            Network::Wired { .. } => signs.push((0.0, WIRED, 1.0)),
             Network::Wireless { bars, internet, .. } => {
                 // The full fan faintly, the bars there are over it.
                 signs.push((0.0, '\u{E701}', 0.3));
@@ -3436,6 +3681,7 @@ impl Ui {
             Target::App(entry) => entry.name.clone(),
             Target::Tray => words::show_hidden_icons().to_owned(),
             Target::Desktop => words::show_desktop().to_owned(),
+            Target::Battery => words::battery(&self.battery),
             Target::Status => self.status_words(),
             Target::Media => match &self.media {
                 Some(now) if !now.artist.is_empty() => format!("{} — {}", now.title, now.artist),

@@ -9,6 +9,7 @@ pub mod appid;
 pub mod claude;
 pub mod clock;
 pub mod apps;
+pub mod battery;
 pub mod dock;
 pub mod gfx;
 pub mod github;

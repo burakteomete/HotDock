@@ -8,7 +8,7 @@ static FLAME: &[u8] = include_bytes!("../assets/settings/flame.png");
 
 /// Pictures of the widgets as the dock draws them (taken by the test program, at 125%), for
 /// the Gallery and the Widgets page: each as it is, and widened where it widens.
-static WIDGET_PICTURES: [(&str, &[u8]); 11] = [
+static WIDGET_PICTURES: [(&str, &[u8]); 12] = [
     ("media", include_bytes!("../assets/settings/widgets/media.png")),
     ("media-wide", include_bytes!("../assets/settings/widgets/media-wide.png")),
     ("claude", include_bytes!("../assets/settings/widgets/claude.png")),
@@ -20,6 +20,7 @@ static WIDGET_PICTURES: [(&str, &[u8]); 11] = [
     ("tray", include_bytes!("../assets/settings/widgets/tray.png")),
     ("status", include_bytes!("../assets/settings/widgets/status.png")),
     ("clock", include_bytes!("../assets/settings/widgets/clock.png")),
+    ("battery", include_bytes!("../assets/settings/widgets/battery.png")),
 ];
 
 /// The file at `path` (relative to the pages' address) and its type.

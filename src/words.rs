@@ -320,3 +320,35 @@ pub fn app_count(count: usize) -> String {
 pub fn show_desktop() -> &'static str {
     if turkish() { "Masaüstünü göster" } else { "Show desktop" }
 }
+
+/// The battery tile's label: how full, whether it charges or how long it lasts, and the
+/// energy saver.
+pub fn battery(power: &crate::battery::Power) -> String {
+    let Some(percent) = power.percent else {
+        return if turkish() { "Bu bilgisayarda pil yok".into() } else { "This computer has no battery".into() };
+    };
+    let mut text = if turkish() { format!("Pil %{percent}") } else { format!("Battery {percent}%") };
+    let state = if power.charging {
+        Some(if turkish() { "şarj oluyor".to_owned() } else { "charging".to_owned() })
+    } else if power.plugged {
+        Some(if turkish() { "prize takılı".to_owned() } else { "plugged in".to_owned() })
+    } else {
+        power.minutes_left.filter(|minutes| *minutes > 0).map(|minutes| {
+            let (hours, minutes) = (minutes / 60, minutes % 60);
+            match (turkish(), hours) {
+                (true, 0) => format!("yaklaşık {minutes} dk kaldı"),
+                (true, _) => format!("yaklaşık {hours} sa {minutes} dk kaldı"),
+                (false, 0) => format!("about {minutes} min left"),
+                (false, _) => format!("about {hours} h {minutes} min left"),
+            }
+        })
+    };
+    if let Some(state) = state {
+        text.push_str("  ·  ");
+        text.push_str(&state);
+    }
+    if power.saver {
+        text.push_str(if turkish() { "  ·  enerji tasarrufu açık" } else { "  ·  energy saver on" });
+    }
+    text
+}

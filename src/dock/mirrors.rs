@@ -212,6 +212,7 @@ fn create(monitor: HMONITOR, screen: RECT) -> Option<Mirror> {
         let _ = ui.set_media(crate::media::now());
         let _ = ui.set_media_away(away);
         let _ = ui.set_system(crate::system::reading());
+        let _ = ui.set_battery(crate::battery::read());
         if claude_on() {
             let _ = ui.set_claude(Some(crate::claude::state()));
         }
@@ -454,6 +455,7 @@ pub(super) fn dump(path: &std::path::Path) {
                     Target::Clock => "clock",
                     Target::Tray => "tray",
                     Target::Desktop => "desktop",
+                    Target::Battery => "battery",
                     Target::Status => "status",
                     Target::Media => "media",
                     Target::Claude => "claude",

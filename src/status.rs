@@ -184,8 +184,23 @@ pub fn acknowledge() {
     }
 }
 
+/// `HOTDOCK_NETWORK=offline`: the test program's way to see the tile without internet (a
+/// cable in, nothing beyond it), whatever the connection really is.
+static OFFLINE_SAMPLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Reads `HOTDOCK_NETWORK` (and takes it out of the environment).
+pub fn take_sample() {
+    if std::env::var_os("HOTDOCK_NETWORK").is_some_and(|value| value == "offline") {
+        OFFLINE_SAMPLE.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    std::env::remove_var("HOTDOCK_NETWORK");
+}
+
 /// The connection Windows uses to reach the internet, as it is now.
 pub fn network() -> Network {
+    if OFFLINE_SAMPLE.load(std::sync::atomic::Ordering::SeqCst) {
+        return Network::Wired { internet: false, name: "Ethernet".into() };
+    }
     let Ok(profile) = NetworkInformation::GetInternetConnectionProfile() else { return Network::None };
     let internet = profile
         .GetNetworkConnectivityLevel()

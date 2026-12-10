@@ -326,6 +326,47 @@ impl Gfx {
         Ok(sprite)
     }
 
+    /// A filled lightning bolt `height` pixels tall (the charging sign), smoothed by drawing
+    /// each pixel from sixteen samples.
+    pub fn bolt(&self, height: f32, fill: Color) -> Result<SpriteVisual> {
+        // The outline in a box 10 wide and 14 high.
+        const POINTS: [(f32, f32); 6] = [(6.4, 0.0), (0.6, 8.0), (4.7, 8.0), (3.5, 14.0), (9.4, 5.6), (5.3, 5.6)];
+        let unit = height / 14.0;
+        let (width, tall) = ((10.0 * unit).ceil() as usize, height.ceil() as usize);
+        let inside = |x: f32, y: f32| {
+            let mut odd = false;
+            for at in 0..POINTS.len() {
+                let (a, b) = (POINTS[at], POINTS[(at + POINTS.len() - 1) % POINTS.len()]);
+                if (a.1 > y) != (b.1 > y) && x < (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0 {
+                    odd = !odd;
+                }
+            }
+            odd
+        };
+        let mut pixels = vec![0u8; width * tall * 4];
+        for row in 0..tall {
+            for column in 0..width {
+                let mut hits = 0;
+                for sample in 0..16 {
+                    let (sx, sy) = ((sample % 4) as f32 + 0.5, (sample / 4) as f32 + 0.5);
+                    if inside((column as f32 + sx / 4.0) / unit, (row as f32 + sy / 4.0) / unit) {
+                        hits += 1;
+                    }
+                }
+                let alpha = f32::from(fill.A) / 255.0 * hits as f32 / 16.0;
+                let at = (row * width + column) * 4;
+                pixels[at] = (f32::from(fill.B) * alpha).round() as u8;
+                pixels[at + 1] = (f32::from(fill.G) * alpha).round() as u8;
+                pixels[at + 2] = (f32::from(fill.R) * alpha).round() as u8;
+                pixels[at + 3] = (alpha * 255.0).round() as u8;
+            }
+        }
+        let sprite = self.compositor.CreateSpriteVisual()?;
+        sprite.SetSize(v2(width as f32, tall as f32))?;
+        sprite.SetBrush(&self.bitmap_brush(&pixels, width as u32, tall as u32)?)?;
+        Ok(sprite)
+    }
+
     /// A picture (premultiplied BGRA pixels, `size` square) as a visual of that size.
     pub fn picture(&self, pixels: &[u8], size: u32) -> Result<SpriteVisual> {
         let sprite = self.compositor.CreateSpriteVisual()?;
