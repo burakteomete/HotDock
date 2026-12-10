@@ -261,6 +261,7 @@ pub fn show(rows: Vec<Row>, anchor_x: i32, dock_top: i32, dpi: u32) {
         unsafe {
             let _ = SetForegroundWindow(popup);
         }
+        crate::outside::watch_if_behind(popup);
     }
 }
 
@@ -285,6 +286,7 @@ fn release(state: &mut State) {
         let _ = root.Children().and_then(|children| children.RemoveAll());
     }
     if state.popup != 0 {
+        crate::outside::stop(HWND(state.popup as _));
         crate::shadow::hide(HWND(state.popup as _));
         unsafe {
             let _ = ShowWindow(HWND(state.popup as _), SW_HIDE);
@@ -365,6 +367,13 @@ unsafe extern "system" fn window_proc(popup: HWND, message: u32, wparam: WPARAM,
         // Another window came to the front: a click elsewhere, Alt+Tab, anything.
         WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
             hide();
+            LRESULT(0)
+        }
+        // Not in front (see `crate::outside`): a click elsewhere closes it all the same.
+        windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == crate::outside::TIMER => {
+            if crate::outside::clicked_outside(popup) {
+                hide();
+            }
             LRESULT(0)
         }
         WM_KEYDOWN => {

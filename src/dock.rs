@@ -279,8 +279,9 @@ fn open_tray(window: HWND, centre: i32) {
         let _ = GetWindowRect(window, &mut dock);
     }
     dismiss();
-    clear_windows_panels();
+    let panel = crate::panels::open();
     crate::traypanel::show(tray::shown(crate::traypanel::icon_size(dpi)), dock.left + centre, dock.top, dpi);
+    make_way(panel);
     dump();
 }
 
@@ -1463,19 +1464,32 @@ fn dismiss() {
 }
 
 /// Windows keeps its Start, Search, calendar and quick settings panels in a layer above
-/// every program's windows; only its own taskbar reaches over them. A HotDock menu or panel
-/// opened while one is up would be hidden behind it, so the panel goes first, as Escape
-/// closes it.
-fn clear_windows_panels() {
-    let Some(panel) = crate::panels::open() else { return };
-    press(&[VK_ESCAPE]);
+/// every program's windows; only its own taskbar reaches over them (Windows lets no other
+/// program do that without special rights). A HotDock menu or panel that just opened while
+/// one of them (`panel`, as it was before) was up would stay behind it. Coming to the front
+/// closes such a panel by itself; if Windows did not let it come forward, the panel is
+/// closed as Escape closes it. (The popup then closes on a click elsewhere by itself, see
+/// `crate::outside`.)
+fn make_way(panel: Option<crate::panels::Panel>) {
+    let Some(panel) = panel else { return };
     let started = Instant::now();
-    // Not until it has quite gone (its fade takes about a third of a second): the menu can
-    // come up while it fades.
     while crate::panels::open().is_some() && started.elapsed() < Duration::from_millis(150) {
         std::thread::sleep(Duration::from_millis(15));
     }
-    log::info(&format!("{panel:?} was closed first, so that HotDock's menu or panel shows ({} ms).", started.elapsed().as_millis()));
+    let ours = unsafe {
+        let mut process = 0u32;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process));
+        process == windows::Win32::System::Threading::GetCurrentProcessId()
+    };
+    let how = if crate::panels::open().is_none() {
+        "went by itself"
+    } else if ours {
+        "is going by itself"
+    } else {
+        press(&[VK_ESCAPE]);
+        "was closed with Escape"
+    };
+    log::info(&format!("{panel:?} was open under a HotDock popup and {how} ({} ms).", started.elapsed().as_millis()));
 }
 
 const MENU_OPEN: usize = 1;
@@ -1626,8 +1640,9 @@ fn context_menu(window: HWND, target: Option<Target>, centre: Option<i32>) {
     if std::env::var_os("HOTDOCK_DUMP").is_some() {
         log_menu(&rows);
     }
-    clear_windows_panels();
+    let panel = crate::panels::open();
     crate::menu::show(rows, anchor, dock.top, dpi_of(window));
+    make_way(panel);
 }
 
 /// For the test program: how many entries a menu has, and which is last (it chooses by place).
@@ -1843,8 +1858,9 @@ fn open_sources(now: &crate::media::Now, entries: &[Entry]) {
         let _ = GetWindowRect(window, &mut dock);
     }
     let anchor = with_ui(|ui| ui.media_sources_at()).flatten().map_or(dock.left, |x| dock.left + x);
-    clear_windows_panels();
+    let panel = crate::panels::open();
     crate::menu::show(rows, anchor, dock.top, dpi_of(window));
+    make_way(panel);
     // While the list is up the arrow points down, as the notification area's does.
     with_ui(|ui| ui.sources_open(true));
 }
@@ -3132,8 +3148,9 @@ unsafe fn dock_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
                     if let (Some((centre, icon)), true) = (found, GROUP_AT_PRESS.load(Ordering::SeqCst) != folder.id) {
                         let mut dock = RECT::default();
                         let _ = GetWindowRect(window, &mut dock);
-                        clear_windows_panels();
+                        let panel = crate::panels::open();
                         grouppanel::show(folder, dock.left + centre, dock.top, dpi_of(window), icon, false);
+                        make_way(panel);
                     }
                 }
                 Some(Target::App(entry)) => {

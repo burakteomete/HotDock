@@ -252,6 +252,7 @@ pub fn show(icons: Vec<Shown>, anchor_x: i32, dock_top: i32, dpi: u32) {
         unsafe {
             let _ = SetForegroundWindow(popup);
         }
+        crate::outside::watch_if_behind(popup);
     }
 }
 
@@ -318,6 +319,7 @@ fn release(state: &mut State) {
     }
     if state.popup != 0 {
         let popup = HWND(state.popup as _);
+        crate::outside::stop(popup);
         crate::shadow::hide(popup);
         unsafe {
             let _ = KillTimer(Some(popup), TIP_TIMER);
@@ -388,6 +390,13 @@ fn menu_up(front: HWND, owner: u32) -> bool {
 
 unsafe extern "system" fn window_proc(popup: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
+        // Not in front (see `crate::outside`): a click elsewhere closes it all the same.
+        WM_TIMER if wparam.0 == crate::outside::TIMER => {
+            if crate::outside::clicked_outside(popup) {
+                hide();
+            }
+            LRESULT(0)
+        }
         // Another window came to the front: a click elsewhere closes the panel; an icon's
         // own menu does not (it is watched until it goes).
         WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {

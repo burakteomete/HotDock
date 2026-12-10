@@ -350,6 +350,7 @@ pub(super) fn show(folder: apps::Folder, anchor_x: i32, dock_top: i32, dpi: u32,
         unsafe {
             let _ = SetForegroundWindow(popup);
         }
+        crate::outside::watch_if_behind(popup);
         dump();
     }
 }
@@ -403,6 +404,7 @@ fn release(state: &mut GroupState) {
     }
     if state.popup != 0 {
         let popup = HWND(state.popup as _);
+        crate::outside::stop(popup);
         crate::shadow::hide(popup);
         unsafe {
             let _ = KillTimer(Some(popup), MENU_TIMER);
@@ -522,6 +524,13 @@ fn typed(character: char) {
 unsafe extern "system" fn window_proc(popup: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     crate::log::button("group panel", message, lparam);
     match message {
+        // Not in front (see `crate::outside`): a click elsewhere closes it all the same.
+        WM_TIMER if wparam.0 == crate::outside::TIMER => {
+            if crate::outside::clicked_outside(popup) {
+                hide();
+            }
+            LRESULT(0)
+        }
         // Another window came to the front: a click elsewhere closes the panel (a name being
         // typed is kept); the panel's own menu for an app does not.
         WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {

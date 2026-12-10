@@ -22,6 +22,7 @@ pub mod jumplist;
 pub mod log;
 pub mod media;
 pub mod menu;
+pub mod outside;
 pub mod panels;
 pub mod paths;
 pub mod preview;
